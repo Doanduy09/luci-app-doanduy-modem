@@ -680,8 +680,45 @@ grep -q 'zalo.me' "$MWAN_BIN"
 grep -q 'manual_off_sig' "$MWAN_BIN"
 grep -q 'manual_off_sig' "$MWAN_RPCD"
 grep -q 'first_dst_v4' "$MWAN_BIN"
+grep -q 'FIRST_FLOW_LOW_LAT' "$MWAN_BIN"
 grep -q 'ip saddr . ip daddr != @first_dst_v4' "$MWAN_BIN"
-grep -q 'www\.speedtest\.net' "$MWAN_BIN"
+{ _ng_rc=0; grep -q 'www\.speedtest\.net' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: speedtest.net still in banking_domains" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q 'youtubei\.googleapis\.com' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: youtubei still in banking_domains" >&2; exit 1; }; }
+grep -q 'iifname \\"\${_m_dev}\\" tcp flags syn / syn,rst tcp option maxseg size > \${_m_mss} tcp option maxseg size set \${_m_mss}' "$MWAN_BIN"
+grep -q 'dd_dw_\*)' "$MWAN_BIN"
+grep -q '0\.45+0\.5' "$MWAN_BIN"
+grep -q 'ct state established,related ct mark & 0x0f000000 == \${mark_hex}' "$MWAN_BIN"
+# Behavioral: DSCP rules MUST precede ct state established,related return
+_ln_dscp=$(grep -n 'ip daddr @banking_v4 ip dscp set af41' "$MWAN_BIN" | head -n1 | cut -d: -f1)
+_ln_fast=$(grep -n 'ct state established,related ct mark & 0x0f000000 ==' "$MWAN_BIN" | head -n1 | cut -d: -f1)
+[ -n "$_ln_dscp" ] && [ -n "$_ln_fast" ] && [ "$_ln_dscp" -lt "$_ln_fast" ]
+# Behavioral: wireless donor (br-meshbh + dd_l2_*) gets 0.45x airtime penalty; wired donor (eth0) stays 1.0x
+(
+    _dw_box=$(mktemp -d)
+    trap 'rm -rf "$_dw_box"' EXIT
+    mkdir -p "$_dw_box/snet/dd_l2_n12" "$_dw_box/bin"
+    RUN_DIR="$_dw_box"; MWAN_SYS_NET="$_dw_box/snet"; WEIGHT_MODE="auto"; MODE="balance"; GAME_WAN=""; BANK_WAN=""
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+    echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"
+    echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"
+    echo "50.0" > "$RUN_DIR/wan_1.rtt"; echo "50.0" > "$RUN_DIR/wan_1.rtt_ewma"
+    echo "50.0" > "$RUN_DIR/wan_2.rtt"; echo "50.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    echo "400" > "$RUN_DIR/wan_1.cap_mbps"; echo "400" > "$RUN_DIR/wan_2.cap_mbps"
+    echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
+    cat > "$_dw_box/bin/ip" <<'MOCKIP'
+#!/bin/sh
+[ "$1" = "-d" ] && echo "    gre remote 172.31.253.14 local 172.31.253.1 dev ${MOCK_UL:-br-meshbh}"
+MOCKIP
+    chmod +x "$_dw_box/bin/ip"
+    PATH="$_dw_box/bin:$PATH" MOCK_UL=br-meshbh compute_active_picks
+    _pct_wl=$(cat "$RUN_DIR/wan_2.target_share_pct")
+    [ "$_pct_wl" -le 35 ]
+    PATH="$_dw_box/bin:$PATH" MOCK_UL=eth0 compute_active_picks
+    _pct_wire=$(cat "$RUN_DIR/wan_2.target_share_pct")
+    [ "$_pct_wire" -ge 45 ]
+)
 # Explicit Failover priority must route primary through BEST_GAME_IDX (not blind row #1)
 MODE="failover"; GAME_WAN="wan"; rm -f "$RUN_DIR/pw_bind_dev"
 compute_active_picks
@@ -1162,7 +1199,7 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     echo "0" > "$RUN_DIR/wan_2.fails"
     PROBE_INTERVAL=1; UP_COUNT=2
     compute_daemon_eff_sleep
-    [ "$eff_sleep" = "2" ]
+    [ "$eff_sleep" = "3" ]
     echo "1" > "$RUN_DIR/wan_1.fails"
     compute_daemon_eff_sleep
     [ "$eff_sleep" = "1" ]

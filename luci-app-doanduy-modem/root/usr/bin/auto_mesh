@@ -7312,7 +7312,7 @@ _mesh_node_has_verified_wan() {
 _mesh_ensure_donor_mss() {
 	command -v nft >/dev/null 2>&1 || return 0
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
-	local _dmss=1380 _dmss_td=1 _nft_out="" _arg_mtu="${1:-}" _mtu_mss=0
+	local _dmss=1360 _dmss_td=1 _nft_out="" _arg_mtu="${1:-}" _mtu_mss=0
 	[ -r /tmp/doanduy_mesh_tier_depth ] && _dmss_td=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || echo 1)
 	[ "${_dmss_td:-1}" -ge 2 ] 2>/dev/null && _dmss=1320
 	case "$_arg_mtu" in
@@ -7325,20 +7325,25 @@ _mesh_ensure_donor_mss() {
 			;;
 	esac
 	[ "$_dmss" -lt 1200 ] && _dmss=1200
-	_nft_out=$(nft list chain inet dd_mesh_donor_mss output 2>/dev/null || true)
+	_nft_out=$(nft list chain inet dd_mesh_donor_mss postrouting 2>/dev/null || true)
 	if ! printf '%s\n' "$_nft_out" | grep -q "size > ${_dmss}.*size set ${_dmss}"; then
 		nft -f - >/dev/null 2>&1 <<EOF_DMSS || true
 table inet dd_mesh_donor_mss {
 }
-flush table inet dd_mesh_donor_mss
+delete table inet dd_mesh_donor_mss
 table inet dd_mesh_donor_mss {
 	chain forward {
-		type filter hook forward priority mangle - 5; policy accept;
+		type filter hook forward priority mangle + 10; policy accept;
 		oifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
 		iifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
 	}
 	chain output {
-		type filter hook output priority mangle - 5; policy accept;
+		type filter hook output priority mangle + 10; policy accept;
+		oifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
+		iifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
+	}
+	chain postrouting {
+		type filter hook postrouting priority mangle + 10; policy accept;
 		oifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
 		iifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
 	}

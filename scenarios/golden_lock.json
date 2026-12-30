@@ -577,7 +577,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T04:07:21.659Z",
+      "verified_at": "2026-12-30T06:53:20.373Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -2056,7 +2056,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "ff4e3472b98d3472baa128d569f484ef13e24f83d69169ff37b57fe3df85bde6",
+          "sha256": "139676eaec9ca9f64ac9b014edf3a23916184435469bf3faa182995c140bf2fb",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua": {
@@ -2089,7 +2089,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T02:25:01.467Z",
+      "verified_at": "2026-12-30T06:49:58.233Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -2116,7 +2116,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "ff4e3472b98d3472baa128d569f484ef13e24f83d69169ff37b57fe3df85bde6",
+          "sha256": "139676eaec9ca9f64ac9b014edf3a23916184435469bf3faa182995c140bf2fb",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -2124,7 +2124,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "6b2506b6ecc8530fbe6905d51917d208ece6bf0badfaa580bf19ef3df1288f0b",
+          "sha256": "6974c726a935965cdbfe1d14c1f068b958929d5e148503d70b092582e245b1e3",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -2144,7 +2144,7 @@
           "mode": "100644"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "8fa527ed563214662ba51330fb43ade5158774bcb955903867a10c9ea5ed97d8",
+          "sha256": "9f0845ba11fe78c249e04e5080327287791350c89714a9bcc50f2e12ab3ac1d9",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

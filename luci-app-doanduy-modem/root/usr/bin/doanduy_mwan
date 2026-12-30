@@ -47,6 +47,7 @@ BANKING_HOLD_SEC=20
 PUBIP_TTL_SEC=60
 PUBIP_STALE_MAX=300
 MSS_CLAMP="1"
+FIRST_FLOW_LOW_LAT="0"
 AUTO_LAN_SHIFT="1"
 WWAN_CAKE_EN="0"
 WWAN_CAKE_UP_MBPS=45
@@ -70,7 +71,7 @@ LAST_PASSIVE_TS=0
 LAST_STATUS_TS=0
 FORCE_TOPO_WAKE=0
 
-DEFAULT_BANKING_DOMAINS="vietcombank.com.vn mbbank.com.vn techcombank.com techcombank.com.vn bidv.com.vn vietinbank.vn acb.com.vn vpbank.com.vn tpb.vn sacombank.com.vn hdbank.com.vn vib.com.vn ocb.com.vn momo.vn zalopay.vn vnpay.vn vneid.gov.vn dichvucong.gov.vn shopee.vn lazada.vn garena.com riotgames.com api.ipify.org checkip.amazonaws.com api64.ipify.org zalo.me zaloapp.com chat.zalo.me facebook.com messenger.com graph.facebook.com edge-chat.facebook.com mqtt-mini.facebook.com instagram.com tiktok.com api.tiktokv.com t.me telegram.org web.telegram.org discord.com discordapp.com gateway.discord.gg whatsapp.net whatsapp.com zoom.us meet.google.com youtubei.googleapis.com accounts.google.com www.speedtest.net c.speedtest.net"
+DEFAULT_BANKING_DOMAINS="vietcombank.com.vn mbbank.com.vn techcombank.com techcombank.com.vn bidv.com.vn vietinbank.vn acb.com.vn vpbank.com.vn tpb.vn sacombank.com.vn hdbank.com.vn vib.com.vn ocb.com.vn agribank.com.vn momo.vn zalopay.vn vnpay.vn vneid.gov.vn dichvucong.gov.vn accounts.google.com zalo.me zaloapp.com chat.zalo.me api.ipify.org checkip.amazonaws.com api64.ipify.org"
 BANKING_DOMAINS="$DEFAULT_BANKING_DOMAINS"
 
 STOP_REQ=0
@@ -796,6 +797,7 @@ load_cfg() {
     BANKING_HOLD_SEC=20
     PUBIP_TTL_SEC=60
     MSS_CLAMP="1"
+    FIRST_FLOW_LOW_LAT="0"
     AUTO_LAN_SHIFT="1"
     WWAN_CAKE_EN="0"
     WWAN_CAKE_UP_MBPS=45
@@ -846,6 +848,9 @@ load_cfg() {
 
         v=$(uci -q get doanduy_mwan.main.mss_clamp)
         [ "$v" = "0" ] && MSS_CLAMP="0"
+
+        v=$(uci -q get doanduy_mwan.main.first_flow_low_lat)
+        [ "$v" = "1" ] && FIRST_FLOW_LOW_LAT="1"
 
         v=$(uci -q get doanduy_mwan.main.auto_lan_shift)
         [ "$v" = "0" ] && AUTO_LAN_SHIFT="0"
@@ -5016,6 +5021,7 @@ setup_dnsmasq_banking() {
     [ -n "$_fast_live_conf" ] && _fast_pgen=$(_mwan_dnsmasq_proc_gen "$_fast_live_conf" 2>/dev/null || true)
     _fast_sig="${_fast_id}|${_fast_raw}|${_fast_live_conf}|${_fast_pgen}|${_frag_content_hash}"
     applied_sig=$(cat "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true)
+    local _prev_bhash="${applied_sig##*|}"
     if [ -n "$_fast_pgen" ] && [ "$applied_sig" = "$_fast_sig" ] && [ -s "${_fast_cd}/${DNSMASQ_CONF_NAME}" ] && _mwan_verify_live_confdir "$_fast_id" "$_fast_cd" && _mwan_banking_set_has_entries && ! _mwan_passwall_dnsmasq_needs_sync "${_fast_cd}/${DNSMASQ_CONF_NAME}"; then
         return 0
     fi
@@ -5357,6 +5363,10 @@ setup_dnsmasq_banking() {
             [ "$_withdrew" = "1" ] && log_evt "dnsmasq_retired_old_banking_fragments active=${conf_file}"
         fi
         printf '%s\n' "$_want_sig" > "$RUN_DIR/dnsmasq_applied_sig"
+        if [ -n "$_prev_bhash" ] && [ "$_prev_bhash" != "$_frag_content_hash" ] && command -v nft >/dev/null 2>&1; then
+            nft flush set ip doanduy_mwan banking_v4 >/dev/null 2>&1 || true
+            : > "$RUN_DIR/banking_domains_purged" 2>/dev/null || true
+        fi
         log_evt "dnsmasq_nftset_applied sec=${_real_id} conf=$conf_file gen=${_pgen} domains=$(echo "$BANKING_DOMAINS" | wc -w)"
         if [ -z "${DOANDUY_DNSMASQ_INIT:-}" ]; then
             _warm_ep="${_srv:+${_srv}|${_port}}"
@@ -5392,7 +5402,22 @@ update_passive_throughput_and_weights() {
         echo "$wkind" > "$RUN_DIR/wan_${idx}.wan_kind"
         _tun_now=0
         [ -f "$RUN_DIR/wan_${idx}.tunnel_only" ] && _tun_now=1
+        _rat_tier="na"
+        if [ "$wkind" = "5g_modem" ]; then
+            _rf_txt=""
+            _rat_val=""
+            if [ -r /tmp/duydoan5g_signal_cache_json ]; then
+                _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/duydoan5g_signal_cache_json 2>/dev/null | head -n1)
+            elif [ -r /tmp/duydoan5g_rf_status.cache ]; then
+                _rat_val=$(sed -n "s/^C_RAT='\([^']*\)'/\1/p" /tmp/duydoan5g_rf_status.cache 2>/dev/null | head -n1)
+            fi
+            case "$_rat_val" in
+                *5G*|*NR5G*) _rat_tier="5g" ;;
+                *4G*|*LTE*) _rat_tier="4g" ;;
+            esac
+        fi
         _path_sig="${dev}|${gw4}|${_tun_now}"
+        [ "$_rat_tier" != "na" ] && _path_sig="${_path_sig}|${_rat_tier}"
         _prev_psig=$(cat "$RUN_DIR/wan_${idx}.path_sig" 2>/dev/null || true)
         if [ "$_prev_psig" != "$_path_sig" ]; then
             echo "$_path_sig" > "$RUN_DIR/wan_${idx}.path_sig"
@@ -5636,7 +5661,27 @@ EOF_ZS
                 _rew=$(cat "$RUN_DIR/wan_${uidx}.rtt_ewma" 2>/dev/null || echo "$urtt")
                 _rwk=$(cat "$RUN_DIR/wan_${uidx}.wan_kind" 2>/dev/null || true)
                 if [ "$_rwk" = "mesh_donor" ]; then
-                    ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=c+0; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=140 && rv>(mv*2.0)){nv=int((cv*mv/rv)+0.5); if(nv<20) nv=20; print nv} else print cv}')
+                    _d_ul=""
+                    _d_is_wl=0
+                    if command -v ip >/dev/null 2>&1; then
+                        _d_ul=$(ip -d link show "$udev" 2>/dev/null | sed -n 's/.* dev \([A-Za-z0-9_.-]*\).*/\1/p' | head -n1)
+                    fi
+                    case "$_d_ul" in
+                        br-meshbh|apcli*|phy*|wlan*|wl*|ra*|rax*|sta*|mesh*) _d_is_wl=1 ;;
+                    esac
+                    _has_l2_sat=0
+                    if [ "$_d_is_wl" = "1" ]; then
+                        for _md in "${MWAN_SYS_NET:-/sys/class/net}"/dd_l2_*; do
+                            [ -e "$_md" ] && { _has_l2_sat=1; break; }
+                        done
+                    fi
+                    if [ "$_d_is_wl" = "1" ] && [ "$_has_l2_sat" = "1" ]; then
+                        ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=int(c*0.45+0.5); if(cv<20)cv=20; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=85 && rv>(mv*1.35)){nv=int((cv*mv/rv)+0.5); if(nv<20)nv=20; print nv} else print cv}')
+                    elif [ "$_d_is_wl" = "1" ]; then
+                        ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=int(c*0.75+0.5); if(cv<20)cv=20; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=100 && rv>(mv*1.5)){nv=int((cv*mv/rv)+0.5); if(nv<20)nv=20; print nv} else print cv}')
+                    else
+                        ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=c+0; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=140 && rv>(mv*2.0)){nv=int((cv*mv/rv)+0.5); if(nv<20) nv=20; print nv} else print cv}')
+                    fi
                 fi
                 [ "$ucap" -lt "$min_cap" ] && min_cap="$ucap"
                 [ "$ucap" -gt "$max_cap" ] && max_cap="$ucap"
@@ -6673,6 +6718,15 @@ EOF_S3A
         [ -z "$idx" ] && continue
         _pst=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "UP")
         if [ "$ubus_up" = "1" ] && [ "$_pst" = "UP" ]; then
+            echo "${_ind}${_p}ct state established,related ct mark & 0x0f000000 == ${mark_hex} meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
+        fi
+    done <<EOF_S3_FAST
+$WAN_LIST
+EOF_S3_FAST
+    while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+        [ -z "$idx" ] && continue
+        _pst=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "UP")
+        if [ "$ubus_up" = "1" ] && [ "$_pst" = "UP" ]; then
             echo "${_ind}${_p}ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
         else
             if [ "${BAL_COUNT:-0}" -gt 0 ]; then
@@ -6728,7 +6782,7 @@ EOF_PINS
         echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport { 443, 8080 } counter jump pick_game"
         echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
     fi
-    if [ "$MODE" = "balance" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && nft_supports_first_dst; then
+    if [ "${FIRST_FLOW_LOW_LAT:-0}" = "1" ] && [ "$MODE" = "balance" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && nft_supports_first_dst; then
         echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr . ip daddr != @first_dst_v4 add @first_dst_v4 { ip saddr . ip daddr } counter jump pick_game"
         echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
     fi
@@ -6765,6 +6819,10 @@ EOF_WDEVS
     hybrid_web_expr=$(emit_hybrid_split_expr 1)
 
     saved_bank_ips=""
+    local _bank_purged_once=0
+    if [ -f "$RUN_DIR/banking_domains_purged" ]; then
+        _bank_purged_once=1
+    fi
     local _in_place_nft=0 _cur_tbl_dump=""
     if command -v nft >/dev/null 2>&1; then
         if ! _mwan_nft_tables_list; then
@@ -6774,7 +6832,9 @@ EOF_WDEVS
         fi
         if printf '%s\n' "$_NFT_TABLES_OUT" | grep -qx 'table ip doanduy_mwan'; then
             local _bank_set_dump=""
-            if _bank_set_dump=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null); then
+            if [ "$_bank_purged_once" = "1" ]; then
+                saved_bank_ips=""
+            elif _bank_set_dump=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null); then
                 saved_bank_ips=$(printf '%s\n' "$_bank_set_dump" | awk '
                     {
                         for (i = 1; i <= NF; i++) {
@@ -7162,7 +7222,10 @@ EOF_S2R
             echo "    }"
             echo "    chain mwan_postrouting {"
             echo "        type filter hook postrouting priority mangle + 5; policy accept;"
-            local _seen_mdev="" _m_line="" _m_dev="" _m_mtu="" _m_mss=""
+            local _seen_mdev="" _m_line="" _m_dev="" _m_mtu="" _m_mss="" _has_mesh_tun=0 _m_node=""
+            for _m_node in "${MWAN_SYS_NET:-/sys/class/net}"/dd_l2_* "${MWAN_SYS_NET:-/sys/class/net}"/dd_dw_*; do
+                [ -e "$_m_node" ] && { _has_mesh_tun=1; break; }
+            done
             while IFS='|' read -r _ _ _m_dev _; do
                 [ -n "$_m_dev" ] || continue
                 case "$_m_dev" in *[!A-Za-z0-9_.-]*) continue ;; esac
@@ -7171,9 +7234,14 @@ EOF_S2R
                 _m_mtu=$(cat "${MWAN_SYS_NET:-/sys/class/net}/${_m_dev}/mtu" 2>/dev/null || echo 1500)
                 case "$_m_mtu" in ''|*[!0-9]*) _m_mtu=1500 ;; esac
                 _m_mss=$(( _m_mtu - 40 ))
+                case "$_m_dev" in
+                    dd_dw_*) [ "$_m_mss" -gt 1360 ] && _m_mss=1360 ;;
+                    *) [ "$_has_mesh_tun" = "1" ] && [ "$_m_mss" -gt 1380 ] && _m_mss=1380 ;;
+                esac
                 [ "$_m_mss" -lt 536 ] && _m_mss=536
                 [ "$_m_mss" -gt 1460 ] && _m_mss=1460
                 echo "        oifname \"${_m_dev}\" tcp flags syn / syn,rst tcp option maxseg size > ${_m_mss} tcp option maxseg size set ${_m_mss}"
+                echo "        iifname \"${_m_dev}\" tcp flags syn / syn,rst tcp option maxseg size > ${_m_mss} tcp option maxseg size set ${_m_mss}"
             done <<EOF_MSS_WANS
 $WAN_LIST
 EOF_MSS_WANS
@@ -7276,6 +7344,7 @@ $WAN_LIST
 EOF_CTD
                 fi
             fi
+            [ "$_bank_purged_once" = "1" ] && rm -f "$RUN_DIR/banking_domains_purged" 2>/dev/null || true
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
             _commit_game_latch
@@ -7479,6 +7548,7 @@ EOF_CTD
             POLICY_OK=1
             APPLY_SEQ=$((APPLY_SEQ + 1))
             APPLIED_CONFIG_GEN="$CONFIG_GEN"
+            [ "$_bank_purged_once" = "1" ] && rm -f "$RUN_DIR/banking_domains_purged" 2>/dev/null || true
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
             _commit_game_latch
@@ -8437,6 +8507,7 @@ EOF_KICK
     fi
 
     if [ "$status_dirty" = "1" ] || [ $((now - ${LAST_STATUS_TS:-0})) -ge 10 ]; then
+        [ -n "$LAST_WEIGHT_SIG" ] && _restore_applied_weights_from_sig "$LAST_WEIGHT_SIG"
         LAST_STATUS_TS="$now"
         write_status_json
     fi
@@ -8544,7 +8615,7 @@ EOF_SUSP
         eff_sleep="$_es"
         return 0
     fi
-    [ "${_es:-2}" -lt 2 ] && _es=2
+    [ "${_es:-3}" -lt 3 ] && _es=3
     if [ "${UP_COUNT:-0}" -ge 7 ] && [ "$_es" -lt 4 ]; then
         _es=4
     fi
