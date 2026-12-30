@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T09:45:31.007Z",
+      "verified_at": "2026-12-30T09:51:02.939Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -39,7 +39,7 @@
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/iface/99-zz-doanduy-hnat-guard": {
           "sha256": "9e7e390d5ba3f51a814813d06766479a8f79cca5cea21cb46983c59dca78852f",
-          "mode": "100644"
+          "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/neigh/25-doanduy-access": {
           "sha256": "b857204a18fc2a69ff3056c50e5923953849b4ed6c0ca5a16ec4710e4f1ac954",
