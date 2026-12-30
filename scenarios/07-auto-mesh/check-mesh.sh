@@ -8017,11 +8017,13 @@ EOF
   eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'bad_override_key'
 {"key":"mac:02:11:22:33:44:55","target_type":"catalog","target_id":"jdcloud_athena"}
 EOF
-  # Discovery lock independence: discover busy MUST NOT block override/save
-  MOCK_DISC_BUSY=1 eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua discoverRouterIcon" <<'EOF' | grep -q '"code":"busy"'
+  # Discovery lock independence: discover busy MUST NOT block override/save (pass env directly — POSIX dash does not reliably export VAR=1 before eval)
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 MOCK_DISC_BUSY=1 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua discoverRouterIcon <<'EOF' | grep -q '"code":"busy"'
 {"model":"Disc Busy X200"}
 EOF
-  MOCK_DISC_BUSY=1 eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"success":true'
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 MOCK_DISC_BUSY=1 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride <<'EOF' | grep -q '"success":true'
 {"key":"ip:192.168.1.20","target_type":"catalog","target_id":"jdcloud_athena"}
 EOF
   # Low flash guard on setRouterIconOverride must preserve existing overrides.json
