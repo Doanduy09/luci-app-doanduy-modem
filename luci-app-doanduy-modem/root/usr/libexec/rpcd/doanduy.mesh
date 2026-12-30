@@ -543,13 +543,22 @@ LUASETCFG
 					printf '{"success":false,"op_id":"%s","message":"%s"}\n' "$op_id" "$_msg"
 				}
 				case "$mode" in
-					pair|auto)
+					auto)
+						if ! _init_op "auto" ""; then
+							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
+						elif ! ( MESH_OP_ID="$op_id"; export MESH_OP_ID; run_bg /usr/bin/auto_mesh auto ); then
+							_fail_op_launch "auto" "Không thể khởi chạy tiến trình bật Auto-Mesh!"
+						else
+							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"message\":\"Đã nhận lệnh bật chế độ Auto-Mesh — đang áp dụng...\"}"
+						fi
+						;;
+					pair)
 						if ! _init_op "pair" ""; then
 							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
 						elif ! ( MESH_OP_ID="$op_id"; export MESH_OP_ID; run_bg /usr/bin/auto_mesh pair ); then
-							_fail_op_launch "pair" "Không thể khởi chạy tiến trình bật Auto-Mesh!"
+							_fail_op_launch "pair" "Không thể khởi chạy tiến trình mở cửa sổ ghép Mesh!"
 						else
-							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"message\":\"Đã nhận lệnh bật Auto-Mesh — đang áp dụng...\"}"
+							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"message\":\"Đã nhận lệnh ghép thêm Router (3p) — đang áp dụng...\"}"
 						fi
 						;;
 					controller)

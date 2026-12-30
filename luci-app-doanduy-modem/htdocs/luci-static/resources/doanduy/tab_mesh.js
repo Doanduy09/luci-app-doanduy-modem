@@ -342,29 +342,34 @@ return baseclass.extend({
             style: 'font-size: 12px; font-weight: 800; padding: 4px 12px; border-radius: 999px; background: #f1f5f9; color: #334155;'
         }, '⏳');
 
+        var committedMode = 'auto';
+        var btnOnAction = 'auto';
         var btnOn = E('button', {
             class: 'btn cbi-button cbi-button-apply',
-            style: 'font-weight: 900; padding: 6px 18px; border-radius: 999px; font-size: 13px;',
-            click: function() { toggleMesh('pair'); }
-        }, 'Bật');
+            style: 'font-weight: 900; padding: 6px 16px; border-radius: 999px; font-size: 12.5px;',
+            click: function() {
+                toggleMesh(btnOnAction || 'auto');
+            }
+        }, '🟢 Bật Auto-Mesh');
 
         var btnOff = E('button', {
             class: 'btn cbi-button cbi-button-reset',
-            style: 'font-weight: 900; padding: 6px 18px; border-radius: 999px; font-size: 13px;',
+            style: 'font-weight: 900; padding: 6px 16px; border-radius: 999px; font-size: 12.5px;',
             click: function() { toggleMesh('off'); }
-        }, 'Tắt');
+        }, '🚫 Tắt Mesh (Độc lập)');
 
         var roleDirty = false;
         var pendingOpId = null;
 
         var selRoleMode = E('select', {
-            title: 'Chọn vai trò Mesh',
+            title: 'Chọn chế độ Mesh (Mặc định: Tự động Mesh)',
             style: 'padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff; color: #0f172a;',
             change: function() { roleDirty = true; }
         }, [
-            E('option', { value: 'pair' }, '🔄 Tự động (Auto)'),
+            E('option', { value: 'auto' }, '🔄 Tự động Mesh (Mặc định)'),
             E('option', { value: 'controller' }, '👑 Ép Router Chính'),
-            E('option', { value: 'node' }, '📡 Ép Router Phụ')
+            E('option', { value: 'node' }, '📡 Ép Router Phụ'),
+            E('option', { value: 'off' }, '🚫 Không dùng Mesh (Router Độc lập)')
         ]);
 
         var topoPill = E('span', {
@@ -375,8 +380,8 @@ return baseclass.extend({
             type: 'button',
             class: 'btn cbi-button',
             style: 'font-weight: 800; padding: 5px 12px; border-radius: 999px; font-size: 12px; border: 1px solid #94a3b8; background: #f8fafc; color: #0f172a;',
-            click: function() { toggleMesh(selRoleMode.value || 'pair'); }
-        }, 'Đổi vai trò');
+            click: function() { toggleMesh(selRoleMode.value || 'auto'); }
+        }, 'Áp dụng');
 
         var treeStage = E('div', { class: 'dd-tree-stage' }, '');
         var mesh3dStage = E('div', { style: 'display: none; margin-top: 12px;' });
@@ -1070,13 +1075,25 @@ return baseclass.extend({
         function toggleMesh(action) {
             var isOff = (action === 'unmesh' || action === 'off' || action === 'standalone');
             var isOn = !isOff;
+            if (isOff && latestState) {
+                var curPeers = Array.isArray(latestState.peers) ? latestState.peers : [];
+                var curRole = latestState.role || '';
+                if (curPeers.length > 0 || curRole === 'node' || latestState.svc_mode === 'l2_node') {
+                    var okOff = window.confirm('Tắt Auto-Mesh sẽ ngắt liên kết Mesh và chuyển thiết bị này về chế độ Router Độc lập (không Mesh). Anh có chắc chắn muốn tắt Mesh không?');
+                    if (!okOff) {
+                        selRoleMode.value = committedMode;
+                        roleDirty = false;
+                        return;
+                    }
+                }
+            }
             pendingOpId = null;
             opErrorBanner.style.display = 'none';
             opErrorBanner.textContent = '';
             btnOn.disabled = true;
             btnOff.disabled = true;
             btnApplyRole.disabled = true;
-            statusPill.textContent = isOff ? '⏳ Đang tắt Mesh...' : (action === 'controller' ? '⏳ Đang chuyển sang Router Chính...' : (action === 'node' ? '⏳ Đang chuyển sang Router Phụ...' : '⏳ Đang bật Mesh...'));
+            statusPill.textContent = isOff ? '⏳ Đang tắt Mesh (chuyển Router độc lập)...' : (action === 'controller' ? '⏳ Đang chuyển sang Router Chính...' : (action === 'node' ? '⏳ Đang chuyển sang Router Phụ...' : (action === 'pair' ? '⏳ Đang mở cửa sổ ghép thêm Router (3p)...' : '⏳ Đang bật chế độ Auto-Mesh...')));
             statusPill.style.background = '#e0f2fe';
             statusPill.style.color = '#0369a1';
 
@@ -1183,7 +1200,14 @@ return baseclass.extend({
             var isR1Tunnel  = !!st.r1_lan_tunnel_active;
             var remSec      = Number(st.search_remaining) || 0;
             var remTxt      = remSec > 0 ? (' (' + Math.floor(remSec / 60) + 'p' + (remSec % 60 < 10 ? '0' : '') + (remSec % 60) + 's)') : '';
-            var isEnabled   = (!!st.enabled && !isAutoIdle && role !== 'standalone') || isR1Tunnel;
+            var hasExplicitCfgEn = (st.cfg_enabled !== undefined && st.cfg_enabled !== null);
+            var rawCfgEn = hasExplicitCfgEn ? st.cfg_enabled : st.enabled;
+            var isCfgOff = (String(st.cfg_mode || '') === 'standalone') ||
+                (hasExplicitCfgEn && (rawCfgEn === false || rawCfgEn === 0 || rawCfgEn === '0')) ||
+                (!hasExplicitCfgEn && !isAutoIdle && !isR1Tunnel && (rawCfgEn === false || rawCfgEn === 0 || rawCfgEn === '0'));
+            var cfgEnabled = !isCfgOff;
+            var isEnabled  = (cfgEnabled && !isAutoIdle && role !== 'standalone') || isR1Tunnel;
+            committedMode  = !cfgEnabled ? 'off' : ((st.cfg_mode === 'controller' || st.cfg_mode === 'node') ? st.cfg_mode : 'auto');
 
             r1TunnelBanner.style.display = isR1Tunnel ? 'block' : 'none';
             if (isEnabled && !isAutoIdle && !isR1Tunnel) {
@@ -1196,32 +1220,43 @@ return baseclass.extend({
             } else {
                 topoPill.style.display = 'none';
             }
-            btnOn.textContent  = (peers.length > 0 && isEnabled) ? '➕ Thêm router mới (3p)' : 'Bật';
-            btnOn.style.opacity  = isEnabled ? '1' : '0.88';
-            btnOff.style.opacity = (!isEnabled) ? '0.6' : '1';
+            if (!cfgEnabled && !isR1Tunnel) {
+                btnOnAction = 'auto';
+                btnOn.textContent = '🟢 Bật Auto-Mesh';
+                btnOff.style.display = 'none';
+            } else {
+                btnOnAction = 'pair';
+                btnOn.textContent = (peers.length > 0 && isEnabled) ? '➕ Ghép thêm Router (3p)' : '➕ Ghép Mesh (3p)';
+                btnOff.style.display = '';
+                btnOff.style.opacity = isR1Tunnel ? '0.6' : '1';
+            }
 
             if (pendingOpId) {
                 statusPill.textContent = '⏳ Đang áp dụng thay đổi Mesh...';
                 statusPill.style.background = '#e0f2fe';
                 statusPill.style.color = '#0369a1';
+            } else if (!cfgEnabled && !isR1Tunnel) {
+                statusPill.textContent = '🚫 Router độc lập — Đã tắt Mesh';
+                statusPill.style.background = '#f1f5f9';
+                statusPill.style.color = '#475569';
             } else if (role === 'controller' && peers.length > 0 && isSearching) {
                 statusPill.textContent = '📡 Giữ ' + peers.length + ' phụ • Tìm thêm Node' + remTxt;
                 statusPill.style.background = '#dbeafe';
                 statusPill.style.color = '#1d4ed8';
             } else if (role === 'controller' && peers.length > 0) {
-                statusPill.textContent = '🟢 Đang kết nối ' + peers.length + ' Router Phụ';
+                statusPill.textContent = '🟢 Tự động Mesh — Đang kết nối ' + peers.length + ' Router Phụ';
                 statusPill.style.background = '#dcfce7';
                 statusPill.style.color = '#15803d';
             } else if (role === 'node' && peers.length > 0) {
-                statusPill.textContent = '🟢 Đã kết nối Router Chính';
+                statusPill.textContent = '🟢 Tự động Mesh — Đã kết nối Router Chính';
                 statusPill.style.background = '#dcfce7';
                 statusPill.style.color = '#15803d';
             } else if (isR1Tunnel) {
                 statusPill.textContent = '🔵 Đang chạy L2 Tunnel (r1_lan_tunnel)';
                 statusPill.style.background = '#e0e7ff';
                 statusPill.style.color = '#3730a3';
-            } else if (isAutoIdle) {
-                statusPill.textContent = '⚪ Tự tắt sau 10p (Không có Mesh • Tự bật khi reboot)';
+            } else if (isAutoIdle && cfgEnabled) {
+                statusPill.textContent = '⚪ Tự động Mesh — Chưa ghép nối (Tự nghỉ sau 10p)';
                 statusPill.style.background = '#f1f5f9';
                 statusPill.style.color = '#64748b';
             } else if (role === 'controller') {
@@ -1237,7 +1272,7 @@ return baseclass.extend({
                 statusPill.style.background = '#fef3c7';
                 statusPill.style.color = '#b45309';
             } else {
-                statusPill.textContent = '⚪ Đã tắt';
+                statusPill.textContent = '⚪ Tự động Mesh — Chưa ghép nối';
                 statusPill.style.background = '#f1f5f9';
                 statusPill.style.color = '#64748b';
             }
@@ -1260,12 +1295,8 @@ return baseclass.extend({
             }
             renderWifiSummary(w);
             customNodeWarn.style.display = (role === 'node' && wMode === 'custom') ? 'block' : 'none';
-            if (!roleDirty) {
-                if (st.cfg_mode === 'controller' || st.cfg_mode === 'node') {
-                    selRoleMode.value = st.cfg_mode;
-                } else {
-                    selRoleMode.value = 'pair';
-                }
+            if (!roleDirty && !pendingOpId) {
+                selRoleMode.value = committedMode;
             }
 
             if (!formDirty) {
@@ -1289,6 +1320,31 @@ return baseclass.extend({
             var rawMasterIp = isValidIpv4(st.master_ip) ? String(st.master_ip).trim() : '';
             var currentIp = rawLocalIp || '__local__';
             var masterIp  = rawMasterIp || (role === 'node' ? '__master__' : currentIp);
+
+            // Khi người dùng tắt Mesh (chế độ Router Độc lập) -> Hiện rõ 1 thẻ Router Độc lập
+            if (!cfgEnabled && !isR1Tunnel) {
+                var standaloneTree = E('div', { class: 'dd-tree' }, [
+                    E('ul', {}, [
+                        E('li', {}, [
+                            createVisualNodeBox({
+                                isPrimary: false,
+                                isSearching: false,
+                                isActive: true,
+                                isCurrent: true,
+                                roleText: 'ROUTER ĐỘC LẬP (KHÔNG MESH)',
+                                model: st.board_model || 'Router DOANDUY',
+                                ip: rawLocalIp,
+                                vitals: rawLocalIp ? (fleetVitals[rawLocalIp] || null) : null,
+                                uid: 'standalone_self'
+                            })
+                        ])
+                    ])
+                ]);
+                treeStage.appendChild(E('div', { class: 'dd-tree-zoomwrap' }, [standaloneTree]));
+                scheduleFit2dTree();
+                if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
+                return;
+            }
 
             // Nếu máy chưa có mạng đang tự dò sóng (chưa ghép vào 192.168.1.1) -> Hiện đúng 1 hình Router ở chính giữa
             if (role === 'searching_node' && peers.length === 0) {

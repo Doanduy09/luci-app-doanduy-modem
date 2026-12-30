@@ -2463,6 +2463,7 @@ write_instant_status_cache() {
   "success": true,
   "ts": $(date +%s),
   "enabled": $is_en,
+  "cfg_enabled": $([ "$CFG_ENABLED" = "1" ] && echo true || echo false),
   "auto_idle": $auto_idle,
   "r1_lan_tunnel_active": $r1_tun,
   "pair_window_sec": ${PAIR_WINDOW_SEC:-600},
@@ -8953,6 +8954,9 @@ optimize_hw_offload() {
 		fi
 	done
 
+	if [ -r /usr/lib/doanduy_offload.sh ]; then
+		( . /usr/lib/doanduy_offload.sh; if doanduy_mesh_has_wireless_tunnel; then doanduy_reconcile_mtk_hnat mesh_wl_tun 1; else doanduy_reconcile_mtk_hnat mesh_wl_tun 0; fi ) >/dev/null 2>&1 || true
+	fi
 	touch /tmp/doanduy_mesh_offload_done 2>/dev/null || true
 	command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
 }
@@ -14729,6 +14733,9 @@ restore_default_standalone() {
 	if [ "$_rem_lp" = "1" ] || [ "$_rem_dp" = "1" ] || [ "$_lan_reload_ok" != "1" ] || [ "$_dhcp_apply_ok" != "1" ]; then
 		return 2
 	fi
+	if [ -r /usr/lib/doanduy_offload.sh ]; then
+		( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mesh_wl_tun 0 ) >/dev/null 2>&1 || true
+	fi
 	_try_finalize_pending_ops
 	return 0
 }
@@ -18022,6 +18029,7 @@ EOF
   "topo_sig": "$(json_esc "$_topo_sig")",
   "routed_incomplete": ${_p_rinc:-false},
   "enabled": $is_en,
+  "cfg_enabled": $([ "$CFG_ENABLED" = "1" ] && echo true || echo false),
   "auto_idle": $auto_idle,
   "r1_lan_tunnel_active": $r1_tun,
   "pair_window_sec": ${PAIR_WINDOW_SEC:-600},
@@ -19750,6 +19758,31 @@ handle_pair_cmd() {
 	reconcile_once
 }
 
+handle_auto_enable_cmd() {
+	if is_r1_lan_tunnel_active; then
+		log_mesh "⚠️ Bỏ qua lệnh bật Auto-Mesh vì Router đang chạy r1_lan_tunnel — hãy tắt r1_lan_tunnel trước nếu muốn đổi chế độ Mesh."
+		refresh_status_cache
+		return 1
+	fi
+	local _aops="" _hist=""
+	ensure_mesh_uci
+	_aops=$(mktemp /tmp/dd_mesh_auto.XXXXXX 2>/dev/null || true)
+	[ -n "$_aops" ] && [ -f "$_aops" ] || return 1
+	printf 'set mesh.enabled=1\nset mesh.mode=auto\n' > "$_aops"
+	if ! _mesh_uci_apply_isolated "$MESH_UCI" "$_aops"; then
+		rm -f "$_aops" 2>/dev/null || true
+		return 1
+	fi
+	rm -f "$_aops" 2>/dev/null || true
+	rm -f "$IDLE_FLAG_FILE" "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}" "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
+	_hist=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || echo "")
+	if [ "$_hist" != "paired" ]; then
+		start_pairing_window "$PAIR_WINDOW_SEC"
+	fi
+	log_mesh "Đã bật lại chế độ Auto-Mesh (giữ nguyên thông tin ghép nối nếu có)!"
+	reconcile_once
+}
+
 handle_controller_cmd() {
 	_mesh_restore_nearfield_txpower 2>/dev/null || true
 	if is_r1_lan_tunnel_active; then
@@ -20533,7 +20566,24 @@ case "$1" in
 	daemon|watchdog)
 		run_daemon
 		;;
-	auto|pair|on|start)
+	auto)
+		bump_action_epoch
+		_cmd_rc=0
+		run_locked handle_auto_enable_cmd || _cmd_rc=$?
+		if [ "$_cmd_rc" -eq 0 ]; then
+			_write_mesh_op_status true false "auto" "$(get_node_ip)" "Đã bật chế độ Auto-Mesh!"
+			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true}'
+		elif [ "$_cmd_rc" -eq 11 ]; then
+			_write_mesh_op_status false true "auto" "" "Auto-Mesh đang bận xử lý tiến trình khác, vui lòng thử lại!"
+			echo '{"success":false,"busy":true,"message":"Auto-Mesh dang xu ly, vui long thu lai"}'
+			exit 11
+		else
+			_write_mesh_op_status false false "auto" "" "Không thể bật Auto-Mesh — vui lòng kiểm tra nhật ký!"
+			echo '{"success":false,"message":"Khong the bat Auto-Mesh"}'
+			exit "$_cmd_rc"
+		fi
+		;;
+	pair|on|start)
 		bump_action_epoch
 		_cmd_rc=0
 		run_locked handle_pair_cmd || _cmd_rc=$?

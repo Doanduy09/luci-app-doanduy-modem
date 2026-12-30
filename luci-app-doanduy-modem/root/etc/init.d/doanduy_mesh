@@ -149,4 +149,7 @@ service_stopped() {
 	rm -f /tmp/auto_mesh_status.json /www/mesh_topology.json \
 		/tmp/doanduy_mesh_nodes.* /tmp/doanduy_mesh_children.* /tmp/doanduy_mesh_resolved.* \
 		/tmp/mesh_verch.* /tmp/mesh_cver.* /tmp/mesh_catt.* 2>/dev/null || true
+	if [ -r /usr/lib/doanduy_offload.sh ]; then
+		( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mesh_wl_tun 0 ) >/dev/null 2>&1 || true
+	fi
 }

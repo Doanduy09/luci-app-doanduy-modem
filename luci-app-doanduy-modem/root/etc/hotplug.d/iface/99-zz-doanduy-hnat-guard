@@ -1,0 +1,10 @@
+#!/bin/sh
+# Re-assert shared MediaTek HNAT inhibition after 99-hnat-detect / interface reloads.
+[ -r /usr/lib/doanduy_offload.sh ] || exit 0
+case "${ACTION:-}" in
+	ifup|ifdown|ifupdate|update|reload|"") ;;
+	*) exit 0 ;;
+esac
+. /usr/lib/doanduy_offload.sh
+doanduy_reconcile_mtk_hnat >/dev/null 2>&1 || true
+exit 0

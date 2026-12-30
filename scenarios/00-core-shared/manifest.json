@@ -1,7 +1,7 @@
 {
   "id": "00-core-shared",
-  "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
-  "description": "Các thư viện giao dịch UCI nguyên tử (doanduy_uci_tx.sh), hàm modem dùng chung, lifecycle hooks gói .ipk/.apk, hotplug mạng/TTY/NTP/DHCP, nút cứng Mesh và cổng kiểm soát truy cập.",
+  "title": "Nh\u00f3m 00: Th\u01b0 Vi\u1ec7n L\u00f5i D\u00f9ng Chung, Hotplug, N\u00fat C\u1ee9ng, CGI Mesh & Ki\u1ec3m So\u00e1t Truy C\u1eadp",
+  "description": "C\u00e1c th\u01b0 vi\u1ec7n giao d\u1ecbch UCI nguy\u00ean t\u1eed (doanduy_uci_tx.sh), h\u00e0m modem d\u00f9ng chung, lifecycle hooks g\u00f3i .ipk/.apk, hotplug m\u1ea1ng/TTY/NTP/DHCP, n\u00fat c\u1ee9ng Mesh v\u00e0 c\u1ed5ng ki\u1ec3m so\u00e1t truy c\u1eadp.",
   "files": [
     {
       "repo": "luci-app-doanduy-modem/root/etc/config/doanduy_access",
@@ -121,6 +121,11 @@
     {
       "repo": "luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe",
       "router": "/www/cgi-bin/mesh_probe",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/iface/99-zz-doanduy-hnat-guard",
+      "router": "/etc/hotplug.d/iface/99-zz-doanduy-hnat-guard",
       "mode": "755"
     }
   ]

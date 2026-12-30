@@ -758,6 +758,16 @@ EOF_SW
 MOCKIP2
     chmod +x "$_sw_box/bin/ip"
     PATH="$_sw_box/bin:$PATH" compute_active_picks
+    # r260: high-RTT (140ms) shared-radio wireless donor over br-meshbh MUST stay <=5% (19:1) when healthy 600M local 5G is up!
+    [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 95 ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 5 ]
+    # Wired donor over eth1 keeps legacy 1:3 floor (>=25%)
+    cat > "$_sw_box/bin/ip" <<'MOCKIP2W'
+#!/bin/sh
+[ "$1" = "-d" ] && echo "    gre remote 172.31.253.14 local 172.31.253.1 dev eth1"
+MOCKIP2W
+    chmod +x "$_sw_box/bin/ip"
+    PATH="$_sw_box/bin:$PATH" compute_active_picks
     [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 25 ]
 )
 # Explicit Failover priority must route primary through BEST_GAME_IDX (not blind row #1)
@@ -1592,3 +1602,134 @@ EOF_M239B
   busybox ash "$_m239/t.sh" "$_m239"
 )
 echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
+
+# =====================================================================
+# r260 Regression Suite: ms sampling, 994M poison sanitize, aggregate WL donor budget, HNAT inhibit
+# =====================================================================
+(
+    set -eu
+    _r260_tmp=$(mktemp -d)
+    trap 'rm -rf "$_r260_tmp"' EXIT
+    RUN_DIR="$_r260_tmp/run"
+    MWAN_SYS_NET="$_r260_tmp/sys_net"
+    mkdir -p "$RUN_DIR" "$MWAN_SYS_NET/wwan0/statistics" "$MWAN_SYS_NET/dd_dw_1/statistics" "$MWAN_SYS_NET/dd_dw_2/statistics"
+    echo "br-meshbh" > "$MWAN_SYS_NET/dd_dw_1/lower_dev"
+    echo "br-meshbh" > "$MWAN_SYS_NET/dd_dw_2/lower_dev"
+    WEIGHT_MODE="auto"; MODE="balance"; BANK_WAN=""; GAME_WAN=""
+    echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"; echo "UP" > "$RUN_DIR/wan_3.state"
+    echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"; echo "0" > "$RUN_DIR/wan_3.dup_standby"
+    echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"; echo "0" > "$RUN_DIR/wan_3.self_loop"
+    echo "3" > "$RUN_DIR/wan_1.score"; echo "3" > "$RUN_DIR/wan_2.score"; echo "3" > "$RUN_DIR/wan_3.score"
+    echo "50.0" > "$RUN_DIR/wan_1.rtt"; echo "50.0" > "$RUN_DIR/wan_1.rtt_ewma"
+    echo "70.0" > "$RUN_DIR/wan_2.rtt"; echo "70.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    echo "75.0" > "$RUN_DIR/wan_3.rtt"; echo "75.0" > "$RUN_DIR/wan_3.rtt_ewma"
+
+    # T1: Historical 994 Mbps donor poison sanitized on migration + ms rapid hold preserves baseline
+    echo "994" > "$RUN_DIR/wan_2.peak_mbps"
+    echo "5" > "$RUN_DIR/wan_2.peak_hits"
+    echo "1000" > "$RUN_DIR/last_rx_sample_ts" # legacy seconds format
+    echo "1000000" > "$MWAN_SYS_NET/wwan0/statistics/rx_bytes"
+    echo "1000000" > "$MWAN_SYS_NET/dd_dw_1/statistics/rx_bytes"
+    classify_wan_kind() { [ "$1" = "duydoan_5g" ] && echo "5g_modem" || echo "mesh_donor"; }
+    estimate_hw_prior_mbps() { [ "$1" = "5g_modem" ] && echo "600" || echo "120"; }
+    get_wan_bench_mbps() { echo "0"; }
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    # Replace /sys/class/net read via wrapper? update_passive_throughput_and_weights reads /sys/class/net directly; test ms gating directly using existing files
+    DOANDUY_MWAN_TEST_MONO_MS=100000 update_passive_throughput_and_weights
+    [ ! -f "$RUN_DIR/wan_2.peak_mbps" ] || [ "$(cat "$RUN_DIR/wan_2.peak_mbps")" = "0" ]
+    [ "$(cat "$RUN_DIR/last_rx_sample_ts")" = "ms:100000" ]
+    # Rapid call (+800ms < 2500ms) MUST hold baseline timestamp
+    DOANDUY_MWAN_TEST_MONO_MS=100800 update_passive_throughput_and_weights
+    [ "$(cat "$RUN_DIR/last_rx_sample_ts")" = "ms:100000" ]
+    # Negative dt_ms (rebaseline) MUST reset timestamp cleanly without spike
+    DOANDUY_MWAN_TEST_MONO_MS=50000 update_passive_throughput_and_weights
+    [ "$(cat "$RUN_DIR/last_rx_sample_ts")" = "ms:50000" ]
+    unset -f classify_wan_kind estimate_hw_prior_mbps get_wan_bench_mbps
+
+    # T2: 1 local 600M + 1 normal shared-radio WL donor => local >=16/20 (80%), donor <=4/20 (20%)
+    echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
+    echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "500" > "$RUN_DIR/wan_2.cap_mbps"
+    echo "500" > "$RUN_DIR/wan_2.peak_mbps"; echo "3" > "$RUN_DIR/wan_2.peak_hits"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 16 ]
+    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" -le 4 ]
+
+    # T3: 1 local 600M + 1 high-RTT (140ms) WL donor => 19:1
+    echo "140.0" > "$RUN_DIR/wan_2.rtt"; echo "140.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" = "19" ]
+    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" = "1" ]
+
+    # T4: 1 local 600M + 2 normal shared-radio WL donors => 16:2:2 (aggregate WL <=4/20)
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
+3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1"
+    echo "mesh_donor" > "$RUN_DIR/wan_3.wan_kind"
+    echo "70.0" > "$RUN_DIR/wan_2.rtt"; echo "70.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    echo "300" > "$RUN_DIR/wan_2.cap_mbps"; echo "300" > "$RUN_DIR/wan_3.cap_mbps"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    _w1=$(cat "$RUN_DIR/wan_1.eff_weight"); _w2=$(cat "$RUN_DIR/wan_2.eff_weight"); _w3=$(cat "$RUN_DIR/wan_3.eff_weight")
+    [ "$_w1" = "16" ] && [ "$_w2" = "2" ] && [ "$_w3" = "2" ]
+
+    # T5: 1 local 600M + 2 high-RTT WL donors => 18:1:1
+    echo "140.0" > "$RUN_DIR/wan_2.rtt_ewma"; echo "150.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" = "18" ]
+    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" = "1" ]
+    [ "$(cat "$RUN_DIR/wan_3.eff_weight")" = "1" ]
+
+    # T6: 1 local 600M + 1 normal + 1 high-RTT WL donor => 16:3:1
+    echo "70.0" > "$RUN_DIR/wan_2.rtt_ewma"; echo "150.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" = "16" ]
+    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" = "3" ]
+    [ "$(cat "$RUN_DIR/wan_3.eff_weight")" = "1" ]
+
+    # T7: Failed local WAN => unrestricted donor fallback (50:50 on equal donors)
+    echo "DOWN" > "$RUN_DIR/wan_1.state"
+    echo "70.0" > "$RUN_DIR/wan_2.rtt_ewma"; echo "70.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" = "50" ]
+    [ "$(cat "$RUN_DIR/wan_3.target_share_pct")" = "50" ]
+
+    # T8: Shared MTK HNAT inhibit matrix (mwan + mesh_wl_tun, orig_disabled preserved, reload cannot defeat active inhibit)
+    _hr="$_r260_tmp/hnat_root"
+    mkdir -p "$_hr/sys/kernel/debug/hnat" "$_hr/tmp/run/doanduy_mtk_hnat" "$_hr/var/lock" "$_hr/var/run"
+    echo "enabled" > "$_hr/sys/kernel/debug/hnat/hook_toggle"
+    (
+        export DOANDUY_OFFLOAD_ROOT="$_hr"
+        export DOANDUY_MTK_HNAT_HOOK_PATH="$_hr/sys/kernel/debug/hnat/hook_toggle"
+        export DOANDUY_MTK_HNAT_RUN_DIR="$_hr/tmp/run/doanduy_mtk_hnat"
+        export DOANDUY_MTK_HNAT_LOCK="$_hr/var/lock/hnat.lock"
+        export DOANDUY_HNAT_DETECT_LOCK="$_hr/var/run/hnat-detect.lock"
+        export DOANDUY_MTK_HNAT_TRUST_MARKERS=1
+        export DOANDUY_MTK_HNAT_TURBOACC_FP="mediatek_hnat"
+        . "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh"
+        doanduy_reconcile_mtk_hnat mwan 1 || [ "$?" -eq 2 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+        doanduy_reconcile_mtk_hnat mesh_wl_tun 1 || [ "$?" -eq 2 ]
+        # Clearing ONE inhibit MUST NOT restore hook_toggle
+        doanduy_reconcile_mtk_hnat mwan 0 || [ "$?" -eq 2 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+        # Simulate detector reload flipping hook_toggle back to enabled while inhibited
+        echo "enabled" > "$DOANDUY_MTK_HNAT_HOOK_PATH"
+        doanduy_reconcile_mtk_hnat || [ "$?" -eq 2 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+        # Clearing BOTH restores hook_toggle=1
+        doanduy_reconcile_mtk_hnat mesh_wl_tun 0 || [ "$?" -eq 2 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "1" ]
+        # Originally disabled HNAT remains disabled after inhibit/clear
+        echo "disabled" > "$DOANDUY_MTK_HNAT_HOOK_PATH"
+        doanduy_reconcile_mtk_hnat mwan 1 || [ "$?" -eq 2 ]
+        doanduy_reconcile_mtk_hnat mwan 0 || [ "$?" -eq 2 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "disabled" ] || [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+        # TurboACC explicit disable prevents restore even when orig=1
+        echo "enabled" > "$DOANDUY_MTK_HNAT_HOOK_PATH"
+        doanduy_reconcile_mtk_hnat mwan 1 || [ "$?" -eq 2 ]
+        export DOANDUY_MTK_HNAT_TURBOACC_FP="disabled"
+        doanduy_reconcile_mtk_hnat mwan 0 || [ "$?" -eq 2 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+    )
+    echo "[PASS] r260 multiwan + shared MTK HNAT regression suite"
+)

@@ -1170,7 +1170,7 @@ else
 	rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key 2>/dev/null
 fi
 _enq_fail=0
-chmod +x /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/ntp/25-doanduy-access /usr/bin/doanduy_remote_auto.sh 2>/dev/null || true
+chmod +x /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/iface/99-zz-doanduy-hnat-guard /etc/hotplug.d/ntp/25-doanduy-access /usr/bin/doanduy_remote_auto.sh 2>/dev/null || true
 if [ -e /www/cgi-bin/mesh_probe ]; then
 	chmod 755 /www/cgi-bin/mesh_probe 2>/dev/null || _enq_fail=1
 fi

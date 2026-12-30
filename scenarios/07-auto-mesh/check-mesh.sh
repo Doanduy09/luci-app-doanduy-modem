@@ -8382,3 +8382,14 @@ else
   echo "[SKIP] r259 near-field jsonfilter behavioral subtest skipped (jsonfilter absent on host)"
 fi
 echo "r259 Part A/D static & cache-security checks passed."
+
+# r260 Regression: explicit standalone vs auto_idle classification, cfg_enabled emitter, auto vs pair split
+grep -q '"cfg_enabled":' "$auto_mesh"
+grep -q 'handle_auto_enable_cmd()' "$auto_mesh"
+grep -q 'doanduy_reconcile_mtk_hnat mesh_wl_tun' "$auto_mesh"
+grep -q 'auto)' "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh"
+grep -q 'pair)' "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh"
+grep -q "value: 'off'" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js"
+grep -q "value: 'auto'" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js"
+grep -q "ROUTER ĐỘC LẬP (KHÔNG MESH)" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js"
+echo "[PASS] r260 standalone UI + auto/pair split + MTK HNAT hook assertions"
