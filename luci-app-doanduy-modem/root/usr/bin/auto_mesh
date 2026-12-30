@@ -5987,6 +5987,26 @@ _mesh_verify_live_bh_guard() {
 	return 0
 }
 
+_mesh_bh_ensure_arp_sysctls() {
+	local _dev="$1" _cdir="${MESH_PROC_IPV4_CONF:-/proc/sys/net/ipv4/conf}" _all_aa="" _ai="" _aa=""
+	[ -n "$_dev" ] || return 1
+	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -z "${MESH_PROC_IPV4_CONF:-}" ] && return 0
+	if [ -z "${MESH_PROC_IPV4_CONF:-}" ] && [ "${MESH_SYS_NET:-/sys/class/net}" != "/sys/class/net" ] && [ ! -d "${_cdir}/${_dev}" ]; then
+		return 0
+	fi
+	[ -r "${_cdir}/all/arp_announce" ] && _all_aa=$(tr -d ' \t\r\n' < "${_cdir}/all/arp_announce" 2>/dev/null || echo "")
+	if [ "$_all_aa" != "0" ]; then
+		logger -t doanduy_mesh "dd_bh arp_announce conflict: conf/all/arp_announce=${_all_aa:-unreadable} (must be 0); skipping wireless dd_bh on ${_dev}" 2>/dev/null || true
+		return 1
+	fi
+	[ -w "${_cdir}/${_dev}/arp_ignore" ] && [ -w "${_cdir}/${_dev}/arp_announce" ] || return 1
+	printf '1\n' > "${_cdir}/${_dev}/arp_ignore" 2>/dev/null || return 1
+	printf '0\n' > "${_cdir}/${_dev}/arp_announce" 2>/dev/null || return 1
+	_ai=$(tr -d ' \t\r\n' < "${_cdir}/${_dev}/arp_ignore" 2>/dev/null || echo "")
+	_aa=$(tr -d ' \t\r\n' < "${_cdir}/${_dev}/arp_announce" 2>/dev/null || echo "")
+	[ "$_ai" = "1" ] && [ "$_aa" = "0" ]
+}
+
 _mesh_apply_bh_guard_file() {
 	local _src_f="$1" _rdir="" _st_f="" _next_f="" _nft_f="" _gen="" _rc=0
 	command -v nft >/dev/null 2>&1 || return 1
@@ -6428,6 +6448,10 @@ _mesh_restore_authorized_bh_locked() {
 						_mesh_bh_del_link_locked "$_bn" || true
 						_rc=1; _pruned_any=1; continue
 					fi
+					if [ "$_k" = "CHILD" ] && ! _mesh_bh_ensure_arp_sysctls "$_bh_dev"; then
+						_mesh_bh_del_link_locked "$_bn" || _rc=1
+						_pruned_any=1; continue
+					fi
 					if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
 						if [ "$_k" = "CHILD" ]; then
 							_r_dst="172.31.249.${_a}"; _r_src="172.31.251.${_pslot}"; _exp_rdev="$_bh_dev"
@@ -6485,6 +6509,10 @@ _mesh_restore_authorized_bh_locked() {
 					if [ "$_fw_ok" -ne 1 ]; then
 						_mesh_bh_del_link_locked "$_bn" || true
 						_rc=1; _pruned_any=1; continue
+					fi
+					if [ "$_k" = "UPLINK" ] && ! { _mesh_bh_ensure_arp_sysctls "$_bh_dev" && _mesh_bh_ensure_arp_sysctls "$_c"; }; then
+						_mesh_bh_del_link_locked "$_bn" || _rc=1
+						_pruned_any=1; continue
 					fi
 					if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
 						if [ "$_k" = "UPLINK" ]; then
@@ -10734,8 +10762,31 @@ EOF_PDES
 		ip -4 addr show dev "$_bh_dev" 2>/dev/null | awk -v keep="$_paddr" '/inet 172\.31\.251\./ && $2!=keep {print $2}' | while read -r _oa; do
 			[ -n "$_oa" ] && ip -4 addr del "$_oa" dev "$_bh_dev" >/dev/null 2>&1 || true
 		done
-		[ -w "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_ignore" ] && echo 1 > "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_ignore" 2>/dev/null || true
-		[ -w "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_announce" ] && echo 2 > "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_announce" 2>/dev/null || true
+		if ! _mesh_bh_ensure_arp_sysctls "$_bh_dev"; then
+			_rc=1
+			if [ -n "$_desired" ]; then
+				_desired=$(printf '%s\n' "$_desired" | awk -F'|' '$1!="W"')
+			fi
+			_keep=" "
+			: > "$_cand_f"
+			if [ -n "$_desired" ]; then
+				while IFS='|' read -r _dtype _slot _ifn _cmac _arg5 _arg6 _arg7; do
+					[ "$_dtype" = "L" ] && [ -n "$_slot" ] && [ -n "$_ifn" ] && [ -n "$_cmac" ] || continue
+					_keep="${_keep}dd_bh_n${_slot} "
+					printf 'WIRED_CHILD|%s|%s|%s|%s|%s|%s\n' "$_slot" "$_ifn" "$_cmac" "$_arg5" "$_arg6" "$_arg7" >> "$_cand_f"
+				done << EOF_WARP
+$_desired
+EOF_WARP
+			fi
+			for _p in "${_snet}"/dd_bh_n[0-9]*; do
+				[ -e "$_p" ] || continue
+				_ebn="${_p##*/}"
+				case "$_keep" in *" ${_ebn} "*) ;; *) _mesh_bh_del_link_locked "$_ebn" || true ;; esac
+			done
+			ip -4 addr show dev "$_bh_dev" 2>/dev/null | awk '/inet 172\.31\.251\./{print $2}' | while read -r _oa; do
+				[ -n "$_oa" ] && ip -4 addr del "$_oa" dev "$_bh_dev" >/dev/null 2>&1 || true
+			done
+		fi
 	elif [ "$_role" = "controller" ] && [ "$_keep" = " " ]; then
 		ip -4 addr show dev "$_bh_dev" 2>/dev/null | awk '/inet 172\.31\.251\./{print $2}' | while read -r _oa; do
 			[ -n "$_oa" ] && ip -4 addr del "$_oa" dev "$_bh_dev" >/dev/null 2>&1 || true
@@ -10762,6 +10813,7 @@ EOF_PDES
 					_rc=1; continue
 				fi
 				ip route replace "${_rem}/32" dev "$_dev" scope link src "$_loc" >/dev/null 2>&1 || { _mesh_bh_del_link_locked "$_bn" "$_rem" "$_dev" || true; _rc=1; continue; }
+				ip -4 neigh show to "$_rem" dev "$_dev" 2>/dev/null | grep -qE 'FAILED|INCOMPLETE' && ip -4 neigh del "$_rem" dev "$_dev" >/dev/null 2>&1 || true
 				local _rdev=""
 				_rdev=$(ip -4 route get "$_rem" from "$_loc" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
 				if [ "$_rdev" != "$_dev" ]; then
@@ -11000,7 +11052,6 @@ EOF_NBHFW
 			command -v ubus >/dev/null 2>&1 && ubus call "network.interface.${_bh_net}" up >/dev/null 2>&1 || true
 		fi
 		[ -w "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_ignore" ] && echo 1 > "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_ignore" 2>/dev/null || true
-		[ -w "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_announce" ] && echo 2 > "/proc/sys/net/ipv4/conf/${_bh_dev}/arp_announce" 2>/dev/null || true
 
 		local _gw="" _sip="" _ta="" _mbss="" _c_slot="" _c_td="" _c_rel="" _p_ip="" _p_slot="" _p_mbss="" _ta_sig="" _ta_ts="" _ta_kfp="" _is_wired=0 _wan_dev="" _lan_dev="" _ctrl_mac=""
 		_gw=$(_mesh_uci_get_committed "$MESH_UCI" mesh.master_lan_ip 2>/dev/null || echo 192.168.1.1)
@@ -11121,9 +11172,28 @@ EOF_TA
 				ip -4 addr show dev "$_udev" 2>/dev/null | awk -v keep="${_loc}/32" '/inet 172\.31\.249\./ && $2!=keep {print $2}' | while read -r _oa; do
 					[ -n "$_oa" ] && ip -4 addr del "$_oa" dev "$_udev" >/dev/null 2>&1 || true
 				done
-				[ -w "/proc/sys/net/ipv4/conf/${_udev}/arp_ignore" ] && echo 1 > "/proc/sys/net/ipv4/conf/${_udev}/arp_ignore" 2>/dev/null || true
-				[ -w "/proc/sys/net/ipv4/conf/${_udev}/arp_announce" ] && echo 2 > "/proc/sys/net/ipv4/conf/${_udev}/arp_announce" 2>/dev/null || true
+				if ! { _mesh_bh_ensure_arp_sysctls "$_bh_dev" && _mesh_bh_ensure_arp_sysctls "$_udev"; }; then
+					_eb_lk=$(command -v _mesh_bh_enable_lock_file >/dev/null 2>&1 && _mesh_bh_enable_lock_file || printf "%s/bh_enable.lock" "${MESH_RUN_DIR:-/tmp/doanduy_mesh}")
+					mkdir -p "$(dirname "$_eb_lk")" "$(dirname "$_glk")" 2>/dev/null || true
+					(
+						command -v flock >/dev/null 2>&1 || exit 1
+						{ exec 3>"$_eb_lk"; } 2>/dev/null || exit 75
+						_fwi=0; while ! flock -n 3 2>/dev/null; do _fwi=$((_fwi + 1)); [ "$_fwi" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75; sleep 1; done
+						{ exec 9>"$_glk"; } 2>/dev/null || exit 75
+						_fwi=0; while ! flock -n 9 2>/dev/null; do _fwi=$((_fwi + 1)); [ "$_fwi" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75; sleep 1; done
+						_mesh_bh_del_link_locked dd_bh_tun "$_rem" "$_udev" || exit 1
+						_st_u=$(_mesh_bh_state_file)
+						if [ -r "$_st_u" ]; then
+							_tmp_u="${_st_u}.uarp.$$"
+							awk -F'|' '$1!="UPLINK"' "$_st_u" > "$_tmp_u" 2>/dev/null || { rm -f "$_tmp_u"; exit 1; }
+							_mesh_apply_bh_guard_file "$_tmp_u" || { rm -f "$_tmp_u"; exit 1; }
+							rm -f "$_tmp_u" 2>/dev/null || true
+						fi
+					) || true
+					return 1
+				fi
 				ip route replace "${_rem}/32" dev "$_udev" scope link src "$_loc" >/dev/null 2>&1 || return 1
+				ip -4 neigh show to "$_rem" dev "$_udev" 2>/dev/null | grep -qE 'FAILED|INCOMPLETE' && ip -4 neigh del "$_rem" dev "$_udev" >/dev/null 2>&1 || true
 				ip -4 route show dev "$_udev" 2>/dev/null | awk -v keep="${_rem}" '/^172\.31\.251\./ && $1!=keep && $1!=keep"/32" {print $1}' | while read -r _or; do
 					[ -n "$_or" ] && ip route del "$_or" dev "$_udev" >/dev/null 2>&1 || true
 				done

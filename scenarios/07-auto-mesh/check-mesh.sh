@@ -7213,6 +7213,59 @@ _j_sub="192.168.20.0/24"; _donor_cands=""; MOCK_FDB_PORT=""
 _test_r2519_sel
 [ "$_donor_cands" = " ${nmac}|192.168.1.1|192.168.1.15|br-lan" ] || { echo "FAIL 5 routed: $_donor_cands"; exit 1; }
 
+# 10f-8: r251.10 arp_announce=0 on wireless dd_bh endpoints + fail-closed when conf/all/arp_announce!=0
+sed -n '/^_mesh_bh_ensure_arp_sysctls() {$/,/^}$/p' "$2" > "$1/arp_fn.sh"
+. "$1/arp_fn.sh"
+MESH_PROC_IPV4_CONF="$1/pconf"
+mkdir -p "$MESH_PROC_IPV4_CONF/all" "$MESH_PROC_IPV4_CONF/br-meshbh" "$MESH_PROC_IPV4_CONF/phy1-sta0"
+printf '0\n' > "$MESH_PROC_IPV4_CONF/all/arp_announce"
+printf '0\n' > "$MESH_PROC_IPV4_CONF/br-meshbh/arp_ignore"
+printf '2\n' > "$MESH_PROC_IPV4_CONF/br-meshbh/arp_announce"
+printf '0\n' > "$MESH_PROC_IPV4_CONF/phy1-sta0/arp_ignore"
+printf '2\n' > "$MESH_PROC_IPV4_CONF/phy1-sta0/arp_announce"
+_mesh_bh_ensure_arp_sysctls "br-meshbh" || { echo "FAIL 10f-8a br-meshbh"; exit 1; }
+_mesh_bh_ensure_arp_sysctls "phy1-sta0" || { echo "FAIL 10f-8a phy1-sta0"; exit 1; }
+[ "$(tr -d ' \r\n' < "$MESH_PROC_IPV4_CONF/br-meshbh/arp_ignore")" = "1" ] || exit 1
+[ "$(tr -d ' \r\n' < "$MESH_PROC_IPV4_CONF/br-meshbh/arp_announce")" = "0" ] || exit 1
+[ "$(tr -d ' \r\n' < "$MESH_PROC_IPV4_CONF/phy1-sta0/arp_ignore")" = "1" ] || exit 1
+[ "$(tr -d ' \r\n' < "$MESH_PROC_IPV4_CONF/phy1-sta0/arp_announce")" = "0" ] || exit 1
+# Negative: conf/all/arp_announce=2 MUST fail closed WITHOUT lowering global value!
+printf '2\n' > "$MESH_PROC_IPV4_CONF/all/arp_announce"
+if _mesh_bh_ensure_arp_sysctls "br-meshbh"; then echo "FAIL 10f-8b should fail when all=2"; exit 1; fi
+[ "$(tr -d ' \r\n' < "$MESH_PROC_IPV4_CONF/all/arp_announce")" = "2" ] || { echo "FAIL 10f-8b lowered all/arp_announce"; exit 1; }
+# Restore test under all=2 prunes wireless CHILD & UPLINK while keeping WIRED_CHILD!
+mkdir -p "$MESH_SYS_NET/dd_bh_n2/brport" "$MESH_SYS_NET/dd_bh_n3/brport" "$MESH_SYS_NET/dd_bh_tun/brport" "$MESH_SYS_NET/br-meshbh/brif"
+printf '1\n' > "$MESH_SYS_NET/dd_bh_n2/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_n2/brport/hairpin_mode"
+printf '1\n' > "$MESH_SYS_NET/dd_bh_n3/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_n3/brport/hairpin_mode"
+printf '0\n' > "$MESH_SYS_NET/dd_bh_tun/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_tun/brport/hairpin_mode"
+ln -sfn "$MESH_SYS_NET/dd_bh_n2" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_n2"
+ln -sfn "$MESH_SYS_NET/dd_bh_n3" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_n3"
+ln -sfn "$MESH_SYS_NET/dd_bh_tun" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_tun"
+_mesh_bh_verify_child_tuple() { return 0; }
+_mesh_bh_reconcile_state_entry_auth() { return 0; }
+MOCK_ACT_ROLE="controller"
+ip() {
+  if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ]; then echo "$4 dev br-lan src 192.168.1.1"; return 0; fi
+  return 0
+}
+printf 'PARENT|1\nWIRED_CHILD|2|eth1|02:aa:bb:cc:dd:02|192.168.1.14|192.168.1.1|br-lan\nCHILD|3|phy2-ap1|02:aa:bb:cc:dd:03\nUPLINK|13|1|phy1-sta0\n' > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_apply_bh_guard_file() { cp "$1" "$MESH_RUN_DIR/bh_guard.state"; return 0; }
+_mesh_bh_del_link_locked() { rm -rf "$MESH_SYS_NET/$1"; return 0; }
+_mesh_verify_fw4_bh_dispatch() { return 0; }
+_mesh_restore_authorized_bh_locked || { echo "FAIL 10f-8c restore returned non-zero on selective ARP prune"; exit 1; }
+grep -q '^WIRED_CHILD|2|' "$MESH_RUN_DIR/bh_guard.state" || { echo "FAIL 10f-8c WIRED_CHILD missing: $(cat "$MESH_RUN_DIR/bh_guard.state")"; exit 1; }
+[ -d "$MESH_SYS_NET/dd_bh_n2" ] || { echo "FAIL 10f-8c dd_bh_n2 deleted"; exit 1; }
+[ ! -e "$MESH_SYS_NET/dd_bh_n3" ] || { echo "FAIL 10f-8c dd_bh_n3 not deleted"; exit 1; }
+[ ! -e "$MESH_SYS_NET/dd_bh_tun" ] || { echo "FAIL 10f-8c dd_bh_tun not deleted"; exit 1; }
+! grep -q '^CHILD|3|' "$MESH_RUN_DIR/bh_guard.state" || { echo "FAIL 10f-8c wireless CHILD kept in state"; exit 1; }
+! grep -q '^UPLINK|13|' "$MESH_RUN_DIR/bh_guard.state" || { echo "FAIL 10f-8c wireless UPLINK kept in state"; exit 1; }
+[ -d "$MESH_SYS_NET/dd_bh_n2" ] || { echo "FAIL 10f-8c WIRED_CHILD pruned"; exit 1; }
+! grep -q '\[ "\$_dtype" = "E" \]' "$2" || { echo "FAIL 10f-8e wrong E discriminator"; exit 1; }
+grep -q '\[ "\$_dtype" = "L" \]' "$2" || { echo "FAIL 10f-8e missing L discriminator"; exit 1; }
+# Verify zero hardcoded arp_announce=2 left in production auto_mesh
+! grep -q 'echo 2 > "/proc/sys/net/ipv4/conf/' "$2" || { echo "FAIL 10f-8d leftover arp_announce=2"; exit 1; }
+unset MESH_PROC_IPV4_CONF
+
 echo "Case 29 (r251.7) passed."
 EOF_R251
 
