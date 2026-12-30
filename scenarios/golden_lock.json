@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T10:30:42.636Z",
+      "verified_at": "2026-12-30T10:36:13.629Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -90,7 +90,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
-          "sha256": "11c846b9389d03040c59e725d7544fb235c21d5a1b1160b908233f850bbb0810",
+          "sha256": "8c2ea07e84f1a636ede8fde8ca9aadac479dfae0be32ec96d7523eef079605e3",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
@@ -581,7 +581,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T10:30:42.842Z",
+      "verified_at": "2026-12-30T10:36:13.749Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -2508,7 +2508,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "c82e241a76e3324d12df7e377a6f60b42ae08b320c249e8f7b25ce608d5f8f76",
+          "sha256": "f7eb615b99042b5deadc7e3edcea179944dedee2ac226a2ee690c0b12c3f4dca",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua": {
@@ -2541,7 +2541,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T10:30:42.926Z",
+      "verified_at": "2026-12-30T10:36:13.873Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -2568,7 +2568,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "c82e241a76e3324d12df7e377a6f60b42ae08b320c249e8f7b25ce608d5f8f76",
+          "sha256": "f7eb615b99042b5deadc7e3edcea179944dedee2ac226a2ee690c0b12c3f4dca",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -2576,7 +2576,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "3cbd2c9ea60cb3e62f9d79097a9a18d1322139edef8de5a7690d7432596ff9ea",
+          "sha256": "af2e5427756ae352b81c972d0b7640d026f49d0ee9325d72392046b917d594ee",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -2596,7 +2596,7 @@
           "mode": "100644"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "58255c89a261c7c7b8709b377f68e4c648ae39660a20f0dfa46e78211c25cbb3",
+          "sha256": "46d6b5482b8efd51a10ff6fa3f09201ccc489662572c4112b78d12a6e0a3704f",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

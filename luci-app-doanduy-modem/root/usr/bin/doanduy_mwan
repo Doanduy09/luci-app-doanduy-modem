@@ -1620,34 +1620,41 @@ apply_mwan_rps_tuning() {
                     if [ "$_pkt_steer" = "0" ] && [ -r /usr/lib/doanduy_offload.sh ] && ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_mtk_hnat ) >/dev/null 2>&1; then
                         if [ -f "$rps_file" ]; then
                             _rps_tmp="${rps_file}.tmp.$$"
-                            : > "$_rps_tmp"
-                            while IFS='|' read -r _rq _rorig _rapp; do
-                                [ -n "$_rq" ] || continue
-                                case "$_rq" in
-                                    "${ifpath}/queues/rx-"*"/rps_cpus")
-                                        if [ -w "$_rq" ]; then
-                                            _rcur=$(tr -d ' \r\n' < "$_rq" 2>/dev/null | sed 's/^0*//')
-                                            [ -z "$_rcur" ] && _rcur="0"
-                                            _ran=$(printf '%s' "$_rapp" | sed 's/^0*//')
-                                            [ -z "$_ran" ] && _ran="0"
-                                            if [ "$_rcur" = "$_ran" ]; then
-                                                if ! echo "${_rorig:-0}" > "$_rq" 2>/dev/null; then
-                                                    printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp"
+                            _rps_tmp_ok=1
+                            : > "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
+                            if [ "$_rps_tmp_ok" = "1" ]; then
+                                while IFS='|' read -r _rq _rorig _rapp; do
+                                    [ -n "$_rq" ] || continue
+                                    case "$_rq" in
+                                        "${ifpath}/queues/rx-"*"/rps_cpus")
+                                            if [ -w "$_rq" ]; then
+                                                _rcur=$(tr -d ' \r\n' < "$_rq" 2>/dev/null | sed 's/^0*//')
+                                                [ -z "$_rcur" ] && _rcur="0"
+                                                _ran=$(printf '%s' "$_rapp" | sed 's/^0*//')
+                                                [ -z "$_ran" ] && _ran="0"
+                                                if [ "$_rcur" = "$_ran" ]; then
+                                                    if ! echo "${_rorig:-0}" > "$_rq" 2>/dev/null; then
+                                                        printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
+                                                    fi
                                                 fi
+                                            else
+                                                printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
                                             fi
-                                        else
-                                            printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp"
-                                        fi
-                                        ;;
-                                    *)
-                                        printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp"
-                                        ;;
-                                esac
-                            done < "$rps_file"
-                            if [ -s "$_rps_tmp" ]; then
-                                mv -f "$_rps_tmp" "$rps_file" 2>/dev/null || rm -f "$_rps_tmp" 2>/dev/null || true
+                                            ;;
+                                        *)
+                                            printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
+                                            ;;
+                                    esac
+                                done < "$rps_file"
+                            fi
+                            if [ "$_rps_tmp_ok" = "1" ]; then
+                                if [ -s "$_rps_tmp" ]; then
+                                    mv -f "$_rps_tmp" "$rps_file" 2>/dev/null || rm -f "$_rps_tmp" 2>/dev/null || true
+                                else
+                                    rm -f "$_rps_tmp" "$rps_file" 2>/dev/null || true
+                                fi
                             else
-                                rm -f "$_rps_tmp" "$rps_file" 2>/dev/null || true
+                                rm -f "$_rps_tmp" 2>/dev/null || true
                             fi
                         fi
                         continue

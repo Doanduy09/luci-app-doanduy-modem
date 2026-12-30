@@ -318,10 +318,11 @@ doanduy_mesh_has_wireless_tunnel() {
 _doanduy_is_live_mwan_pid() {
 	local _r="$1" _pid="$2" _cmd=""
 	case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$_pid" -ge 2 ] 2>/dev/null || return 1
 	[ -r "${_r}/proc/${_pid}/cmdline" ] || return 1
 	_cmd=$(tr '\000' ' ' < "${_r}/proc/${_pid}/cmdline" 2>/dev/null || true)
 	case "$_cmd" in
-		*doanduy_mwan*) return 0 ;;
+		*doanduy_mwan*daemon*) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -398,13 +399,14 @@ doanduy_reconcile_mtk_hnat() {
 			_mwan_inh=1
 		elif [ "$_reason" = "mwan" ] && [ "$_want" = "0" ]; then
 			_mwan_inh=0
-		elif [ -f "${_dir}/mwan.inhibit" ]; then
+		else
+			_mwan_dir="${DOANDUY_MWAN_RUN_DIR:-${_r}/var/run/doanduy_mwan}"
+			_mwan_pid_f="${_mwan_dir}/daemon.pid"
+			_mwan_st_f="${_mwan_dir}/mtk_hnat_steering"
 			if [ "${DOANDUY_MTK_HNAT_TRUST_MARKERS:-0}" = "1" ]; then
-				_mwan_inh=1
-			else
-				_mwan_dir="${DOANDUY_MWAN_RUN_DIR:-${_r}/var/run/doanduy_mwan}"
-				_mwan_pid_f="${_mwan_dir}/daemon.pid"
-				_mwan_st_f="${_mwan_dir}/mtk_hnat_steering"
+				[ -f "${_dir}/mwan.inhibit" ] && _mwan_inh=1
+			elif [ -f "${_dir}/mwan.inhibit" ] || [ -f "$_mwan_st_f" ]; then
+				# M4-A: recover missing mwan.inhibit from live mtk_hnat_steering + verified daemon.pid
 				if [ -n "${DOANDUY_MWAN_UCI_ENABLED+x}" ]; then
 					_mwan_en="$DOANDUY_MWAN_UCI_ENABLED"
 				else
@@ -416,19 +418,20 @@ doanduy_reconcile_mtk_hnat() {
 				elif [ -f "$_mwan_pid_f" ]; then
 					_mpid=$(tr -cd '0-9' < "$_mwan_pid_f" 2>/dev/null || true)
 					if [ -n "$_mpid" ] && _doanduy_is_live_mwan_pid "$_r" "$_mpid"; then
+						[ -f "${_dir}/mwan.inhibit" ] || printf '1\n' > "${_dir}/mwan.inhibit" 2>/dev/null || true
 						_mwan_inh=1
 					else
 						rm -f "${_dir}/mwan.inhibit" "$_mwan_st_f" 2>/dev/null || true
 						_mwan_inh=0
 					fi
 				else
-					# Transient startup window before daemon.pid is written (<=15s) vs crashed stale marker
 					_st_ts=$(tr -cd '0-9' < "$_mwan_st_f" 2>/dev/null || echo 0)
 					[ -r "${_r}/proc/uptime" ] && read -r _up_s _ < "${_r}/proc/uptime" 2>/dev/null || read -r _up_s _ < /proc/uptime 2>/dev/null || _up_s=0
 					_up_s="${_up_s%%.*}"
 					case "$_up_s" in ''|*[!0-9]*) _up_s=0 ;; esac
 					case "$_st_ts" in ''|*[!0-9]*) _st_ts=0 ;; esac
 					if [ "$_st_ts" -gt 0 ] && [ "$_up_s" -ge "$_st_ts" ] && [ $((_up_s - _st_ts)) -le 15 ]; then
+						[ -f "${_dir}/mwan.inhibit" ] || printf '1\n' > "${_dir}/mwan.inhibit" 2>/dev/null || true
 						_mwan_inh=1
 					else
 						rm -f "${_dir}/mwan.inhibit" "$_mwan_st_f" 2>/dev/null || true
@@ -463,8 +466,10 @@ doanduy_reconcile_mtk_hnat() {
 		# 5) Reconcile without redundant writes; retain recovery state on write failure (M3)
 		if [ "$_mesh_inh" = "1" ] || [ "$_mwan_inh" = "1" ]; then
 			if [ ! -f "${_dir}/inhibited" ]; then
-				printf '%s\n' "$_cur" > "${_dir}/orig_enabled" 2>/dev/null || true
-				printf '1\n' > "${_dir}/inhibited" 2>/dev/null || true
+				# Require durable snapshot before disabling an originally enabled hook
+				if ! printf '%s\n' "$_cur" > "${_dir}/orig_enabled" 2>/dev/null || ! printf '1\n' > "${_dir}/inhibited" 2>/dev/null; then
+					[ "$_cur" = "1" ] && exit 1
+				fi
 			fi
 			if [ "$_cur" = "1" ]; then
 				if [ -w "$_hook" ] && printf '0\n' > "$_hook" 2>/dev/null; then

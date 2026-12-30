@@ -1912,5 +1912,29 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     _dval=$(awk -v p=500 -v pr=300 'BEGIN{v=int(pr+(p-pr)*0.90+0.5); if(v<pr) v=pr; print v}')
     [ "$_dval" = "480" ]
 
+
+    # R8 (M4-A): deferred initial MWAN inhibit (mwan.inhibit absent, valid mtk_hnat_steering + live daemon.pid) auto-recovers via generic reconcile!
+    _hm4a="$_t/hm4a"
+    mkdir -p "$_hm4a/sys/kernel/debug/hnat" "$_hm4a/tmp/run/doanduy_mtk_hnat" "$_hm4a/var/run/doanduy_mwan" "$_hm4a/proc/12345" "$_hm4a/var/lock" "$_hm4a/var/run"
+    echo "enabled" > "$_hm4a/sys/kernel/debug/hnat/hook_toggle"
+    echo "100" > "$_hm4a/var/run/doanduy_mwan/mtk_hnat_steering"
+    echo "12345" > "$_hm4a/var/run/doanduy_mwan/daemon.pid"
+    printf '/bin/sh\0/usr/bin/doanduy_mwan\0daemon\0' > "$_hm4a/proc/12345/cmdline"
+    (
+        export DOANDUY_OFFLOAD_ROOT="$_hm4a" DOANDUY_MTK_HNAT_HOOK_PATH="$_hm4a/sys/kernel/debug/hnat/hook_toggle"
+        export DOANDUY_MTK_HNAT_RUN_DIR="$_hm4a/tmp/run/doanduy_mtk_hnat" DOANDUY_MTK_HNAT_LOCK="$_hm4a/var/lock/hnat.lock"
+        export DOANDUY_HNAT_DETECT_LOCK="$_hm4a/var/run/hnat-detect.lock" DOANDUY_MTK_HNAT_TURBOACC_FP="mediatek_hnat"
+        export DOANDUY_MWAN_RUN_DIR="$_hm4a/var/run/doanduy_mwan" DOANDUY_MWAN_UCI_ENABLED="1"
+        . "$_off"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 2 ] && [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+        [ -f "$_hm4a/tmp/run/doanduy_mtk_hnat/mwan.inhibit" ]
+        # Helper cmdline (not daemon) MUST NOT count as live daemon
+        printf '/bin/sh\0/usr/bin/doanduy_mwan\0status\0' > "$_hm4a/proc/12345/cmdline"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 2 ] && [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "1" ]
+        [ ! -f "$_hm4a/tmp/run/doanduy_mtk_hnat/mwan.inhibit" ]
+    )
+    echo "[PASS] r264 M4-A + PID daemon identity + snapshot/RPS hardening tests"
     echo "[PASS] r262 H1/H2/H3/M1/M2/M3/M4/L1 regression suite"
 )

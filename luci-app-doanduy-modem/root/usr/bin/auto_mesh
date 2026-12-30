@@ -7204,14 +7204,12 @@ _mesh_ensure_node_l2_tunnel() {
 				[ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ] || [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || return 0
 				_mesh_call_gretap_bh_safe "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_loc" "$_rem" "$_udev" "$_ldev"
 			}
-			local _gt_rc=0
 			if [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; then
-				_l2_attach_gretap_locked || { _gt_rc=$?; logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true; }
+				_l2_attach_gretap_locked || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
 			else
-				with_dnsmasq_lock _l2_attach_gretap_locked || { _gt_rc=$?; logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true; }
+				with_dnsmasq_lock _l2_attach_gretap_locked || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
 			fi
 			_mesh_sync_mtk_hnat_now
-			[ "$_gt_rc" -eq 0 ] || true
 			;;
 	esac
 }
@@ -16527,7 +16525,6 @@ EOF_BHRF
 $_bh_arps
 EOF_BHARP
 		wait 2>/dev/null || true
-		_mesh_sync_mtk_hnat_now
 		local _td="" _tbn="" _tsfx="" _toct="" _tmiss=0
 		for _td in /sys/class/net/${FLAT_L2_TUN_PREFIX:-dd_l2_}n*; do
 			[ -e "$_td" ] || continue
@@ -16555,6 +16552,7 @@ EOF_BHARP
 					;;
 			esac
 		done
+		_mesh_sync_mtk_hnat_now
 		arp_ips=$(awk -v pfx="$lan_prefix" -v ldev="$lan_dev" 'NR>1 && $3!="0x0" && $6==ldev && index($1, pfx ".")==1 {split($1,a,"."); if (a[4] ~ /^[1-9][0-9]$/) print $1}' "$arp_file" 2>/dev/null | sort -u)
 		arp_cnt=0
 		for nip in $arp_ips; do
