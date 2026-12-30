@@ -30,7 +30,7 @@
 				"doanduy.remote": [ "status" ],
 				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
 				"doanduy.opt": [ "status", "apply", "toggleOffload", "reset" ],
-				"doanduy.mesh": [ "status", "getDetails", "getVitals", "nodeAction", "setMode", "setConfig", "setWifi", "getRouterIcons", "discoverRouterIcon", "saveRouterIcon", "deleteRouterIcon" ],
+				"doanduy.mesh": [ "status", "getDetails", "getVitals", "nodeAction", "setMode", "setConfig", "setWifi", "getRouterIcons", "discoverRouterIcon", "saveRouterIcon", "deleteRouterIcon", "setRouterIconOverride" ],
 				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "confirmSubnet", "rollbackSubnet", "fixSubnetStatus", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction", "wakeDevice", "setWwanCake" ],
 				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
 				"doanduy.ota": [ "status", "check", "meshCheck" ],

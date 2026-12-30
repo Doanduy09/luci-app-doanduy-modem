@@ -7282,16 +7282,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const crypto = require('node:crypto');
 const root = process.cwd();
 const resDir = path.join(root, 'luci-app-doanduy-modem', 'htdocs', 'luci-static', 'resources', 'doanduy');
 const routersDir = path.join(resDir, 'routers');
 const manifestPath = path.join(routersDir, 'manifest.json');
-const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+const manifestRaw = fs.readFileSync(manifestPath);
+assert.equal(manifestRaw.includes(0x0d), false, 'CR byte found in manifest.json');
+assert.ok(manifestRaw.length <= 110 * 1024, 'manifest.json too large: ' + manifestRaw.length);
+const manifest = JSON.parse(manifestRaw.toString('utf8'));
 
-// 4.1 Verify all 90 WebP ASCII LF JSON assets
-assert.equal(manifest.devices.length, 90, 'Expected 90 devices in manifest.json');
+// 4.1 Verify all 210..240 WebP ASCII LF JSON assets + unique SHA256 + budgets
+assert.ok(manifest.devices.length >= 210 && manifest.devices.length <= 240, 'Expected 210..240 devices in manifest.json, got ' + manifest.devices.length);
 let totalBytes = 0;
+let rawWebpBytes = 0;
 const kwMap = new Map();
+const shaSet = new Set();
 for (const dev of manifest.devices) {
   const fp = path.join(routersDir, dev.asset);
   assert.ok(fs.existsSync(fp), 'Missing asset: ' + dev.asset);
@@ -7304,6 +7310,10 @@ for (const dev of manifest.devices) {
   const bin = Buffer.from(doc.dataUrl.slice('data:image/webp;base64,'.length), 'base64');
   assert.equal(bin.subarray(0, 4).toString('ascii'), 'RIFF', 'Bad RIFF in ' + dev.asset);
   assert.equal(bin.subarray(8, 12).toString('ascii'), 'WEBP', 'Bad WEBP in ' + dev.asset);
+  const sh = crypto.createHash('sha256').update(bin).digest('hex');
+  assert.ok(!shaSet.has(sh), 'Duplicate WebP SHA256 in ' + dev.asset);
+  shaSet.add(sh);
+  rawWebpBytes += bin.length;
   assert.ok(doc.w >= 16 && doc.w <= 384 && doc.h >= 16 && doc.h <= 384, 'Bad dims in ' + dev.asset);
   for (const kw of dev.match_keywords || []) {
     const kl = kw.toLowerCase().trim();
@@ -7311,7 +7321,8 @@ for (const dev of manifest.devices) {
     kwMap.set(kl, dev.id);
   }
 }
-assert.ok(totalBytes <= 750 * 1024, 'ASCII JSON total too large: ' + totalBytes);
+assert.ok(rawWebpBytes <= 1250 * 1024, 'Raw WebP total too large: ' + rawWebpBytes);
+assert.ok(totalBytes <= 1650 * 1024, 'ASCII JSON total too large: ' + totalBytes);
 
 // Helper to load LuCI baseclass module in Node VM
 function loadLuciMod(relPath, deps) {
@@ -7413,14 +7424,32 @@ const activeRafs = new Set();
 function makeEl(tag, attrs, children) {
   const el = {
     tag, attrs: attrs || {}, style: {}, dataset: {}, children: [], isConnected: true, offsetParent: {},
-    className: (attrs && attrs.class) || '', textContent: '',
-    appendChild(c) { this.children.push(c); return c; },
+    offsetHeight: 420, clientWidth: 960, value: (attrs && attrs.value) || '',
+    className: (attrs && attrs.class) || '', textContent: '', listeners: Object.create(null), focused: false,
+    appendChild(c) { if (c && typeof c === 'object') c.parent = this; this.children.push(c); return c; },
     removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
     get firstChild() { return this.children[0] || null; },
-    getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600, bottom: 200 }; },
+    focus() { this.focused = true; },
+    getBoundingClientRect() {
+      let sc = 1;
+      for (let cur = this; cur; cur = cur.parent) {
+        const m = String((cur.style && cur.style.transform) || '').match(/scale\(([\d.]+)\)/);
+        if (m) { sc = Number(m[1]); break; }
+      }
+      if (this.className.includes('dd-m3d-scene')) return { left: 10, top: 20, width: 960 * sc, height: 420 * sc, bottom: 20 + 420 * sc };
+      if (this.className.includes('dd-m3d-pedestal')) return { left: 10 + 100 * sc, top: 20 + 60 * sc, width: 148 * sc, height: 112 * sc, bottom: 20 + 172 * sc };
+      return { left: 0, top: 0, width: 800, height: 600, bottom: 200 };
+    },
     getContext() { return null; },
+    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+    removeEventListener(ev, fn) { if (this.listeners[ev]) this.listeners[ev] = this.listeners[ev].filter((f) => f !== fn); },
+    dispatch(ev) { for (const fn of (this.listeners[ev] || [])) fn({ target: this, key: ev }); },
   };
-  for (const ch of (children || [])) el.appendChild(ch);
+  if (typeof children === 'string' || typeof children === 'number') {
+    el.textContent = String(children);
+  } else {
+    for (const ch of (children || [])) el.appendChild(ch);
+  }
   return el;
 }
 const mesh3d = loadLuciMod(path.join(resDir, 'mesh_3d.js'), {
@@ -7467,7 +7496,30 @@ assert.equal(ctrl.isAnimating(), false, 'rAF must stop after setActive(false)');
 assert.equal(activeRafs.size, 0, 'No leaked rAF handles after 100 toggles');
 ctrl.destroy();
 
-// 4.4b Unchanged-topology polling retries transient AUTO discovery after 60s backoff
+// 4.4b Signal metrics, conduit colors, override keys, 1/6/12/32-node topologies, gallery pagination
+assert.equal(mesh3d.parseSignalMetrics('Dây LAN', 0).badge, 'LAN', 'Wired without Mbps must not invent 1G LAN');
+assert.equal(mesh3d.parseSignalMetrics('-55 dBm · 1200 Mbps', 0).isWeak, false, 'TQ=0 must not be treated as weak');
+assert.equal(mesh3d.parseSignalMetrics('-78 dBm · 400 Mbps', 200).isWeak, true, 'RSSI <= -72 must be weak');
+assert.equal(mesh3d.parseSignalMetrics('-60 dBm · 600 Mbps', 120).isWeak, true, 'TQ 1..139 must be weak');
+assert.equal(mesh3d.getLinkColor(mesh3d.parseSignalMetrics('Dây', 0), false, false).stroke, '#ef4444');
+assert.equal(mesh3d.getLinkColor(mesh3d.parseSignalMetrics('-50 dBm', 220), true, true).stroke, '#c084fc');
+assert.equal(mesh3d.getLinkColor(mesh3d.parseSignalMetrics('Dây', 0), false, true).stroke, '#60a5fa');
+assert.equal(mesh3d.getLinkColor(mesh3d.parseSignalMetrics('-78 dBm', 120), false, true).stroke, '#f59e0b');
+assert.equal(mesh3d.getLinkColor(mesh3d.parseSignalMetrics('-45 dBm', 220), false, true).stroke, '#10b981');
+assert.equal(mesh3d.getOverrideKeyForNode({ mac: '00:11:22:33:44:55', ip: '192.168.1.10' }), 'mac:00:11:22:33:44:55');
+assert.equal(mesh3d.getOverrideKeyForNode({ mac: '02:11:22:33:44:55', ip: '192.168.1.10' }), 'ip:192.168.1.10');
+for (const sz of [1, 6, 12, 32]) {
+  const peers = Array.from({ length: sz - 1 }, (_, i) => ({
+    ip: '192.168.1.' + (10 + i),
+    parent_ip: i < 5 ? '192.168.1.1' : ('192.168.1.' + (10 + (i % 5))),
+    model: 'SDMC NR3053'
+  }));
+  const tp = mesh3d.normalizeTopology({ success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-CS-02', peers }, {});
+  assert.equal(tp.nodes.length, sz, 'Topology size mismatch for ' + sz);
+  assert.equal(tp.edges.length, sz - 1, 'Edge count mismatch for ' + sz);
+}
+
+// 4.4c Unchanged-topology polling retries transient AUTO discovery after 60s backoff
 (async () => {
   let fakeNow = 1000000;
   const origNow = Date.now;
@@ -7489,12 +7541,24 @@ ctrl.destroy();
     requestAnimationFrame: () => 0,
     cancelAnimationFrame: () => {},
   });
-  const rc = mesh3dRetry.createController({ container: makeEl('div'), rpc: { getIcons: () => Promise.resolve({ success: true, items: {}, neg: {} }) } });
+  const rc = mesh3dRetry.createController({ container: makeEl('div'), rpc: { getIcons: () => Promise.resolve({ success: true, items: {}, neg: {}, overrides: { 'ip:192.168.1.1': { type: 'custom', id: 'evicted_slug' } } }) } });
   const unknownSt = { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'ZZZ-BrandNew-X999', peers: [] };
   rc.setActive(true);
   rc.update(unknownSt, {});
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(discoverCalls, 1, 'Initial discovery must fire once');
+  assert.equal(discoverCalls, 1, 'Initial discovery must fire once (even with evicted custom override)');
+  // Open inspector & gallery and verify page cap <= 16 items
+  rc.openInspector('192.168.1.1');
+  const findAllByCls = (el, cls, acc) => {
+    acc = acc || [];
+    if (String(el.className || '').split(/\s+/).includes(cls)) acc.push(el);
+    for (const c of (el.children || [])) findAllByCls(c, cls, acc);
+    return acc;
+  };
+  const galBtns = findAllByCls(rc.element, 'dd-m3d-btn').filter((b) => String(b.textContent || '').includes('Đổi hình') || (b.children || []).some((ch) => String(ch).includes('Đổi hình')));
+  if (galBtns[0] && galBtns[0].attrs && galBtns[0].attrs.click) galBtns[0].attrs.click();
+  const galItems = findAllByCls(rc.element, 'dd-m3d-gal-item');
+  assert.equal(galItems.length, 16, 'Gallery must render exact 16 items per page on 215-device catalog, got ' + galItems.length);
   fakeNow += 30000;
   rc.update(unknownSt, {});
   await new Promise((r) => setTimeout(r, 10));
@@ -7505,15 +7569,211 @@ ctrl.destroy();
   assert.equal(discoverCalls, 2, 'Must retry discovery after 60s backoff even when topology is unchanged');
   rc.destroy();
   Date.now = origNow;
+
+  // 4.4d Full gallery paging, search, close, concurrency<=3, manual AUTO force bypass, IP->MAC reset, eviction fallback, live Inspector, race/error & zoom math
+  const docListeners = Object.create(null);
+  const mkDoc = {
+    hidden: false, head: makeEl('head'), getElementById: () => null, createElement: makeEl,
+    addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+    removeEventListener: (ev, fn) => { if (docListeners[ev]) docListeners[ev] = docListeners[ev].filter((f) => f !== fn); },
+  };
+  const findAll = (el, pred, acc) => {
+    acc = acc || [];
+    if (pred(el)) acc.push(el);
+    for (const c of (el.children || [])) findAll(c, pred, acc);
+    return acc;
+  };
+  const hasCls = (el, cls) => String(el.className || '').split(/\s+/).includes(cls);
+  const textOf = (el) => {
+    if (el === null || el === undefined) return '';
+    if (typeof el === 'string' || typeof el === 'number') return String(el);
+    return String(el.textContent || '') + (el.children || []).map(textOf).join('');
+  };
+
+  // Manual AUTO force bypasses clientNegCache/sessionStorage while automatic discovery respects it
+  const fakeSS = new Map();
+  let forceDiscoverSeen = [];
+  const cutoutForce = loadLuciMod(path.join(resDir, 'mesh_cutout.js'), {
+    sessionStorage: { getItem: (k) => fakeSS.get(k) || null, setItem: (k, v) => fakeSS.set(k, v), removeItem: (k) => fakeSS.delete(k) },
+  });
+  cutoutForce.markNegative('force_retry_model');
+  const rSkip = await cutoutForce.autoDiscoverAndSave({
+    slug: 'force_retry_model', model: 'ASUS RT-FORCE1', force: false,
+    rpc: { discoverIcon: (m, f) => { forceDiscoverSeen.push(f); return Promise.resolve({ success: true, candidates: [] }); }, saveIcon: () => Promise.resolve({ success: true }) }
+  });
+  assert.equal(rSkip.reason, 'negative_cached');
+  assert.equal(forceDiscoverSeen.length, 0, 'Non-force AUTO must obey clientNegCache');
+  await cutoutForce.autoDiscoverAndSave({
+    slug: 'force_retry_model', model: 'ASUS RT-FORCE1', force: true,
+    rpc: { discoverIcon: (m, f) => { forceDiscoverSeen.push(f); return Promise.resolve({ success: true, candidates: [] }); }, saveIcon: () => Promise.resolve({ success: true }) }
+  });
+  assert.deepEqual(forceDiscoverSeen, [true], 'Manual force=true must bypass clientNegCache/sessionStorage and pass force=true to RPC');
+
+  // Gallery concurrency <= 3, paging, search, close + IP->MAC reset + eviction + live Inspector + race/error + zoom math
+  let inflightAssets = 0, maxInflightAssets = 0;
+  let overrideCalls = [];
+  let resolveFirstOverride = null;
+  let customRespMode = 'not_found';
+  const m3dFull = loadLuciMod(path.join(resDir, 'mesh_3d.js'), {
+    matcher, cutout: cutoutForce, E: makeEl, document: mkDoc,
+    window: { devicePixelRatio: 1, addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false }) },
+    fetch: (u) => {
+      const su = String(u);
+      if (su.includes('manifest.json')) return Promise.resolve({ ok: true, json: () => Promise.resolve(manifest) });
+      inflightAssets++;
+      if (inflightAssets > maxInflightAssets) maxInflightAssets = inflightAssets;
+      return new Promise((res) => setTimeout(() => {
+        inflightAssets--;
+        res({ ok: true, json: () => Promise.resolve({ dataUrl: sampleDataUrl }) });
+      }, 5));
+    },
+    requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+  });
+  const fullCtrl = m3dFull.createController({
+    container: makeEl('div'),
+    rpc: {
+      getIcons: (slug) => {
+        if (!slug) return Promise.resolve({
+          success: true,
+          items: { evict_me: { model: 'Old Evict' }, busy_keep: { model: 'Keep Me' } },
+          neg: {},
+          overrides: { 'ip:192.168.1.10': { type: 'catalog', id: 'jdcloud_athena', updated_at: 100 } }
+        });
+        if (slug === 'evict_me') return Promise.resolve({ success: false, code: customRespMode });
+        if (slug === 'busy_keep') return Promise.resolve({ success: false, code: 'busy' });
+        return Promise.resolve({ success: false, code: 'not_found' });
+      },
+      setIconOverride: (key, tt, tid) => {
+        overrideCalls.push({ key, tt, tid });
+        if (overrideCalls.length === 1) return new Promise((r) => { resolveFirstOverride = r; });
+        return Promise.resolve({ success: false, code: 'low_flash_space' });
+      },
+      getDetails: () => Promise.resolve({ success: true, node_hosts: [{ ip: '192.168.1.1', hosts: [] }] })
+    }
+  });
+  const topoBase = {
+    success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'Old Evict',
+    peers: [{ ip: '192.168.1.10', parent_ip: '192.168.1.1', model: 'SDMC NR3053', mac: '' }]
+  };
+  fullCtrl.setActive(true);
+  fullCtrl.update(topoBase, { '192.168.1.1': { cpu_pct: 12, temp_c: 45, mem_avail_mb: 300, uptime_s: 120 } });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.ok(maxInflightAssets <= 3, 'Max concurrent asset fetches must be <= 3, got ' + maxInflightAssets);
+
+  // Open Inspector -> assert gallery button exists -> exact 16 items -> page 2 -> search -> close
+  fullCtrl.openInspector('192.168.1.10');
+  const galBtnsFull = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-btn') && textOf(e).includes('Đổi hình'));
+  assert.equal(galBtnsFull.length, 1, 'Expected exactly 1 Đổi hình button');
+  galBtnsFull[0].attrs.click();
+  const page1Items = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item'));
+  assert.equal(page1Items.length, 16, 'Gallery page 1 must render exact 16 items');
+  const p1First = page1Items[0].attrs.title;
+  const nextBtn = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-btn') && textOf(e).includes('Sau ▶'))[0];
+  assert.ok(nextBtn, 'Expected Sau ▶ pagination button');
+  nextBtn.attrs.click();
+  const page2Items = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item'));
+  assert.equal(page2Items.length, 16, 'Gallery page 2 must render exact 16 items');
+  assert.notEqual(page2Items[0].attrs.title, p1First, 'Page 2 must show different items than page 1');
+
+  // Search filters cleanly & live polling updates Inspector telemetry without replacing searchInp
+  const searchInp = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-search'))[0];
+  assert.ok(searchInp, 'Expected gallery search input');
+  searchInp.value = 'be96u';
+  searchInp.dispatch('input');
+  const filtered = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item'));
+  assert.ok(filtered.length >= 1 && filtered.length < 16, 'Search be96u must narrow gallery');
+  searchInp.focus();
+  fullCtrl.update(topoBase, { '192.168.1.10': { cpu_pct: 77, temp_c: 68, mem_avail_mb: 256, uptime_s: 3600 } });
+  const searchInpAfter = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-search'))[0];
+  assert.equal(searchInpAfter, searchInp, 'Live polling must NOT replace search input node');
+  assert.ok(textOf(fullCtrl.element).includes('77%') && textOf(fullCtrl.element).includes('68°C'), 'Inspector telemetry must update live');
+
+  // IP->MAC reset: peer gains valid global unicast MAC, reset MUST still delete ip:192.168.1.10 (serialized against double click)
+  const topoWithMac = {
+    success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'Old Evict',
+    peers: [{ ip: '192.168.1.10', parent_ip: '192.168.1.1', model: 'SDMC NR3053', mac: '00:11:22:33:44:55' }]
+  };
+  fullCtrl.update(topoWithMac, {});
+  const resetBtn = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-btn') && textOf(e).includes('↺ Mặc định'))[0];
+  assert.ok(resetBtn, 'Expected ↺ Mặc định button for IP-pinned node after MAC arrives');
+  resetBtn.attrs.click();
+  resetBtn.attrs.click(); // duplicate click while first RPC is inflight MUST be serialized
+  assert.equal(overrideCalls.length, 1, 'Concurrent override writes must be serialized');
+  assert.equal(overrideCalls[0].key, 'ip:192.168.1.10', 'Must reset matched ip: key instead of newly-seen mac: key');
+  assert.equal(overrideCalls[0].tt, 'reset');
+  resolveFirstOverride({ success: false, code: 'low_flash_space' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(textOf(fullCtrl.element).includes('Flash'), 'low_flash_space error must be visibly shown');
+
+  // Verify pinning a NEW catalog item after MAC arrived uses mac:00:11:22:33:44:55 (live node, NOT stale IP-only closure)
+  const pinItem = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item'))[0];
+  assert.ok(pinItem, 'Expected filtered gallery item to pin');
+  pinItem.attrs.click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(overrideCalls.length, 2, 'Expected second override RPC after first settled');
+  assert.equal(overrideCalls[1].key, 'mac:00:11:22:33:44:55', 'New pin after MAC arrival must use live mac: key');
+  assert.equal(overrideCalls[1].tt, 'catalog');
+
+  // Verify delayed queued thumbnail is NOT dropped when user searches rapidly while queue is still pending
+  const rapidSearch = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-search'))[0];
+  rapidSearch.value = '';
+  rapidSearch.dispatch('input');
+  const page1TitleQueued = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item'))[15].attrs.title;
+  rapidSearch.value = page1TitleQueued.split(' ')[0].toLowerCase();
+  rapidSearch.dispatch('input');
+  await new Promise((r) => setTimeout(r, 60));
+  const rapidThumbs = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-thumb'));
+  assert.ok(rapidThumbs.length >= 1 && rapidThumbs.some((t) => String(t.src || '').startsWith('data:image/webp;base64,')), 'Queued thumbnail reused by rapid search must still load valid src');
+
+  // Zoom-invariant scene-space Bezier endpoints (75%, 100%, 125%) + Fullscreen ESC fallback
+  const yAt = (z) => { fullCtrl.applyZoom(z); const g = fullCtrl.getEdgeGeoms()[0]; return [Math.round(g.y1), Math.round(g.y2)]; };
+  const y100 = yAt(1.0), y75 = yAt(0.75), y125 = yAt(1.25);
+  assert.deepEqual(y75, y100, 'Zoom 75% Bezier endpoints must match 100%');
+  assert.deepEqual(y125, y100, 'Zoom 125% Bezier endpoints must match 100%');
+  fullCtrl.toggleFullscreen();
+  assert.ok(fullCtrl.element.className.includes('is-fs-fallback'), 'Fullscreen fallback class must toggle on');
+  for (const fn of (docListeners.keydown || [])) fn({ key: 'Escape' });
+  assert.ok(!fullCtrl.element.className.includes('is-fs-fallback'), 'ESC must exit fullscreen fallback');
+
+  // Disappearing peer closes Inspector automatically
+  fullCtrl.update({ success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'Old Evict', peers: [] }, {});
+  const insClosed = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-inspector'))[0];
+  assert.equal(insClosed.style.display, 'none', 'Inspector must close when selected node disappears');
+
+  // Confirm mid-session eviction (not_found) clears customMeta while transient busy keeps customMeta
+  const evictNodeSt = { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'Old Evict', peers: [{ ip: '192.168.1.15', parent_ip: '192.168.1.1', model: 'Keep Me' }] };
+  fullCtrl.update(evictNodeSt, {});
+  await new Promise((r) => setTimeout(r, 35));
+  const evictImgs = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-img'));
+  assert.ok(evictImgs.length >= 2);
+  // Open gallery under AUTO tab (clear prior search filter): 'Old Evict' (not_found) MUST be removed; 'Keep Me' (busy) MUST remain
+  fullCtrl.openInspector('192.168.1.1');
+  findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-btn') && textOf(e).includes('Đổi hình'))[0].attrs.click();
+  const autoSearch = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-search'))[0];
+  autoSearch.value = '';
+  autoSearch.dispatch('input');
+  findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-btn') && textOf(e) === 'AUTO')[0].attrs.click();
+  const autoGalTitles = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item')).map((e) => e.attrs.title);
+  assert.ok(!autoGalTitles.includes('Old Evict'), 'Confirmed not_found custom icon must be removed from customMeta');
+  assert.ok(autoGalTitles.includes('Keep Me'), 'Transient busy custom icon must remain in customMeta');
+
+  // Confirm close gallery leaves 0 gal items
+  fullCtrl.openInspector('192.168.1.1');
+  fullCtrl.closeInspector();
+  assert.equal(findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item')).length, 0);
+  fullCtrl.destroy();
 })().catch((e) => { console.error(e); process.exit(1); });
 
 // 4.5 Check ACL parity & LF across new files
 const rpcdSrc = fs.readFileSync(path.join(root, 'luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh'), 'utf8');
 assert.equal(rpcdSrc.includes('\r'), false);
-assert.ok(rpcdSrc.includes('getRouterIcons') && rpcdSrc.includes('discoverRouterIcon') && rpcdSrc.includes('saveRouterIcon') && rpcdSrc.includes('deleteRouterIcon'));
+assert.ok(rpcdSrc.includes('getRouterIcons') && rpcdSrc.includes('discoverRouterIcon') && rpcdSrc.includes('saveRouterIcon') && rpcdSrc.includes('deleteRouterIcon') && rpcdSrc.includes('setRouterIconOverride'));
+const aclDoc = JSON.parse(fs.readFileSync(path.join(root, 'luci-app-doanduy-modem/root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json'), 'utf8'));
+assert.ok(aclDoc['luci-app-doanduy-modem'].write.ubus['doanduy.mesh'].includes('setRouterIconOverride'), 'write.ubus must include setRouterIconOverride');
+assert.ok(!((aclDoc['luci-app-doanduy-modem'].read.ubus || {})['doanduy.mesh'] || []).includes('setRouterIconOverride'), 'read.ubus must NOT include setRouterIconOverride');
 const luaSrc = fs.readFileSync(path.join(root, 'luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua'), 'utf8');
 assert.equal(luaSrc.includes('\r'), false);
-console.log('Mesh 3D asset/matcher/cutout/topology checks passed: 90 assets (' + Math.round(totalBytes / 1024) + ' KiB ASCII JSON)');
+console.log('Mesh 3D asset/matcher/cutout/topology checks passed: ' + manifest.devices.length + ' assets (' + Math.round(rawWebpBytes / 1024) + ' KiB WebP, ' + Math.round(totalBytes / 1024) + ' KiB ASCII JSON, ' + Math.round(manifestRaw.length / 1024) + ' KiB manifest)');
 NODEEOF_M3D
 fi
 
@@ -7642,7 +7902,10 @@ if not ok_nx then
       local f = io.open(p, mode)
       if not f then return nil end
       return {
-        lock = function() return os.getenv("MOCK_LOCK_BUSY") ~= "1" end,
+        lock = function()
+          if os.getenv("MOCK_DISC_BUSY") == "1" and p:find("doanduy_mesh_discover.lock", 1, true) then return false end
+          return os.getenv("MOCK_LOCK_BUSY") ~= "1"
+        end,
         write = function(_, s) local ok = f:write(s); return ok and #s or nil end,
         close = function() return f:close() end
       }
@@ -7666,7 +7929,7 @@ end
 local script = table.remove(arg, 1)
 dofile(script)
 LUAHARN
-  _ic_env="DOANDUY_CUSTOM_ICON_DIR=$_ic_t/cache DOANDUY_ICON_NEG_FILE=$_ic_t/neg.json DOANDUY_ICON_LOCK_DIR=$_ic_t/lock DOANDUY_ICON_FREE_KB=4096"
+  _ic_env="DOANDUY_CUSTOM_ICON_DIR=$_ic_t/cache DOANDUY_ICON_NEG_FILE=$_ic_t/neg.json DOANDUY_ICON_OVERRIDES_FILE=$_ic_t/overrides.json DOANDUY_ICON_MANIFEST_FILE=luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json DOANDUY_ICON_LOCK_DIR=$_ic_t/lock DOANDUY_ICON_FREE_KB=4096"
   # Valid WebP save + get + delete
   eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon" <<EOF | grep -q '"success":true'
 {"slug":"test_router_1","model":"Test Router 1","dataUrl":"$_sample_b64"}
@@ -7713,6 +7976,80 @@ EOF
   eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua discoverRouterIcon" <<'EOF' | grep -q '"cached_miss":true'
 {"model":"Miss Model 99"}
 EOF
+  # Override persistence, validation, unchanged skip, symlink reject & reset (r254)
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"success":true'
+{"key":"mac:00:11:22:33:44:55","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"unchanged":true'
+{"key":"mac:00:11:22:33:44:55","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua getRouterIcons" <<'EOF' | grep -q 'mac:00:11:22:33:44:55'
+{"slug":""}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"success":true'
+{"key":"ip:192.168.1.10","target_type":"catalog","target_id":"asus_tuf_ax6000"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'bad_override_key'
+{"key":"ip:999.1.1.1","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'bad_override_key'
+{"key":"ip:192.168.01.1","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'unknown_catalog_id'
+{"key":"ip:192.168.1.10","target_type":"catalog","target_id":"does_not_exist_999"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'missing_custom_icon'
+{"key":"ip:192.168.1.10","target_type":"custom","target_id":"missing_slug"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"success":true'
+{"key":"mac:00:11:22:33:44:55","target_type":"reset","target_id":""}
+EOF
+  rm -f "$_ic_t/overrides.json"
+  ln -s /etc/passwd "$_ic_t/overrides.json"
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'target_symlink'
+{"key":"ip:192.168.1.10","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  rm -f "$_ic_t/overrides.json"
+  # Reject multicast & locally-administered/randomized MACs (parity with JS isValidGlobalUnicastMac)
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'bad_override_key'
+{"key":"mac:01:11:22:33:44:55","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q 'bad_override_key'
+{"key":"mac:02:11:22:33:44:55","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  # Discovery lock independence: discover busy MUST NOT block override/save
+  MOCK_DISC_BUSY=1 eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua discoverRouterIcon" <<'EOF' | grep -q '"code":"busy"'
+{"model":"Disc Busy X200"}
+EOF
+  MOCK_DISC_BUSY=1 eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"success":true'
+{"key":"ip:192.168.1.20","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  # Low flash guard on setRouterIconOverride must preserve existing overrides.json
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=512 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride <<'EOF' | grep -q 'low_flash_space'
+{"key":"ip:192.168.1.21","target_type":"catalog","target_id":"asus_tuf_ax6000"}
+EOF
+  grep -q 'ip:192.168.1.20' "$_ic_t/overrides.json"
+  # 32/33 override quota eviction (oldest updated_at evicted cleanly)
+  node -e 'const fs=require("fs");const o={};for(let i=1;i<=32;i++){o["ip:192.168.2."+i]={type:"catalog",id:"jdcloud_athena",updated_at:i===1?100:200};}fs.writeFileSync(process.argv[1],JSON.stringify(o));' "$_ic_t/overrides.json"
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"success":true'
+{"key":"ip:192.168.2.33","target_type":"catalog","target_id":"asus_tuf_ax6000"}
+EOF
+  node -e 'const fs=require("fs");const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const ks=Object.keys(o);if(ks.length!==32||o["ip:192.168.2.1"]||!o["ip:192.168.2.33"]){console.error("Bad 32/33 eviction",ks.length);process.exit(1);}' "$_ic_t/overrides.json"
+  # Corrupt overrides.json recovery
+  printf '{broken' > "$_ic_t/overrides.json"
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua getRouterIcons" <<'EOF' | grep -q '"success":true'
+{"slug":""}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua setRouterIconOverride" <<'EOF' | grep -q '"success":true'
+{"key":"ip:192.168.1.30","target_type":"catalog","target_id":"jdcloud_athena"}
+EOF
+  # Missing cache dir + specific slug returns not_found (enables mid-session eviction fallback)
+  rm -rf "$_ic_t/empty_cache"
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/empty_cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua getRouterIcons <<'EOF' | grep -q '"code":"not_found"'
+{"slug":"missing_slug_test"}
+EOF
   )
-  echo "mesh_icon_cache.lua security & quota tests passed."
+  echo "mesh_icon_cache.lua security, quota & override tests passed."
 fi

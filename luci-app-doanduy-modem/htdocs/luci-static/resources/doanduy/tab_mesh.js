@@ -16,6 +16,7 @@ var callMeshGetIcons     = rpc.declare({ object: 'doanduy.mesh', method: 'getRou
 var callMeshDiscoverIcon = rpc.declare({ object: 'doanduy.mesh', method: 'discoverRouterIcon', params: ['model', 'force'], expect: { } });
 var callMeshSaveIcon     = rpc.declare({ object: 'doanduy.mesh', method: 'saveRouterIcon', params: ['slug', 'model', 'dataUrl', 'negative'], expect: { } });
 var callMeshDeleteIcon   = rpc.declare({ object: 'doanduy.mesh', method: 'deleteRouterIcon', params: ['slug'], expect: { } });
+var callMeshSetIconOverride = rpc.declare({ object: 'doanduy.mesh', method: 'setRouterIconOverride', params: ['key', 'target_type', 'target_id'], expect: { } });
 
 function ensureTreeStyles() {
     if (document.getElementById('dd-mesh-tree-css')) return;
@@ -350,7 +351,9 @@ return baseclass.extend({
                             getIcons: callMeshGetIcons,
                             discoverIcon: callMeshDiscoverIcon,
                             saveIcon: callMeshSaveIcon,
-                            deleteIcon: callMeshDeleteIcon
+                            deleteIcon: callMeshDeleteIcon,
+                            setIconOverride: callMeshSetIconOverride,
+                            getDetails: callMeshGetDetails
                         }
                     });
                 }

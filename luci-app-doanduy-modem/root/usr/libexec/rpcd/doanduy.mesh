@@ -97,7 +97,7 @@ LUA_SPAWN_BG
 
 case "$1" in
 	list)
-		echo '{"status":{"op_id":"string"},"getDetails":{},"getVitals":{},"nodeAction":{"ip":"string","action":"string"},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean","topology":"string","donor_uplink":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"},"getRouterIcons":{"slug":"string"},"discoverRouterIcon":{"model":"string","force":"boolean"},"saveRouterIcon":{"slug":"string","model":"string","dataUrl":"string","negative":"boolean"},"deleteRouterIcon":{"slug":"string"}}'
+		echo '{"status":{"op_id":"string"},"getDetails":{},"getVitals":{},"nodeAction":{"ip":"string","action":"string"},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean","topology":"string","donor_uplink":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"},"getRouterIcons":{"slug":"string"},"discoverRouterIcon":{"model":"string","force":"boolean"},"saveRouterIcon":{"slug":"string","model":"string","dataUrl":"string","negative":"boolean"},"deleteRouterIcon":{"slug":"string"},"setRouterIconOverride":{"key":"string","target_type":"string","target_id":"string"}}'
 		;;
 	call)
 		if ! command -v doanduy_rpcd_gate_enter >/dev/null 2>&1 || ! doanduy_rpcd_gate_enter; then
@@ -786,7 +786,7 @@ end' 2>/dev/null | tr -dc '0-9')
 						;;
 				esac
 				;;
-			getRouterIcons|discoverRouterIcon|saveRouterIcon|deleteRouterIcon)
+			getRouterIcons|discoverRouterIcon|saveRouterIcon|deleteRouterIcon|setRouterIconOverride)
 				if [ -f /usr/lib/lua/doanduy/mesh_icon_cache.lua ] && command -v lua >/dev/null 2>&1; then
 					printf '%s' "$input" | /usr/bin/lua /usr/lib/lua/doanduy/mesh_icon_cache.lua "$2"
 				else

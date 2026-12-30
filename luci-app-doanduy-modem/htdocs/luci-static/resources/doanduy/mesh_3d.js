@@ -1,14 +1,17 @@
-// [VERIFIED-GOLDEN: mesh-3d-hardware-view-r252 | 2026-12-30 | DO NOT MODIFY UNLESS TARGETED]
+// [VERIFIED-GOLDEN: mesh-3d-hardware-view-r254 | 2026-12-30 | DO NOT MODIFY UNLESS TARGETED]
 'use strict';
 'require baseclass';
 'require doanduy.mesh_router_matcher as matcher';
 'require doanduy.mesh_cutout as cutout';
 
-var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json';
+var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json?v=r254';
 var SAFE_DATAURL_RX = /^data:image\/(webp|png);base64,[A-Za-z0-9+/=]+$/;
 var SAFE_HTTP_URL_RX = /^https?:\/\/[0-9A-Za-z.:\[\]-]+$/;
 var MAX_FLOOR_DEPTH = 6;
 var MAX_CONCURRENT_LOADS = 3;
+var GALLERY_PAGE_SIZE = 16;
+var ZOOM_STEPS = [0.75, 0.85, 1.0, 1.15, 1.25];
+var DETAILS_CACHE_MS = 10000;
 
 function ensureStyles() {
 	if (typeof document === 'undefined' || !document.head) return;
@@ -19,35 +22,60 @@ function ensureStyles() {
 		'.dd-m3d-root {',
 		'  position: relative; width: 100%; border-radius: 16px; overflow: hidden;',
 		'  background: radial-gradient(ellipse at 50% 8%, #1e293b 0%, #0f172a 55%, #020617 100%);',
-		'  border: 1px solid rgba(56, 189, 248, 0.25); padding: 18px 16px 26px; box-sizing: border-box;',
-		'  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 18px 42px rgba(2, 6, 23, 0.35);',
+		'  border: 1px solid rgba(56, 189, 248, 0.28); padding: 14px 16px 24px; box-sizing: border-box;',
+		'  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 18px 42px rgba(2, 6, 23, 0.38);',
 		'  color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif;',
 		'}',
+		'.dd-m3d-root.is-fs-fallback {',
+		'  position: fixed; inset: 0; z-index: 9999; border-radius: 0; overflow-y: auto;',
+		'  width: 100vw; height: 100vh; padding: 18px 20px 28px;',
+		'}',
+		'.dd-m3d-root:fullscreen { width: 100%; height: 100%; border-radius: 0; overflow-y: auto; }',
 		'.dd-m3d-hud-bar {',
 		'  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;',
-		'  margin-bottom: 12px; position: relative; z-index: 6; font-size: 11.5px; color: #94a3b8;',
+		'  margin-bottom: 10px; position: relative; z-index: 6; font-size: 11px; color: #94a3b8;',
+		'  padding-bottom: 9px; border-bottom: 1px solid rgba(148, 163, 184, 0.16);',
 		'}',
-		'.dd-m3d-legend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }',
+		'.dd-m3d-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }',
+		'.dd-m3d-chip {',
+		'  display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px;',
+		'  font-size: 10.5px; font-weight: 800; color: #e2e8f0;',
+		'  background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(148, 163, 184, 0.28);',
+		'}',
+		'.dd-m3d-chip.is-ok { color: #86efac; border-color: rgba(34, 197, 94, 0.35); background: rgba(20, 83, 45, 0.35); }',
+		'.dd-m3d-chip.is-warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.45); background: rgba(120, 53, 15, 0.42); }',
+		'.dd-m3d-chip.is-radio { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.38); background: rgba(12, 74, 110, 0.42); }',
+		'.dd-m3d-ctrl-bar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }',
+		'.dd-m3d-ctrl-btn {',
+		'  border: 1px solid rgba(148, 163, 184, 0.35); background: rgba(15, 23, 42, 0.85); color: #e2e8f0;',
+		'  font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 8px; cursor: pointer;',
+		'}',
+		'.dd-m3d-ctrl-btn:hover { border-color: rgba(56, 189, 248, 0.7); background: rgba(30, 58, 138, 0.45); }',
+		'.dd-m3d-legend { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; font-size: 10.5px; color: #94a3b8; margin-bottom: 6px; }',
 		'.dd-m3d-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }',
-		'.dd-m3d-scroller { position: relative; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 10px 0 8px; }',
-		'.dd-m3d-scene { position: relative; min-width: 680px; width: 100%; padding: 8px 12px 12px; box-sizing: border-box; }',
+		'.dd-m3d-scroller { position: relative; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 8px 0 10px; }',
+		'.dd-m3d-zoomwrap { position: relative; margin: 0 auto; }',
+		'.dd-m3d-scene { position: relative; min-width: 680px; width: 680px; padding: 8px 12px 14px; box-sizing: border-box; transform-origin: top left; }',
 		'.dd-m3d-canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }',
-		'.dd-m3d-floors { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 46px; }',
+		'.dd-m3d-floors { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 50px; }',
 		'.dd-m3d-floor { position: relative; padding: 20px 20px 22px; }',
 		'.dd-m3d-slab {',
 		'  position: absolute; left: 10px; right: 10px; top: 18px; bottom: 0; border-radius: 22px;',
-		'  background: linear-gradient(155deg, rgba(30, 58, 138, 0.28) 0%, rgba(15, 23, 42, 0.56) 55%, rgba(8, 47, 73, 0.34) 100%);',
-		'  border: 1px solid rgba(125, 211, 252, 0.24);',
+		'  background:',
+		'    repeating-linear-gradient(90deg, rgba(125, 211, 252, 0.06) 0 1px, transparent 1px 42px),',
+		'    repeating-linear-gradient(0deg, rgba(125, 211, 252, 0.06) 0 1px, transparent 1px 32px),',
+		'    linear-gradient(155deg, rgba(30, 58, 138, 0.28) 0%, rgba(15, 23, 42, 0.58) 55%, rgba(8, 47, 73, 0.34) 100%);',
+		'  border: 1px solid rgba(125, 211, 252, 0.26);',
 		'  box-shadow: 0 18px 34px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);',
 		'  transform: perspective(1200px) rotateX(16deg); transform-origin: center center;',
 		'  pointer-events: none; z-index: 0;',
 		'}',
-		'.dd-m3d-floor.depth-0 .dd-m3d-slab { border-color: rgba(56, 189, 248, 0.42); background: linear-gradient(155deg, rgba(37, 99, 235, 0.26) 0%, rgba(15, 23, 42, 0.62) 60%, rgba(14, 116, 144, 0.24) 100%); }',
-		'.dd-m3d-floor.depth-2 .dd-m3d-slab { border-color: rgba(167, 139, 250, 0.34); background: linear-gradient(155deg, rgba(76, 29, 149, 0.22) 0%, rgba(15, 23, 42, 0.6) 60%, rgba(15, 118, 110, 0.22) 100%); }',
+		'.dd-m3d-floor.depth-0 .dd-m3d-slab { border-color: rgba(56, 189, 248, 0.46); }',
+		'.dd-m3d-floor.depth-2 .dd-m3d-slab { border-color: rgba(167, 139, 250, 0.36); }',
 		'.dd-m3d-floor-label {',
 		'  position: absolute; left: 26px; top: -4px; z-index: 4; font-size: 10.5px; font-weight: 800;',
 		'  letter-spacing: 0.7px; text-transform: uppercase; padding: 3px 10px; border-radius: 999px;',
-		'  color: #e0f2fe; background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(56, 189, 248, 0.35);',
+		'  color: #e0f2fe; background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(56, 189, 248, 0.35);',
 		'}',
 		'.dd-m3d-row {',
 		'  position: relative; z-index: 3; display: flex; justify-content: space-evenly;',
@@ -55,12 +83,13 @@ function ensureStyles() {
 		'}',
 		'.dd-m3d-node {',
 		'  position: relative; width: 196px; flex: 0 0 196px; display: flex; flex-direction: column;',
-		'  align-items: center; text-align: center; transition: transform 0.2s ease;',
+		'  align-items: center; text-align: center; transition: transform 0.18s ease;',
 		'}',
 		'.dd-m3d-node:hover { transform: translateY(-4px); }',
+		'.dd-m3d-node.is-selected .dd-m3d-card { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,0.4), 0 12px 26px rgba(2,6,23,0.6); }',
 		'.dd-m3d-pedestal {',
 		'  position: relative; width: 148px; height: 112px; display: flex; align-items: flex-end;',
-		'  justify-content: center; margin-bottom: 6px;',
+		'  justify-content: center; margin-bottom: 6px; cursor: pointer;',
 		'}',
 		'.dd-m3d-ring {',
 		'  position: absolute; left: 50%; bottom: 4px; width: 132px; height: 34px;',
@@ -74,7 +103,7 @@ function ensureStyles() {
 		'.dd-m3d-node.is-donor .dd-m3d-ring { border-color: rgba(192, 132, 252, 0.92); background: radial-gradient(ellipse at center, rgba(168, 85, 247, 0.34) 0%, transparent 74%); box-shadow: 0 0 22px rgba(168, 85, 247, 0.62); }',
 		'.dd-m3d-node.is-warm .dd-m3d-ring { border-color: rgba(245, 158, 11, 0.92); box-shadow: 0 0 22px rgba(245, 158, 11, 0.65); }',
 		'.dd-m3d-node.is-hot .dd-m3d-ring { border-color: rgba(239, 68, 68, 0.95); box-shadow: 0 0 24px rgba(239, 68, 68, 0.72); }',
-		'.dd-m3d-node.is-offline .dd-m3d-ring { border-color: rgba(148, 163, 184, 0.55); box-shadow: none; }',
+		'.dd-m3d-node.is-offline .dd-m3d-ring { border-color: rgba(239, 68, 68, 0.62); box-shadow: none; }',
 		'@keyframes ddM3dPulse {',
 		'  0%   { transform: translateX(-50%) scale(0.86); opacity: 0.9; }',
 		'  100% { transform: translateX(-50%) scale(1.42); opacity: 0; }',
@@ -87,17 +116,17 @@ function ensureStyles() {
 		'  position: relative; z-index: 3; max-width: 126px; max-height: 98px; width: auto; height: auto;',
 		'  margin-bottom: 14px; object-fit: contain;',
 		'  filter: drop-shadow(0 10px 14px rgba(2, 6, 23, 0.78));',
-		'  transition: opacity 0.25s ease;',
+		'  transition: opacity 0.22s ease;',
 		'}',
 		'.dd-m3d-img-ph {',
 		'  position: relative; z-index: 3; width: 88px; height: 64px; margin-bottom: 22px;',
 		'  border-radius: 12px; border: 1px dashed rgba(148, 163, 184, 0.45);',
-		'  display: flex; align-items: center; justify-content: center; font-size: 11px; color: #94a3b8;',
-		'  background: rgba(15, 23, 42, 0.45);',
+		'  display: flex; align-items: center; justify-content: center; font-size: 10.5px; color: #94a3b8;',
+		'  background: rgba(15, 23, 42, 0.45); padding: 4px; box-sizing: border-box;',
 		'}',
 		'.dd-m3d-card {',
 		'  width: 100%; box-sizing: border-box; border-radius: 12px; padding: 8px 10px 9px;',
-		'  background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(148, 163, 184, 0.28);',
+		'  background: rgba(15, 23, 42, 0.86); border: 1px solid rgba(148, 163, 184, 0.28);',
 		'  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.42); position: relative; z-index: 4;',
 		'}',
 		'.dd-m3d-node.is-main .dd-m3d-card { border-color: rgba(56, 189, 248, 0.55); }',
@@ -117,6 +146,7 @@ function ensureStyles() {
 		'.dd-m3d-tag { font-size: 9.5px; font-weight: 800; padding: 1px 6px; border-radius: 999px; background: rgba(56,189,248,0.16); color: #bae6fd; border: 1px solid rgba(56,189,248,0.32); }',
 		'.dd-m3d-tag.is-donor { background: rgba(168,85,247,0.22); color: #e9d5ff; border-color: rgba(192,132,252,0.45); }',
 		'.dd-m3d-tag.is-auto { background: rgba(250,204,21,0.16); color: #fde68a; border-color: rgba(250,204,21,0.38); }',
+		'.dd-m3d-tag.is-pin { background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.35); }',
 		'.dd-m3d-vitals { font-size: 9.5px; font-weight: 700; color: #cbd5e1; margin-top: 4px; padding: 2px 5px; border-radius: 6px; background: rgba(30,41,59,0.75); }',
 		'.dd-m3d-vitals.is-warm { color: #fde68a; background: rgba(120, 53, 15, 0.55); }',
 		'.dd-m3d-vitals.is-hot { color: #fecaca; background: rgba(127, 29, 29, 0.65); }',
@@ -126,12 +156,38 @@ function ensureStyles() {
 		'  font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 6px; cursor: pointer;',
 		'}',
 		'.dd-m3d-btn:hover { background: rgba(56, 189, 248, 0.22); border-color: rgba(56, 189, 248, 0.6); }',
+		'.dd-m3d-btn.is-primary { border-color: rgba(56, 189, 248, 0.6); background: rgba(14, 116, 144, 0.45); color: #e0f2fe; }',
 		'.dd-m3d-btn.is-danger { color: #fca5a5; border-color: rgba(248, 113, 113, 0.42); }',
 		'.dd-m3d-btn.is-danger:hover { background: rgba(239, 68, 68, 0.25); }',
 		'.dd-m3d-cur-dot {',
 		'  position: absolute; top: 6px; right: 7px; width: 8px; height: 8px; border-radius: 50%;',
 		'  background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.85);',
 		'}',
+		'.dd-m3d-inspector {',
+		'  margin-top: 12px; border-radius: 14px; padding: 14px 16px; position: relative; z-index: 8;',
+		'  background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(56, 189, 248, 0.42);',
+		'  box-shadow: 0 14px 30px rgba(2, 6, 23, 0.6);',
+		'}',
+		'.dd-m3d-ins-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid rgba(148,163,184,0.2); padding-bottom: 8px; }',
+		'.dd-m3d-ins-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 10px; }',
+		'.dd-m3d-stat { background: rgba(30, 41, 59, 0.72); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; padding: 7px 10px; }',
+		'.dd-m3d-stat-k { font-size: 9.5px; color: #94a3b8; font-weight: 700; text-transform: uppercase; }',
+		'.dd-m3d-stat-v { font-size: 12.5px; color: #f8fafc; font-weight: 800; margin-top: 2px; }',
+		'.dd-m3d-clients { margin-top: 10px; max-height: 180px; overflow-y: auto; border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 8px 10px; background: rgba(2,6,23,0.45); }',
+		'.dd-m3d-client-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-top: 1px solid rgba(148,163,184,0.12); font-size: 11px; }',
+		'.dd-m3d-gallery { margin-top: 12px; padding-top: 10px; border-top: 1px dashed rgba(148,163,184,0.3); }',
+		'.dd-m3d-gal-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }',
+		'.dd-m3d-gal-search { flex: 1; min-width: 170px; padding: 5px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.4); background: rgba(2,6,23,0.65); color: #f8fafc; font-size: 12px; }',
+		'.dd-m3d-gal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }',
+		'.dd-m3d-gal-item {',
+		'  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 6px;',
+		'  border-radius: 10px; border: 1px solid rgba(148,163,184,0.24); background: rgba(30,41,59,0.58);',
+		'  color: #e2e8f0; cursor: pointer; text-align: center; font-size: 10px; font-weight: 700;',
+		'}',
+		'.dd-m3d-gal-item:hover { border-color: #38bdf8; background: rgba(14, 116, 144, 0.35); }',
+		'.dd-m3d-gal-item.is-active { border-color: #22c55e; background: rgba(20, 83, 45, 0.4); }',
+		'.dd-m3d-gal-thumb { width: 76px; height: 56px; object-fit: contain; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.6)); }',
+		'.dd-m3d-gal-pager { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 8px; font-size: 11px; color: #cbd5e1; }',
 		'@media (prefers-reduced-motion: reduce) {',
 		'  .dd-m3d-pulse { animation: none; opacity: 0.45; }',
 		'  .dd-m3d-node:hover { transform: none; }',
@@ -147,16 +203,42 @@ function ipSortKey(ip) {
 	return num;
 }
 
+function formatUptime(sec) {
+	var s = Math.max(0, parseInt(sec || 0, 10));
+	if (!s) return '—';
+	var d = Math.floor(s / 86400);
+	var h = Math.floor((s % 86400) / 3600);
+	var m = Math.floor((s % 3600) / 60);
+	if (d > 0) return d + 'n ' + h + 'g';
+	if (h > 0) return h + 'g ' + m + 'p';
+	return m + 'p';
+}
+
 function parseSignalMetrics(signalStr, tq) {
 	var s = String(signalStr || '');
 	var isWired = /Dây|wired/i.test(s);
 	var rssiMatch = s.match(/-\d{2,3}/);
 	var rssi = rssiMatch ? parseInt(rssiMatch[0], 10) : 0;
 	var mbpsMatch = s.match(/(\d+)\s*Mbps/i);
-	var mbps = mbpsMatch ? parseInt(mbpsMatch[1], 10) : (isWired ? 1000 : 0);
+	var mbps = mbpsMatch ? parseInt(mbpsMatch[1], 10) : 0;
 	var tqVal = Number(tq || 0);
+	var hasMetrics = isWired || rssi < 0 || tqVal > 0 || mbps > 0;
 	var isWeak = !isWired && ((rssi < 0 && rssi <= -72) || (tqVal > 0 && tqVal < 140));
-	return { isWired: isWired, rssi: rssi, mbps: mbps, tq: tqVal, isWeak: isWeak };
+	var badge = '';
+	if (isWired) badge = mbps > 0 ? (mbps + 'M LAN') : 'LAN';
+	else if (mbps > 0) badge = mbps + 'M';
+	else if (rssi < 0) badge = rssi + 'dBm';
+	return { isWired: isWired, rssi: rssi, mbps: mbps, tq: tqVal, hasMetrics: hasMetrics, isWeak: isWeak, badge: badge };
+}
+
+function getLinkColor(metrics, isDonor, isActive) {
+	if (!isActive) return { stroke: '#ef4444', comet: '#ef4444', dashed: true, width: 2.2 };
+	if (isDonor) return { stroke: '#c084fc', comet: '#c084fc', dashed: false, width: 2.8 };
+	if (metrics.isWired) return { stroke: '#60a5fa', comet: '#93c5fd', dashed: false, width: 2.6 };
+	if (metrics.isWeak) return { stroke: '#f59e0b', comet: '#fbbf24', dashed: true, width: 2.4 };
+	if (metrics.tq >= 195) return { stroke: '#10b981', comet: '#6ee7b7', dashed: false, width: 2.6 };
+	if (metrics.hasMetrics) return { stroke: '#38bdf8', comet: '#7dd3fc', dashed: false, width: 2.4 };
+	return { stroke: '#94a3b8', comet: '#cbd5e1', dashed: true, width: 2.0 };
 }
 
 function getThermalClass(vitals) {
@@ -166,6 +248,10 @@ function getThermalClass(vitals) {
 	if (st === 'hot' || temp >= 75) return 'is-hot';
 	if (st === 'warm' || temp >= 65) return 'is-warm';
 	return '';
+}
+
+function rectsOverlap(a, b) {
+	return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
 function normalizeTopology(st, fleetVitals) {
@@ -180,7 +266,6 @@ function normalizeTopology(st, fleetVitals) {
 	var isR1Tunnel = !!st.r1_lan_tunnel_active;
 	var isEnabled = (!!st.enabled && !st.auto_idle && role !== 'standalone') || isR1Tunnel;
 
-	// Special case: standalone searching_node with 0 peers
 	if (role === 'searching_node' && peers.length === 0) {
 		var selfNode = {
 			ip: currentIp,
@@ -229,7 +314,6 @@ function normalizeTopology(st, fleetVitals) {
 		vitals: vitalsMap[rootIp] || null
 	};
 
-	// Deduplicate peers deterministically by IP
 	var sortedPeers = peers.slice().sort(function(a, b) {
 		return ipSortKey(a && a.ip) - ipSortKey(b && b.ip);
 	});
@@ -282,7 +366,6 @@ function normalizeTopology(st, fleetVitals) {
 		};
 	}
 
-	// Validate parents (break missing, self-parent, and multi-node cycles)
 	var allIps = Object.keys(byIp);
 	for (var i = 0; i < allIps.length; i++) {
 		var ip = allIps[i];
@@ -290,7 +373,6 @@ function normalizeTopology(st, fleetVitals) {
 		var node = byIp[ip];
 		var par = node.rawParent;
 		if (!par || par === ip || !byIp[par]) par = rootIp;
-		// Walk ancestors to detect cycles
 		var seen = Object.create(null);
 		seen[ip] = true;
 		var cur = par;
@@ -306,7 +388,6 @@ function normalizeTopology(st, fleetVitals) {
 		node.parentIp = cycle ? rootIp : par;
 	}
 
-	// Compute floor depth via BFS from rootIp (capped at MAX_FLOOR_DEPTH)
 	var children = Object.create(null);
 	for (var k = 0; k < allIps.length; k++) {
 		var n = byIp[allIps[k]];
@@ -347,7 +428,6 @@ function normalizeTopology(st, fleetVitals) {
 		}
 	}
 
-	// Attach any disconnected orphan nodes safely onto floor 1
 	for (var oi = 0; oi < allIps.length; oi++) {
 		var oNode = byIp[allIps[oi]];
 		if (!visited[oNode.ip]) {
@@ -369,6 +449,17 @@ function normalizeTopology(st, fleetVitals) {
 	return { nodes: orderedNodes, edges: edges, floors: compactFloors };
 }
 
+function getOverrideKeyForNode(node) {
+	if (node && node.mac) {
+		var cm = matcher.isValidGlobalUnicastMac(node.mac);
+		if (cm) return 'mac:' + cm;
+	}
+	if (node && node.ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(String(node.ip))) {
+		return 'ip:' + node.ip;
+	}
+	return '';
+}
+
 function createController(opts) {
 	ensureStyles();
 	var container = opts && opts.container;
@@ -380,18 +471,20 @@ function createController(opts) {
 	var initialized = false;
 	var manifest = null;
 	var customMeta = Object.create(null);
+	var overridesMap = Object.create(null);
 	var serverNeg = Object.create(null);
-	var assetCache = Object.create(null); // id -> dataUrl
+	var assetCache = Object.create(null);
 	var assetInflight = Object.create(null);
 	var loadQueue = [];
 	var activeLoads = 0;
-	var discoveryState = Object.create(null); // slug -> { status: 'inflight'|'done'|'retry', retryAt, promise }
+	var discoveryState = Object.create(null);
 	var nodeGenSeq = 1;
 	var lastTopoSig = '';
 	var lastEdgeSig = '';
 	var lastState = null;
 	var lastVitals = null;
-	var domNodes = Object.create(null); // ip -> { el, img, ph, sigEl, vitalsEl, tagsEl, roleEl, btnReset, curAssetId }
+	var lastNodesByIp = Object.create(null);
+	var domNodes = Object.create(null);
 	var currentEdges = [];
 	var edgeGeoms = [];
 	var particles = [];
@@ -400,34 +493,145 @@ function createController(opts) {
 	var lastFrameTs = 0;
 	var resizeObserver = null;
 	var reducedMotion = false;
+	var zoomScale = 1.0;
+	var sceneNatW = 680;
+	var sceneNatH = 300;
+	var isFsFallback = false;
+
+	// Inspector & Gallery state
+	var selectedIp = '';
+	var inspectorToken = 0;
+	var insRefs = null;
+	var overrideSaving = false;
+	var galleryOpen = false;
+	var galleryPage = 1;
+	var galleryCat = 'all';
+	var galleryQuery = '';
+	var galleryGen = 0;
+	var detailsCache = null;
+	var detailsCacheTs = 0;
+	var detailsInflight = null;
 
 	if (typeof window !== 'undefined' && window.matchMedia) {
-		try {
-			reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-		} catch (e) {}
+		try { reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
 	}
 
-	var hudStatusEl = E('span', { style: 'font-weight: 700; color: #7dd3fc;' }, 'Chế độ 3D Thực Tế • Góc nhìn khóa');
+	// HUD Chips
+	var chipOnline = E('span', { class: 'dd-m3d-chip is-ok' }, '● 0 Online');
+	var chipWeak = E('span', { class: 'dd-m3d-chip is-warn', style: 'display:none;' }, '');
+	var chipRadio = E('span', { class: 'dd-m3d-chip is-radio', style: 'display:none;' }, '');
+	var hudStatusEl = E('span', { style: 'font-weight: 700; color: #7dd3fc;' }, 'Chế độ 3D Thực Tế');
+
+	var btnZoomOut = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Thu nhỏ', click: function() { stepZoom(-1); } }, '−');
+	var lblZoom = E('span', { style: 'font-size:10.5px;font-weight:800;min-width:36px;text-align:center;color:#e2e8f0;' }, '100%');
+	var btnZoomIn = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Phóng to', click: function() { stepZoom(1); } }, '+');
+	var btnZoomFit = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Vừa khung màn hình', click: function() { fitZoom(); } }, 'Vừa khung');
+	var btnFullscreen = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Toàn màn hình NOC', click: function() { toggleFullscreen(); } }, '⛶');
+
 	var canvasEl = E('canvas', { class: 'dd-m3d-canvas' });
 	var floorsEl = E('div', { class: 'dd-m3d-floors' });
 	var sceneEl = E('div', { class: 'dd-m3d-scene' }, [canvasEl, floorsEl]);
-	var scrollerEl = E('div', { class: 'dd-m3d-scroller' }, [sceneEl]);
+	var zoomWrapEl = E('div', { class: 'dd-m3d-zoomwrap' }, [sceneEl]);
+	var scrollerEl = E('div', { class: 'dd-m3d-scroller' }, [zoomWrapEl]);
+	var inspectorEl = E('div', { class: 'dd-m3d-inspector', style: 'display: none;' });
+
 	var rootEl = E('div', { class: 'dd-m3d-root' }, [
 		E('div', { class: 'dd-m3d-hud-bar' }, [
-			E('div', { class: 'dd-m3d-legend' }, [
-				E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#38bdf8;' }), 'Chính / Mạnh']),
-				E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#10b981;' }), 'Relay']),
-				E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#c084fc;' }), 'Góp 5G']),
-				E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#f59e0b;' }), 'Nóng / Sóng yếu'])
-			]),
-			hudStatusEl
+			E('div', { class: 'dd-m3d-chips' }, [chipOnline, chipWeak, chipRadio, hudStatusEl]),
+			E('div', { class: 'dd-m3d-ctrl-bar' }, [btnZoomOut, lblZoom, btnZoomIn, btnZoomFit, btnFullscreen])
 		]),
-		scrollerEl
+		E('div', { class: 'dd-m3d-legend' }, [
+			E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#60a5fa;' }), 'LAN']),
+			E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#10b981;' }), 'TQ ≥195']),
+			E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#38bdf8;' }), 'TQ 140–194']),
+			E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#f59e0b;' }), 'Sóng yếu']),
+			E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#c084fc;' }), 'Góp 5G']),
+			E('span', {}, [E('span', { class: 'dd-m3d-dot', style: 'background:#ef4444;' }), 'Offline'])
+		]),
+		scrollerEl,
+		inspectorEl
 	]);
 
 	if (container) container.appendChild(rootEl);
 
-	function applyImageToNode(ip, dataUrl, isCustom, slug, expectedGen, priority) {
+	function clearEl(el) {
+		while (el && el.firstChild) el.removeChild(el.firstChild);
+	}
+
+	function applyZoom(scale) {
+		zoomScale = Math.max(0.75, Math.min(1.25, Number(scale || 1)));
+		lblZoom.textContent = Math.round(zoomScale * 100) + '%';
+		sceneEl.style.width = sceneNatW + 'px';
+		sceneEl.style.transform = zoomScale === 1 ? '' : ('scale(' + zoomScale + ')');
+		zoomWrapEl.style.width = Math.round(sceneNatW * zoomScale) + 'px';
+		zoomWrapEl.style.height = Math.round(sceneNatH * zoomScale) + 'px';
+		if (active && !destroyed) recomputeEdgesAndSize();
+	}
+
+	function stepZoom(dir) {
+		var curIdx = 2;
+		var minDiff = 99;
+		for (var i = 0; i < ZOOM_STEPS.length; i++) {
+			var d = Math.abs(ZOOM_STEPS[i] - zoomScale);
+			if (d < minDiff) { minDiff = d; curIdx = i; }
+		}
+		var nextIdx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, curIdx + dir));
+		applyZoom(ZOOM_STEPS[nextIdx]);
+	}
+
+	function fitZoom() {
+		var avail = (scrollerEl.clientWidth || 720) - 12;
+		if (sceneNatW > 0 && avail > 100) {
+			var fit = Math.max(0.75, Math.min(1.15, Math.floor((avail / sceneNatW) * 20) / 20));
+			applyZoom(fit);
+		}
+	}
+
+	function toggleFullscreen() {
+		if (typeof document !== 'undefined' && document.fullscreenElement === rootEl) {
+			if (document.exitFullscreen) document.exitFullscreen().catch(function() {});
+			return;
+		}
+		if (isFsFallback) {
+			isFsFallback = false;
+			rootEl.className = 'dd-m3d-root';
+			btnFullscreen.textContent = '⛶';
+			recomputeEdgesAndSize();
+			return;
+		}
+		if (rootEl.requestFullscreen) {
+			rootEl.requestFullscreen().then(function() {
+				btnFullscreen.textContent = '✕';
+			}).catch(function() {
+				isFsFallback = true;
+				rootEl.className = 'dd-m3d-root is-fs-fallback';
+				btnFullscreen.textContent = '✕';
+				recomputeEdgesAndSize();
+			});
+		} else {
+			isFsFallback = true;
+			rootEl.className = 'dd-m3d-root is-fs-fallback';
+			btnFullscreen.textContent = '✕';
+			recomputeEdgesAndSize();
+		}
+	}
+
+	function onKeyDown(ev) {
+		if (!ev || ev.key !== 'Escape') return;
+		if (isFsFallback) toggleFullscreen();
+		else if (selectedIp) closeInspector();
+	}
+
+	function onFsChange() {
+		if (typeof document !== 'undefined' && document.fullscreenElement === rootEl) {
+			btnFullscreen.textContent = '✕';
+		} else if (!isFsFallback) {
+			btnFullscreen.textContent = '⛶';
+		}
+		if (active && !destroyed) recomputeEdgesAndSize();
+	}
+
+	function applyImageToNode(ip, dataUrl, isCustomOrPin, slug, expectedGen, priority) {
 		var rec = domNodes[ip];
 		if (!rec || !SAFE_DATAURL_RX.test(String(dataUrl || ''))) return;
 		if (expectedGen && rec.gen !== expectedGen) return;
@@ -439,7 +643,7 @@ function createController(opts) {
 		rec.img.style.display = 'block';
 		rec.ph.style.display = 'none';
 		if (rec.btnReset) {
-			rec.btnReset.style.display = isCustom ? 'inline-block' : 'none';
+			rec.btnReset.style.display = isCustomOrPin ? 'inline-block' : 'none';
 			rec.btnReset.dataset.slug = slug || '';
 		}
 	}
@@ -447,6 +651,14 @@ function createController(opts) {
 	function pumpQueue() {
 		while (activeLoads < MAX_CONCURRENT_LOADS && loadQueue.length > 0 && !destroyed) {
 			var task = loadQueue.shift();
+			var allStale = task.staleFns && task.staleFns.length > 0 && task.staleFns.every(function(fn) {
+				return typeof fn === 'function' && fn();
+			});
+			if (allStale) {
+				delete assetInflight[task.cacheKey];
+				task.resolve('');
+				continue;
+			}
 			if (assetCache[task.cacheKey]) {
 				task.resolve(assetCache[task.cacheKey]);
 				continue;
@@ -467,21 +679,27 @@ function createController(opts) {
 		}
 	}
 
-	function enqueueAsset(cacheKey, runner) {
+	function enqueueAsset(cacheKey, runner, isStale) {
 		if (assetCache[cacheKey]) return Promise.resolve(assetCache[cacheKey]);
-		if (assetInflight[cacheKey]) return assetInflight[cacheKey];
+		if (assetInflight[cacheKey]) {
+			var existing = assetInflight[cacheKey];
+			if (existing.task && existing.task.staleFns) existing.task.staleFns.push(isStale || null);
+			return existing.promise;
+		}
+		var taskObj = { cacheKey: cacheKey, run: runner, staleFns: [isStale || null], resolve: null };
 		var p = new Promise(function(resolve) {
-			loadQueue.push({ cacheKey: cacheKey, run: runner, resolve: resolve });
+			taskObj.resolve = resolve;
+			loadQueue.push(taskObj);
 			pumpQueue();
 		});
-		assetInflight[cacheKey] = p;
+		assetInflight[cacheKey] = { promise: p, task: taskObj };
 		return p;
 	}
 
-	function fetchCatalogAsset(resolved) {
-		var key = 'cat:' + resolved.id;
+	function fetchCatalogAsset(assetUrl, id, isStale) {
+		var key = 'cat:' + id;
 		return enqueueAsset(key, function() {
-			return fetch(resolved.assetUrl, {
+			return fetch(assetUrl, {
 				method: 'GET',
 				credentials: 'same-origin',
 				cache: 'force-cache'
@@ -492,18 +710,23 @@ function createController(opts) {
 				var u = doc && doc.dataUrl;
 				return SAFE_DATAURL_RX.test(String(u || '')) ? u : '';
 			}).catch(function() { return ''; });
-		});
+		}, isStale);
 	}
 
-	function fetchCustomAsset(slug) {
+	function fetchCustomAsset(slug, isStale) {
 		var key = 'cust:' + slug;
 		return enqueueAsset(key, function() {
 			if (!rpc.getIcons) return Promise.resolve('');
 			return Promise.resolve(rpc.getIcons(slug)).then(function(res) {
+				if (res && res.success === false && (res.code === 'not_found' || res.code === 'corrupt_entry')) {
+					delete customMeta[slug];
+					delete assetCache[key];
+					return '';
+				}
 				var u = res && res.success && res.dataUrl;
 				return SAFE_DATAURL_RX.test(String(u || '')) ? u : '';
 			}).catch(function() { return ''; });
-		});
+		}, isStale);
 	}
 
 	function applySlugResultToMatchingNodes(slug, res, model) {
@@ -522,15 +745,16 @@ function createController(opts) {
 		}
 	}
 
-	function maybeAutoDiscover(node, resolved, rec) {
-		if (!resolved.needsAutoFetch || !resolved.discoveryModel) return;
-		var slug = matcher.slugifyModel(resolved.discoveryModel);
+	function maybeAutoDiscover(node, resolved, rec, forceManual) {
+		var rawModel = forceManual ? (node.model || '') : (resolved.discoveryModel || '');
+		if (!forceManual && !resolved.needsAutoFetch) return;
+		var slug = matcher.slugifyModel(rawModel);
 		if (!slug) return;
-		if (cutout.isNegativeCached(slug, serverNeg)) return;
+		if (!forceManual && cutout.isNegativeCached(slug, serverNeg)) return;
 		rec.discoverySlug = slug;
 		var ds = discoveryState[slug];
 		var now = Date.now();
-		if (ds) {
+		if (ds && !forceManual) {
 			if (ds.status === 'done') return;
 			if (ds.status === 'retry' && now < ds.retryAt) return;
 			if (ds.status === 'inflight') {
@@ -538,12 +762,14 @@ function createController(opts) {
 				return;
 			}
 		}
+		if (ds && ds.status === 'inflight') return;
 
 		if (rec.autoBadge) rec.autoBadge.style.display = 'inline-block';
 		var p = cutout.autoDiscoverAndSave({
 			slug: slug,
-			model: resolved.discoveryModel,
+			model: rawModel,
 			serverNeg: serverNeg,
+			force: !!forceManual,
 			isCancelled: function() { return destroyed; },
 			rpc: {
 				discoverIcon: rpc.discoverIcon,
@@ -552,26 +778,97 @@ function createController(opts) {
 		}).then(function(res) {
 			if (destroyed) return;
 			if (res && res.cutoutOk && res.savedOk) {
+				delete serverNeg[slug];
 				discoveryState[slug] = { status: 'done', retryAt: 0 };
 			} else if (res && res.retryable) {
 				discoveryState[slug] = { status: 'retry', retryAt: Date.now() + 60000 };
 			} else {
 				discoveryState[slug] = { status: 'done', retryAt: 0 };
 			}
-			applySlugResultToMatchingNodes(slug, res, resolved.discoveryModel);
+			applySlugResultToMatchingNodes(slug, res, rawModel);
+			if (selectedIp === node.ip) syncOpenInspectorLive();
 		}).catch(function() {
 			if (destroyed) return;
 			discoveryState[slug] = { status: 'retry', retryAt: Date.now() + 60000 };
-			applySlugResultToMatchingNodes(slug, null, resolved.discoveryModel);
+			applySlugResultToMatchingNodes(slug, null, rawModel);
 		});
 		discoveryState[slug] = { status: 'inflight', retryAt: 0, promise: p };
+	}
+
+	function resolveOverrideForNode(node) {
+		var macKey = '';
+		if (node && node.mac) {
+			var cm = matcher.isValidGlobalUnicastMac(node.mac);
+			if (cm) macKey = 'mac:' + cm;
+		}
+		var ipKey = (node && node.ip) ? ('ip:' + node.ip) : '';
+		var matchedKey = '';
+		if (macKey && overridesMap[macKey]) matchedKey = macKey;
+		else if (ipKey && overridesMap[ipKey]) matchedKey = ipKey;
+		var ov = matchedKey ? overridesMap[matchedKey] : null;
+		if (!ov) return null;
+		if (ov.type === 'catalog') {
+			var devices = (manifest && Array.isArray(manifest.devices)) ? manifest.devices : [];
+			var bp = (manifest && manifest.basePath) || '/luci-static/resources/doanduy/routers/';
+			for (var i = 0; i < devices.length; i++) {
+				if (devices[i].id === ov.id) {
+					return {
+						id: devices[i].id,
+						asset: devices[i].asset || (devices[i].id + '.json'),
+						assetUrl: bp + (devices[i].asset || (devices[i].id + '.json')),
+						isCustom: false,
+						isOverride: true,
+						overrideKey: matchedKey,
+						title: devices[i].title || devices[i].id,
+						short: devices[i].short || devices[i].id,
+						category: devices[i].category || 'mesh',
+						chipset: devices[i].chipset || 'OpenWrt',
+						accel: devices[i].accel || '',
+						matchedBy: 'manual_override',
+						needsAutoFetch: false,
+						discoveryModel: ''
+					};
+				}
+			}
+		} else if (ov.type === 'custom' && customMeta[ov.id]) {
+			return {
+				id: ov.id,
+				asset: '',
+				assetUrl: '',
+				isCustom: true,
+				isOverride: true,
+				overrideKey: matchedKey,
+				title: customMeta[ov.id].model || ov.id,
+				short: customMeta[ov.id].model || ov.id,
+				category: 'custom',
+				chipset: 'AUTO Cache',
+				accel: '',
+				matchedBy: 'manual_override',
+				needsAutoFetch: false,
+				discoveryModel: ''
+			};
+		}
+		return null;
+	}
+
+	function resolveRouterMeta(node) {
+		var ov = resolveOverrideForNode(node);
+		if (ov) return ov;
+		return matcher.resolveRouter({
+			board_name: node.boardName,
+			model: node.model,
+			name: node.name,
+			mac: node.mac,
+			isRemoteMaster: node.isRemoteMaster,
+			has5G: /5g|cpe|zx7981|rm520/i.test(node.model || '')
+		}, manifest || { devices: [] }, customMeta);
 	}
 
 	function initCatalogOnce() {
 		if (initialized) return Promise.resolve();
 		initialized = true;
-		hudStatusEl.textContent = 'Đang tải thư viện 90 mẫu Router...';
-		var pManifest = fetch(MANIFEST_URL, { credentials: 'same-origin', cache: 'force-cache' })
+		hudStatusEl.textContent = 'Đang tải thư viện mẫu Router...';
+		var pManifest = fetch(MANIFEST_URL, { credentials: 'same-origin', cache: 'default' })
 			.then(function(r) { return r.ok ? r.json() : null; })
 			.catch(function() { return null; });
 		var pCustom = rpc.getIcons
@@ -584,13 +881,390 @@ function createController(opts) {
 			if (custRes && custRes.success) {
 				customMeta = (custRes.items && typeof custRes.items === 'object') ? custRes.items : Object.create(null);
 				serverNeg = (custRes.neg && typeof custRes.neg === 'object') ? custRes.neg : Object.create(null);
+				overridesMap = (custRes.overrides && typeof custRes.overrides === 'object') ? custRes.overrides : Object.create(null);
 			}
 			var count = Array.isArray(manifest.devices) ? manifest.devices.length : 0;
 			hudStatusEl.textContent = count > 0
-				? ('Kho ' + count + ' mẫu thật • Tự nhận diện & AUTO')
+				? ('Kho ' + count + ' mẫu thật • Bấm Router để xem Client / Đổi hình')
 				: 'Chế độ 3D Thực Tế (dùng biểu tượng dự phòng)';
 			if (lastState && active) update(lastState, lastVitals, true);
+			if (selectedIp) renderInspector();
 		});
+	}
+
+	function fetchDetailsCached(force) {
+		if (!rpc.getDetails) return Promise.resolve(null);
+		var now = Date.now();
+		if (!force && detailsCache && (now - detailsCacheTs) < DETAILS_CACHE_MS) {
+			return Promise.resolve(detailsCache);
+		}
+		if (detailsInflight) return detailsInflight;
+		detailsInflight = Promise.resolve(rpc.getDetails()).then(function(res) {
+			detailsInflight = null;
+			if (res && res.success !== false) {
+				detailsCache = res;
+				detailsCacheTs = Date.now();
+			}
+			return detailsCache;
+		}, function() {
+			detailsInflight = null;
+			return null;
+		});
+		return detailsInflight;
+	}
+
+	function getGalleryItems() {
+		var list = [];
+		var q = String(galleryQuery || '').trim().toLowerCase();
+		var devices = (manifest && Array.isArray(manifest.devices)) ? manifest.devices : [];
+		var bp = (manifest && manifest.basePath) || '/luci-static/resources/doanduy/routers/';
+
+		if (galleryCat === 'all' || galleryCat === 'custom') {
+			Object.keys(customMeta).sort().forEach(function(slug) {
+				var cm = customMeta[slug];
+				var label = (cm && cm.model) || slug;
+				if (q && label.toLowerCase().indexOf(q) === -1 && slug.toLowerCase().indexOf(q) === -1) return;
+				list.push({ id: slug, title: label, short: label, isCustom: true, assetUrl: '', category: 'custom' });
+			});
+		}
+		if (galleryCat !== 'custom') {
+			for (var i = 0; i < devices.length; i++) {
+				var d = devices[i];
+				var cat = d.category || 'mesh';
+				if (galleryCat === 'wifi' && cat !== 'mesh' && cat !== 'gaming') continue;
+				if (galleryCat === 'cpe5g' && cat !== 'cpe5g') continue;
+				if (galleryCat === 'isp' && cat !== 'isp') continue;
+				if (galleryCat === 'enterprise' && cat !== 'enterprise') continue;
+				var hay = (String(d.title || '') + ' ' + String(d.short || '') + ' ' + String(d.chipset || '') + ' ' + String(d.id || '')).toLowerCase();
+				if (q && hay.indexOf(q) === -1) continue;
+				list.push({
+					id: d.id,
+					title: d.title || d.id,
+					short: d.short || d.id,
+					isCustom: false,
+					assetUrl: bp + (d.asset || (d.id + '.json')),
+					category: cat
+				});
+			}
+		}
+		return list;
+	}
+
+	function closeInspector() {
+		selectedIp = '';
+		galleryOpen = false;
+		insRefs = null;
+		inspectorToken++;
+		galleryGen++;
+		inspectorEl.style.display = 'none';
+		clearEl(inspectorEl);
+		var ips = Object.keys(domNodes);
+		for (var i = 0; i < ips.length; i++) {
+			var r = domNodes[ips[i]];
+			if (r && r.el) r.el.className = r.el.className.replace(/\bis-selected\b/g, '').replace(/\s+/g, ' ').trim();
+		}
+	}
+
+	function formatOverrideError(code) {
+		var c = String(code || '');
+		if (c === 'low_flash_space') return 'Không đủ bộ nhớ Flash để lưu ảnh ghim (< 2 MB trống).';
+		if (c === 'busy') return 'Hệ thống đang lưu ảnh khác, vui lòng thử lại.';
+		if (c === 'bad_override_key') return 'Khóa MAC/IP không hợp lệ để ghim ảnh.';
+		if (c === 'unknown_catalog_id') return 'Mẫu router không tồn tại trong thư viện.';
+		if (c === 'missing_custom_icon') return 'Ảnh AUTO đã bị dọn khỏi bộ nhớ đệm.';
+		if (c === 'override_quota_exceeded') return 'Danh sách ảnh ghim đã đầy giới hạn.';
+		return 'Không lưu được ảnh ghim' + (c ? (' (' + c + ')') : '') + '.';
+	}
+
+	function setInspectorMessage(msg, isError) {
+		if (!insRefs || !insRefs.msgEl) return;
+		insRefs.msgEl.textContent = msg || '';
+		insRefs.msgEl.style.display = msg ? 'block' : 'none';
+		insRefs.msgEl.style.color = isError ? '#fecaca' : '#86efac';
+		insRefs.msgEl.style.borderColor = isError ? 'rgba(248,113,113,0.45)' : 'rgba(34,197,94,0.35)';
+		insRefs.msgEl.style.background = isError ? 'rgba(127,29,29,0.5)' : 'rgba(20,83,45,0.4)';
+	}
+
+	function renderClientsIntoBox(clientsBox, ip, det) {
+		if (!clientsBox) return;
+		clearEl(clientsBox);
+		var groups = (det && Array.isArray(det.node_hosts)) ? det.node_hosts : [];
+		var found = null;
+		for (var gi = 0; gi < groups.length; gi++) {
+			if (groups[gi] && groups[gi].ip === ip) { found = groups[gi]; break; }
+		}
+		var hs = (found && Array.isArray(found.hosts)) ? found.hosts : [];
+		clientsBox.appendChild(E('div', { style: 'font-size:11px;font-weight:800;color:#e2e8f0;margin-bottom:4px;' }, ['📱 Thiết bị kết nối (' + hs.length + ')']));
+		if (hs.length === 0) {
+			clientsBox.appendChild(E('div', { style: 'font-size:11px;color:#94a3b8;' }, 'Không ghi nhận client DHCP trên Node này.'));
+		} else {
+			for (var hi = 0; hi < hs.length; hi++) {
+				var h = hs[hi];
+				clientsBox.appendChild(E('div', { class: 'dd-m3d-client-row' }, [
+					E('span', { style: 'font-weight:700;color:#f8fafc;' }, [(h.online ? '🟢 ' : '⚪ ') + (h.name || 'Thiết bị')]),
+					E('span', { style: 'font-family:monospace;color:#94a3b8;' }, [(h.ip || '') + (h.mac ? (' · ' + h.mac) : '')])
+				]));
+			}
+		}
+	}
+
+	function syncOpenInspectorLive() {
+		if (!selectedIp) return;
+		var node = lastNodesByIp[selectedIp];
+		if (!node) {
+			closeInspector();
+			return;
+		}
+		if (!insRefs || insRefs.ip !== selectedIp) {
+			renderInspector();
+			return;
+		}
+		var resolved = resolveRouterMeta(node);
+		var v = node.vitals || {};
+		var metrics = parseSignalMetrics(node.signal, node.tq);
+		insRefs.titleEl.textContent = node.model + ' — ' + node.roleText;
+		insRefs.subEl.textContent = node.ip + (node.mac ? (' · ' + node.mac) : '') + ' · Hình: ' + resolved.short + (resolved.isOverride ? ' (đã ghim)' : '');
+		insRefs.cpuEl.textContent = (typeof v.cpu_pct === 'number' ? (v.cpu_pct + '%') : '—') + ' · ' + (v.temp_c ? (v.temp_c + '°C') : '—');
+		insRefs.ramEl.textContent = (v.mem_avail_mb ? (v.mem_avail_mb + ' MB') : '—') + ' · ' + (v.offload || 'CPU');
+		insRefs.upEl.textContent = formatUptime(v.uptime_s);
+		insRefs.bhEl.textContent = node.isPrimary ? 'Router Chính' : ((metrics.badge || node.signal || 'Chưa đo') + (metrics.tq > 0 ? (' · TQ ' + metrics.tq) : ''));
+		if (rpc.getDetails && (!detailsCache || (Date.now() - detailsCacheTs) >= DETAILS_CACHE_MS) && !detailsInflight) {
+			var myTok = inspectorToken;
+			var myIp = node.ip;
+			fetchDetailsCached(false).then(function(det) {
+				if (destroyed || myTok !== inspectorToken || selectedIp !== myIp || !insRefs || insRefs.ip !== myIp) return;
+				renderClientsIntoBox(insRefs.clientsBox, myIp, det);
+			});
+		}
+	}
+
+	function openInspector(ip) {
+		if (!lastNodesByIp[ip]) return;
+		selectedIp = ip;
+		galleryOpen = false;
+		galleryPage = 1;
+		inspectorToken++;
+		var ips = Object.keys(domNodes);
+		for (var i = 0; i < ips.length; i++) {
+			var r = domNodes[ips[i]];
+			if (!r || !r.el) continue;
+			var clean = r.el.className.replace(/\bis-selected\b/g, '').replace(/\s+/g, ' ').trim();
+			r.el.className = (ips[i] === ip) ? (clean + ' is-selected') : clean;
+		}
+		renderInspector();
+	}
+
+	function applyOverride(node, targetType, targetId, explicitKey) {
+		if (!rpc.setIconOverride || !node || overrideSaving) return;
+		var key = (targetType === 'reset' && explicitKey) ? explicitKey : getOverrideKeyForNode(node);
+		if (!key) {
+			setInspectorMessage(formatOverrideError('bad_override_key'), true);
+			return;
+		}
+		overrideSaving = true;
+		setInspectorMessage('Đang lưu thay đổi...', false);
+		Promise.resolve(rpc.setIconOverride(key, targetType, targetId)).then(function(res) {
+			overrideSaving = false;
+			if (destroyed) return;
+			if (!res || res.success !== true) {
+				var errMsg = formatOverrideError(res && res.code);
+				setInspectorMessage(errMsg, true);
+				hudStatusEl.textContent = errMsg;
+				return;
+			}
+			if (res.overrides && typeof res.overrides === 'object') {
+				overridesMap = res.overrides;
+			} else if (targetType === 'reset') {
+				delete overridesMap[key];
+			} else {
+				overridesMap[key] = { type: targetType, id: targetId, updated_at: Math.floor(Date.now() / 1000) };
+			}
+			if (lastState) update(lastState, lastVitals, true);
+			if (selectedIp === node.ip) renderInspector();
+		}).catch(function() {
+			overrideSaving = false;
+			if (destroyed) return;
+			var errMsg = formatOverrideError('rpc_error');
+			setInspectorMessage(errMsg, true);
+			hudStatusEl.textContent = errMsg;
+		});
+	}
+
+	function renderInspector() {
+		clearEl(inspectorEl);
+		var node = lastNodesByIp[selectedIp];
+		if (!node) {
+			insRefs = null;
+			inspectorEl.style.display = 'none';
+			return;
+		}
+		inspectorEl.style.display = 'block';
+		var myTok = ++inspectorToken;
+		var resolved = resolveRouterMeta(node);
+		var v = node.vitals || {};
+		var metrics = parseSignalMetrics(node.signal, node.tq);
+
+		var btnClose = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', click: closeInspector }, '✕ Đóng');
+		var btnToggleGallery = E('button', {
+			type: 'button', class: 'dd-m3d-btn is-primary',
+			click: function() {
+				galleryOpen = !galleryOpen;
+				galleryPage = 1;
+				renderInspector();
+			}
+		}, galleryOpen ? 'Thu gọn Galeri' : ('🎨 Đổi hình (' + ((manifest && manifest.devices && manifest.devices.length) || 0) + ' mẫu)'));
+
+		var btnAuto = E('button', {
+			type: 'button', class: 'dd-m3d-btn',
+			click: function() {
+				var liveNode = lastNodesByIp[node.ip] || node;
+				var liveRes = resolveRouterMeta(liveNode);
+				var rec = domNodes[liveNode.ip];
+				if (rec) maybeAutoDiscover(liveNode, liveRes, rec, true);
+			}
+		}, '🔍 Tìm ảnh AUTO');
+
+		var childrenHead = [btnToggleGallery];
+		if (rpc.discoverIcon && rpc.saveIcon) childrenHead.push(btnAuto);
+		if (resolved.isOverride && rpc.setIconOverride) {
+			childrenHead.push(E('button', {
+				type: 'button', class: 'dd-m3d-btn is-danger',
+				click: function() {
+					var liveNode = lastNodesByIp[node.ip] || node;
+					var liveRes = resolveRouterMeta(liveNode);
+					applyOverride(liveNode, 'reset', '', liveRes.overrideKey || resolved.overrideKey);
+				}
+			}, '↺ Mặc định'));
+		}
+
+		var titleEl = E('div', { style: 'font-size:14px;font-weight:900;color:#f8fafc;' }, [node.model + ' — ' + node.roleText]);
+		var subEl = E('div', { style: 'font-size:11px;color:#7dd3fc;font-family:monospace;margin-top:2px;' }, [
+			node.ip + (node.mac ? (' · ' + node.mac) : '') + ' · Hình: ' + resolved.short + (resolved.isOverride ? ' (đã ghim)' : '')
+		]);
+		var msgEl = E('div', { class: 'dd-m3d-ins-msg', style: 'display:none;margin-top:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.45);font-size:11px;font-weight:700;' });
+
+		inspectorEl.appendChild(E('div', { class: 'dd-m3d-ins-head' }, [
+			E('div', {}, [titleEl, subEl]),
+			E('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;' }, childrenHead.concat([btnClose]))
+		]));
+		inspectorEl.appendChild(msgEl);
+
+		var cpuEl = E('div', { class: 'dd-m3d-stat-v' }, [(typeof v.cpu_pct === 'number' ? (v.cpu_pct + '%') : '—') + ' · ' + (v.temp_c ? (v.temp_c + '°C') : '—')]);
+		var ramEl = E('div', { class: 'dd-m3d-stat-v' }, [(v.mem_avail_mb ? (v.mem_avail_mb + ' MB') : '—') + ' · ' + (v.offload || 'CPU')]);
+		var upEl = E('div', { class: 'dd-m3d-stat-v' }, [formatUptime(v.uptime_s)]);
+		var bhEl = E('div', { class: 'dd-m3d-stat-v' }, [node.isPrimary ? 'Router Chính' : ((metrics.badge || node.signal || 'Chưa đo') + (metrics.tq > 0 ? (' · TQ ' + metrics.tq) : ''))]);
+
+		inspectorEl.appendChild(E('div', { class: 'dd-m3d-ins-grid' }, [
+			E('div', { class: 'dd-m3d-stat' }, [E('div', { class: 'dd-m3d-stat-k' }, 'CPU / Nhiệt'), cpuEl]),
+			E('div', { class: 'dd-m3d-stat' }, [E('div', { class: 'dd-m3d-stat-k' }, 'RAM trống / Offload'), ramEl]),
+			E('div', { class: 'dd-m3d-stat' }, [E('div', { class: 'dd-m3d-stat-k' }, 'Uptime'), upEl]),
+			E('div', { class: 'dd-m3d-stat' }, [E('div', { class: 'dd-m3d-stat-k' }, 'Backhaul'), bhEl])
+		]));
+
+		// Per-node clients (loaded lazily from existing getDetails RPC)
+		var clientsBox = E('div', { class: 'dd-m3d-clients' }, [
+			E('div', { style: 'font-size:11px;font-weight:800;color:#cbd5e1;margin-bottom:4px;' }, '📱 Thiết bị đang kết nối vào Node này...'),
+			E('div', { style: 'font-size:11px;color:#94a3b8;' }, rpc.getDetails ? 'Đang tải danh sách thiết bị...' : 'Chưa kết nối RPC chi tiết.')
+		]);
+		inspectorEl.appendChild(clientsBox);
+
+		insRefs = { ip: node.ip, titleEl: titleEl, subEl: subEl, cpuEl: cpuEl, ramEl: ramEl, upEl: upEl, bhEl: bhEl, clientsBox: clientsBox, msgEl: msgEl };
+
+		if (rpc.getDetails) {
+			fetchDetailsCached(false).then(function(det) {
+				if (destroyed || myTok !== inspectorToken || selectedIp !== node.ip) return;
+				renderClientsIntoBox(clientsBox, node.ip, det);
+			});
+		}
+
+		// Paginated Hardware Picker Gallery (16 items/page, lazy thumbnail queue)
+		if (galleryOpen) {
+			var myGalGen = ++galleryGen;
+			var items = getGalleryItems();
+			var totalPages = Math.max(1, Math.ceil(items.length / GALLERY_PAGE_SIZE));
+			if (galleryPage > totalPages) galleryPage = totalPages;
+			var startIdx = (galleryPage - 1) * GALLERY_PAGE_SIZE;
+			var slice = items.slice(startIdx, startIdx + GALLERY_PAGE_SIZE);
+
+			var searchInp = E('input', {
+				type: 'text', class: 'dd-m3d-gal-search',
+				placeholder: '🔍 Tìm model (VD: F670Y, BE96U, NR5101, R6S, N100...)',
+				value: galleryQuery
+			});
+			searchInp.addEventListener('input', function() {
+				galleryQuery = searchInp.value || '';
+				galleryPage = 1;
+				renderGalleryOnly();
+			});
+
+			var catDefs = [
+				['all', 'Tất cả'], ['wifi', 'Wi-Fi 6/7'], ['cpe5g', '5G CPE'],
+				['isp', 'ISP VN'], ['enterprise', 'Enterprise/SBC'], ['custom', 'AUTO']
+			];
+			var toolsRow = E('div', { class: 'dd-m3d-gal-tools' }, [searchInp]);
+			catDefs.forEach(function(cd) {
+				toolsRow.appendChild(E('button', {
+					type: 'button',
+					class: 'dd-m3d-btn' + (galleryCat === cd[0] ? ' is-primary' : ''),
+					click: function() { galleryCat = cd[0]; galleryPage = 1; renderInspector(); }
+				}, cd[1]));
+			});
+
+			var galGrid = E('div', { class: 'dd-m3d-gal-grid' });
+			var galPager = E('div', { class: 'dd-m3d-gal-pager' });
+			var galWrap = E('div', { class: 'dd-m3d-gallery' }, [toolsRow, galGrid, galPager]);
+			inspectorEl.appendChild(galWrap);
+
+			function renderGalleryOnly() {
+				var gGen = ++galleryGen;
+				clearEl(galGrid);
+				clearEl(galPager);
+				var all = getGalleryItems();
+				var tp = Math.max(1, Math.ceil(all.length / GALLERY_PAGE_SIZE));
+				if (galleryPage > tp) galleryPage = tp;
+				var stI = (galleryPage - 1) * GALLERY_PAGE_SIZE;
+				var pageItems = all.slice(stI, stI + GALLERY_PAGE_SIZE);
+				var staleFn = function() { return destroyed || !galleryOpen || gGen !== galleryGen; };
+
+				pageItems.forEach(function(it) {
+					var thumb = E('img', { class: 'dd-m3d-gal-thumb', alt: it.short, style: 'display:none;' });
+					var ph = E('div', { style: 'width:76px;height:56px;display:flex;align-items:center;justify-content:center;font-size:9.5px;color:#64748b;border:1px dashed rgba(148,163,184,0.3);border-radius:6px;' }, [it.short]);
+					var isCur = (resolved.id === it.id && !!resolved.isCustom === !!it.isCustom);
+					var btn = E('button', {
+						type: 'button',
+						class: 'dd-m3d-gal-item' + (isCur ? ' is-active' : ''),
+						title: it.title,
+						click: function() {
+							var liveNode = lastNodesByIp[selectedIp || node.ip] || node;
+							applyOverride(liveNode, it.isCustom ? 'custom' : 'catalog', it.id);
+						}
+					}, [ph, thumb, E('span', {}, [it.short])]);
+					galGrid.appendChild(btn);
+
+					var loader = it.isCustom
+						? fetchCustomAsset(it.id, staleFn)
+						: fetchCatalogAsset(it.assetUrl, it.id, staleFn);
+					loader.then(function(u) {
+						if (staleFn() || !SAFE_DATAURL_RX.test(String(u || ''))) return;
+						thumb.src = u;
+						thumb.style.display = 'block';
+						ph.style.display = 'none';
+					});
+				});
+
+				galPager.appendChild(E('button', {
+					type: 'button', class: 'dd-m3d-btn', disabled: galleryPage <= 1,
+					click: function() { if (galleryPage > 1) { galleryPage--; renderGalleryOnly(); } }
+				}, '◀ Trước'));
+				galPager.appendChild(E('span', {}, ['Trang ' + galleryPage + '/' + tp + ' (' + all.length + ' mẫu)']));
+				galPager.appendChild(E('button', {
+					type: 'button', class: 'dd-m3d-btn', disabled: galleryPage >= tp,
+					click: function() { if (galleryPage < tp) { galleryPage++; renderGalleryOnly(); } }
+				}, 'Sau ▶'));
+			}
+
+			if (myGalGen === galleryGen) renderGalleryOnly();
+		}
 	}
 
 	function recomputeEdgesAndSize() {
@@ -598,15 +1272,40 @@ function createController(opts) {
 		var sRect = sceneEl.getBoundingClientRect();
 		if (sRect.width < 10 || sRect.height < 10) return;
 
+		var natW = Math.max(680, sceneNatW || 680);
+		var natH = Math.max(200, sceneEl.offsetHeight || (sRect.height / zoomScale));
+		sceneNatW = Math.round(natW);
+		sceneNatH = Math.round(natH);
+		if (sceneEl.style.width !== (sceneNatW + 'px')) sceneEl.style.width = sceneNatW + 'px';
+		zoomWrapEl.style.width = Math.round(sceneNatW * zoomScale) + 'px';
+		zoomWrapEl.style.height = Math.round(sceneNatH * zoomScale) + 'px';
+
 		var dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
-		var targetW = Math.round(sRect.width * dpr);
-		var targetH = Math.round(sRect.height * dpr);
+		var targetW = Math.round(natW * dpr);
+		var targetH = Math.round(natH * dpr);
 		if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
 			canvasEl.width = targetW;
 			canvasEl.height = targetH;
 		}
 
+		// Collect card/pedestal rects for collision-free pill placement
+		var obstacles = [];
+		var nKeys = Object.keys(domNodes);
+		for (var ok = 0; ok < nKeys.length; ok++) {
+			var nr = domNodes[nKeys[ok]];
+			if (nr && nr.el && nr.el.getBoundingClientRect) {
+				var er = nr.el.getBoundingClientRect();
+				obstacles.push({
+					x: (er.left - sRect.left) / zoomScale,
+					y: (er.top - sRect.top) / zoomScale,
+					w: er.width / zoomScale,
+					h: er.height / zoomScale
+				});
+			}
+		}
+
 		edgeGeoms = [];
+		var drawnPills = [];
 		for (var i = 0; i < currentEdges.length; i++) {
 			var e = currentEdges[i];
 			var srcRec = domNodes[e.from];
@@ -614,28 +1313,58 @@ function createController(opts) {
 			if (!srcRec || !dstRec || !srcRec.pedestal || !dstRec.pedestal) continue;
 			var r1 = srcRec.pedestal.getBoundingClientRect();
 			var r2 = dstRec.pedestal.getBoundingClientRect();
-			var x1 = (r1.left + r1.width * 0.5) - sRect.left;
-			var y1 = (r1.bottom - 18) - sRect.top;
-			var x2 = (r2.left + r2.width * 0.5) - sRect.left;
-			var y2 = (r2.top + r2.height * 0.5 + 14) - sRect.top;
+			var x1 = (r1.left + r1.width * 0.5 - sRect.left) / zoomScale;
+			var y1 = (r1.bottom - sRect.top) / zoomScale - 16;
+			var x2 = (r2.left + r2.width * 0.5 - sRect.left) / zoomScale;
+			var y2 = (r2.top + r2.height * 0.5 - sRect.top) / zoomScale + 14;
 			var dy = Math.max(46, Math.abs(y2 - y1) * 0.55);
 			var metrics = parseSignalMetrics(e.signal, e.tq);
-			edgeGeoms.push({
+			var lc = getLinkColor(metrics, e.donorSlotId > 0, e.isActive !== false);
+			var label = e.donorSlotId > 0 ? ('5G #' + e.donorSlotId + (metrics.badge ? (' · ' + metrics.badge) : '')) : metrics.badge;
+
+			var geom = {
 				x1: x1, y1: y1, cx1: x1, cy1: y1 + dy,
 				cx2: x2, cy2: y2 - dy, x2: x2, y2: y2,
+				stroke: lc.stroke, comet: lc.comet, dashed: lc.dashed, lineWidth: lc.width,
 				isDonor: e.donorSlotId > 0,
-				isWeak: metrics.isWeak,
-				isWired: metrics.isWired,
 				isActive: e.isActive !== false,
+				label: label,
+				drawLabel: false,
 				speed: metrics.isWired ? 0.55 : Math.max(0.18, Math.min(0.62, (metrics.mbps || 800) / 5000 + 0.16))
-			});
+			};
+
+			if (label) {
+				var mx = 0.125 * x1 + 0.375 * geom.cx1 + 0.375 * geom.cx2 + 0.125 * x2;
+				var my = 0.125 * y1 + 0.375 * geom.cy1 + 0.375 * geom.cy2 + 0.125 * y2;
+				var pw = Math.max(42, label.length * 6.4 + 14);
+				var ph = 18;
+				var pRect = { x: mx - pw / 2, y: my - ph / 2, w: pw, h: ph };
+				var hit = false;
+				for (var oi = 0; oi < obstacles.length; oi++) {
+					if (rectsOverlap(pRect, obstacles[oi])) { hit = true; break; }
+				}
+				if (!hit) {
+					for (var dpi = 0; dpi < drawnPills.length; dpi++) {
+						if (rectsOverlap(pRect, drawnPills[dpi])) { hit = true; break; }
+					}
+				}
+				if (!hit) {
+					geom.drawLabel = true;
+					geom.lx = mx;
+					geom.ly = my;
+					geom.lw = pw;
+					geom.lh = ph;
+					drawnPills.push(pRect);
+				}
+			}
+			edgeGeoms.push(geom);
 		}
 
 		particles = [];
 		for (var gi = 0; gi < edgeGeoms.length; gi++) {
 			var g = edgeGeoms[gi];
 			if (!g.isActive) continue;
-			particles.push({ edge: gi, t: Math.random(), dir: 1, color: g.isWeak ? '#fbbf24' : (g.isWired ? '#60a5fa' : '#38bdf8') });
+			particles.push({ edge: gi, t: Math.random(), dir: 1, color: g.isDonor ? '#38bdf8' : g.comet });
 			if (g.isDonor) {
 				particles.push({ edge: gi, t: Math.random(), dir: -1, color: '#c084fc' });
 			}
@@ -667,26 +1396,48 @@ function createController(opts) {
 			ctx.beginPath();
 			ctx.moveTo(g.x1, g.y1);
 			ctx.bezierCurveTo(g.cx1, g.cy1, g.cx2, g.cy2, g.x2, g.y2);
-			if (!g.isActive) {
-				ctx.setLineDash([5, 6]);
-				ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
-				ctx.lineWidth = 2;
-			} else if (g.isWeak) {
-				ctx.setLineDash([6, 5]);
-				ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
-				ctx.lineWidth = 2.4;
-			} else if (g.isDonor) {
-				ctx.strokeStyle = 'rgba(192, 132, 252, 0.68)';
-				ctx.lineWidth = 2.8;
-				ctx.shadowColor = 'rgba(168, 85, 247, 0.6)';
-				ctx.shadowBlur = 8;
-			} else {
-				ctx.strokeStyle = g.isWired ? 'rgba(96, 165, 250, 0.72)' : 'rgba(56, 189, 248, 0.62)';
-				ctx.lineWidth = 2.5;
-				ctx.shadowColor = 'rgba(56, 189, 248, 0.5)';
+			if (g.dashed) ctx.setLineDash([6, 5]);
+			ctx.strokeStyle = g.stroke;
+			ctx.lineWidth = g.lineWidth;
+			ctx.globalAlpha = g.isActive ? 0.78 : 0.48;
+			if (g.isActive && !g.dashed) {
+				ctx.shadowColor = g.stroke;
 				ctx.shadowBlur = 7;
 			}
 			ctx.stroke();
+
+			// Inter-floor target landing halo ring
+			if (g.isActive) {
+				ctx.setLineDash([]);
+				ctx.globalAlpha = 0.42;
+				ctx.beginPath();
+				ctx.ellipse(g.x2, g.y2, 16, 5, 0, 0, Math.PI * 2);
+				ctx.strokeStyle = g.stroke;
+				ctx.lineWidth = 1.6;
+				ctx.stroke();
+			}
+			ctx.restore();
+		}
+
+		// Collision-checked mid-curve link speed pills
+		for (var li = 0; li < edgeGeoms.length; li++) {
+			var lg = edgeGeoms[li];
+			if (!lg.drawLabel) continue;
+			ctx.save();
+			var x = lg.lx - lg.lw / 2, y = lg.ly - lg.lh / 2, r = 9;
+			ctx.beginPath();
+			if (ctx.roundRect) ctx.roundRect(x, y, lg.lw, lg.lh, r);
+			else ctx.rect(x, y, lg.lw, lg.lh);
+			ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+			ctx.fill();
+			ctx.strokeStyle = lg.stroke;
+			ctx.lineWidth = 1;
+			ctx.stroke();
+			ctx.fillStyle = '#f8fafc';
+			ctx.font = 'bold 10px monospace';
+			ctx.textAlign = 'center';
+			ctx.textBaseline = 'middle';
+			ctx.fillText(lg.label, lg.lx, lg.ly + 0.5);
 			ctx.restore();
 		}
 
@@ -747,9 +1498,7 @@ function createController(opts) {
 		var dt = lastFrameTs ? Math.min(0.05, Math.max(0, (ts - lastFrameTs) / 1000)) : 0.016;
 		lastFrameTs = ts;
 		drawFrame(dt);
-		if (typeof requestAnimationFrame === 'function') {
-			rafId = requestAnimationFrame(tick);
-		}
+		if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(tick);
 	}
 
 	function ensureLoop() {
@@ -767,24 +1516,51 @@ function createController(opts) {
 		return parts.join(' · ');
 	}
 
+	function updateHudChips(st, nodes) {
+		var onlineCount = 0;
+		var weakCount = 0;
+		for (var i = 0; i < nodes.length; i++) {
+			if (nodes[i].isActive !== false) onlineCount++;
+			var m = parseSignalMetrics(nodes[i].signal, nodes[i].tq);
+			if (m.isWeak) weakCount++;
+		}
+		chipOnline.textContent = '● ' + onlineCount + '/' + nodes.length + ' Online';
+		if (weakCount > 0) {
+			chipWeak.textContent = '⚠ ' + weakCount + ' sóng yếu';
+			chipWeak.style.display = 'inline-flex';
+		} else {
+			chipWeak.style.display = 'none';
+		}
+		var chan = st && st.channel ? String(st.channel) : '';
+		var htm = st && st.htmode ? String(st.htmode) : '';
+		if (chan || htm) {
+			chipRadio.textContent = '📡 ' + (chan ? ('CH' + chan) : '') + (chan && htm ? ' · ' : '') + htm;
+			chipRadio.style.display = 'inline-flex';
+		} else {
+			chipRadio.style.display = 'none';
+		}
+	}
+
 	function buildNodeElement(node, resolved) {
 		var thermalCls = getThermalClass(node.vitals);
-		var cls = ['dd-m3d-node'];
-		if (node.isPrimary) cls.push('is-main');
-		if (node.relayAp && !node.isPrimary) cls.push('is-relay');
-		if (node.donorSlotId > 0) cls.push('is-donor');
-		if (!node.isActive) cls.push('is-offline');
-		if (thermalCls) cls.push(thermalCls);
+		var baseCls = ['dd-m3d-node'];
+		if (node.isPrimary) baseCls.push('is-main');
+		if (node.relayAp && !node.isPrimary) baseCls.push('is-relay');
+		if (node.donorSlotId > 0) baseCls.push('is-donor');
+		if (!node.isActive) baseCls.push('is-offline');
+		var fullCls = baseCls.slice();
+		if (thermalCls) fullCls.push(thermalCls);
+		if (selectedIp === node.ip) fullCls.push('is-selected');
 
-		var img = E('img', {
-			class: 'dd-m3d-img',
-			alt: node.model || 'Router',
-			style: 'display: none;'
-		});
+		var img = E('img', { class: 'dd-m3d-img', alt: node.model || 'Router', style: 'display: none;' });
 		var ph = E('div', { class: 'dd-m3d-img-ph' }, [resolved.short || 'Router']);
 		var pedestalChildren = [E('div', { class: 'dd-m3d-ring' }), ph, img];
 		if (node.isSearching) pedestalChildren.push(E('div', { class: 'dd-m3d-pulse' }));
-		var pedestal = E('div', { class: 'dd-m3d-pedestal' }, pedestalChildren);
+		var pedestal = E('div', {
+			class: 'dd-m3d-pedestal',
+			title: 'Bấm để xem Client & đổi mẫu Router',
+			click: function() { openInspector(node.ip); }
+		}, pedestalChildren);
 
 		var safeUrl = (!node.isCurrent && node.ip && SAFE_HTTP_URL_RX.test('http://' + node.ip)) ? ('http://' + node.ip) : '';
 		var ipEl = safeUrl
@@ -805,6 +1581,7 @@ function createController(opts) {
 			node.depth >= 2 ? E('span', { class: 'dd-m3d-tag' }, ['Tầng ' + node.depth]) : E('span', { style: 'display:none;' }),
 			node.relayAp && !node.isPrimary ? E('span', { class: 'dd-m3d-tag' }, ['Relay T' + (node.depth || 1)]) : E('span', { style: 'display:none;' }),
 			node.donorSlotId > 0 ? E('span', { class: 'dd-m3d-tag is-donor' }, ['Góp 5G #' + node.donorSlotId]) : E('span', { style: 'display:none;' }),
+			resolved.isOverride ? E('span', { class: 'dd-m3d-tag is-pin' }, ['Đã ghim']) : E('span', { style: 'display:none;' }),
 			autoBadge
 		]);
 
@@ -815,11 +1592,14 @@ function createController(opts) {
 		}, [vText]);
 
 		var btnReset = E('button', {
-			type: 'button',
-			class: 'dd-m3d-btn',
-			title: 'Xóa ảnh AUTO đã lưu để tìm lại',
-			style: resolved.isCustom ? '' : 'display: none;',
+			type: 'button', class: 'dd-m3d-btn',
+			title: 'Xóa ảnh đã ghim / AUTO để quay về mặc định',
+			style: (resolved.isCustom || resolved.isOverride) ? '' : 'display: none;',
 			click: function() {
+				if (resolved.isOverride && rpc.setIconOverride) {
+					applyOverride(node, 'reset', '', resolved.overrideKey);
+					return;
+				}
 				var slug = btnReset.dataset.slug || '';
 				if (!slug || !rpc.deleteIcon) return;
 				Promise.resolve(rpc.deleteIcon(slug)).then(function(r) {
@@ -833,7 +1613,13 @@ function createController(opts) {
 			}
 		}, ['↺ Ảnh']);
 
-		var actionBtns = [];
+		var actionBtns = [
+			E('button', {
+				type: 'button', class: 'dd-m3d-btn is-primary',
+				title: 'Xem thiết bị kết nối & đổi hình Router',
+				click: function() { openInspector(node.ip); }
+			}, ['🔍'])
+		];
 		if (onNodeAction) {
 			actionBtns.push(E('button', {
 				type: 'button', class: 'dd-m3d-btn',
@@ -845,14 +1631,12 @@ function createController(opts) {
 					type: 'button', class: 'dd-m3d-btn is-danger',
 					title: 'Khởi động lại riêng Node phụ này',
 					click: function() {
-						if (confirm('Khởi động lại Node phụ ' + node.ip + '?')) {
-							onNodeAction(node.ip, 'reboot');
-						}
+						if (confirm('Khởi động lại Node phụ ' + node.ip + '?')) onNodeAction(node.ip, 'reboot');
 					}
-				}, ['🔄 Reboot']));
+				}, ['🔄']));
 			}
 		}
-		if (rpc.deleteIcon) actionBtns.push(btnReset);
+		if (rpc.deleteIcon || rpc.setIconOverride) actionBtns.push(btnReset);
 
 		var card = E('div', { class: 'dd-m3d-card' }, [
 			node.isCurrent ? E('span', { class: 'dd-m3d-cur-dot', title: 'Thiết bị đang mở trình duyệt' }) : E('span', { style: 'display:none;' }),
@@ -862,17 +1646,11 @@ function createController(opts) {
 			sigEl,
 			tagsEl,
 			vitalsEl,
-			actionBtns.length > 0 ? E('div', { class: 'dd-m3d-actions' }, actionBtns) : E('span', { style: 'display:none;' })
+			E('div', { class: 'dd-m3d-actions' }, actionBtns)
 		]);
 
-		var el = E('div', { class: cls.join(' ') }, [pedestal, card]);
-		var baseCls = ['dd-m3d-node'];
-		if (node.isPrimary) baseCls.push('is-main');
-		if (node.relayAp && !node.isPrimary) baseCls.push('is-relay');
-		if (node.donorSlotId > 0) baseCls.push('is-donor');
-		if (!node.isActive) baseCls.push('is-offline');
 		return {
-			el: el,
+			el: E('div', { class: fullCls.join(' ') }, [pedestal, card]),
 			gen: nodeGenSeq++,
 			imgPri: 0,
 			discoverySlug: '',
@@ -888,28 +1666,36 @@ function createController(opts) {
 		};
 	}
 
-	function resolveRouterMeta(node) {
-		return matcher.resolveRouter({
-			board_name: node.boardName,
-			model: node.model,
-			name: node.name,
-			mac: node.mac,
-			isRemoteMaster: node.isRemoteMaster,
-			has5G: /5g|cpe|zx7981|rm520/i.test(node.model || '')
-		}, manifest || { devices: [] }, customMeta);
-	}
-
 	function startImageLoad(node, resolved, rec) {
 		var capturedGen = rec.gen;
+		var pri = resolved.isOverride ? 4 : (resolved.isCustom ? 3 : 1);
 		if (resolved.isCustom) {
 			fetchCustomAsset(resolved.id).then(function(u) {
-				if (u && !destroyed) applyImageToNode(node.ip, u, true, resolved.id, capturedGen, 3);
+				if (destroyed || rec.gen !== capturedGen) return;
+				if (u) {
+					applyImageToNode(node.ip, u, true, resolved.id, capturedGen, pri);
+				} else if (!customMeta[resolved.id]) {
+					// Confirmed evicted/corrupt custom icon -> fall back cleanly to default catalog/AUTO
+					var fb = resolveRouterMeta(node);
+					if (fb && !fb.isCustom) {
+						rec.curAssetId = fb.id;
+						if (manifest && manifest.devices && manifest.devices.length > 0) {
+							fetchCatalogAsset(fb.assetUrl, fb.id).then(function(fu) {
+								if (fu && !destroyed && rec.gen === capturedGen) {
+									applyImageToNode(node.ip, fu, !!fb.isOverride, fb.id, capturedGen, fb.isOverride ? 4 : 1);
+								}
+							});
+							if (fb.needsAutoFetch && !fb.isOverride) maybeAutoDiscover(node, fb, rec, false);
+						}
+						if (selectedIp === node.ip) syncOpenInspectorLive();
+					}
+				}
 			});
 		} else if (manifest && manifest.devices && manifest.devices.length > 0) {
-			fetchCatalogAsset(resolved).then(function(u) {
-				if (u && !destroyed) applyImageToNode(node.ip, u, false, '', capturedGen, 1);
+			fetchCatalogAsset(resolved.assetUrl, resolved.id).then(function(u) {
+				if (u && !destroyed) applyImageToNode(node.ip, u, !!resolved.isOverride, resolved.id, capturedGen, pri);
 			});
-			if (resolved.needsAutoFetch) maybeAutoDiscover(node, resolved, rec);
+			if (resolved.needsAutoFetch && !resolved.isOverride) maybeAutoDiscover(node, resolved, rec, false);
 		}
 	}
 
@@ -920,9 +1706,12 @@ function createController(opts) {
 
 		var topo = normalizeTopology(st, fleetVitals);
 		currentEdges = topo.edges;
+		lastNodesByIp = Object.create(null);
+		for (var ni0 = 0; ni0 < topo.nodes.length; ni0++) lastNodesByIp[topo.nodes[ni0].ip] = topo.nodes[ni0];
+		updateHudChips(st, topo.nodes);
 
 		var sig = topo.nodes.map(function(n) {
-			return [n.ip, n.parentIp, n.depth, n.model, n.isActive ? 1 : 0, n.isSearching ? 1 : 0, n.donorSlotId, n.relayAp ? 1 : 0].join(':');
+			return [n.ip, n.mac || '', n.parentIp, n.depth, n.model, n.isActive ? 1 : 0, n.isSearching ? 1 : 0, n.donorSlotId, n.relayAp ? 1 : 0].join(':');
 		}).join('|') + '|' + (manifest && manifest.devices ? manifest.devices.length : 0);
 
 		var edgeSig = topo.edges.map(function(e) {
@@ -930,7 +1719,6 @@ function createController(opts) {
 		}).join('|');
 
 		if (!forceRebuild && sig === lastTopoSig) {
-			// In-place update of vitals, signal, thermal ring, and edge canvas styles
 			for (var ui = 0; ui < topo.nodes.length; ui++) {
 				var un = topo.nodes[ui];
 				var ur = domNodes[un.ip];
@@ -946,25 +1734,28 @@ function createController(opts) {
 				ur.vitalsEl.style.display = vTxt ? '' : 'none';
 				ur.vitalsEl.className = 'dd-m3d-vitals' + (tCls ? (' ' + tCls) : '');
 				if (ur.baseCls) {
-					ur.el.className = ur.baseCls.join(' ') + (tCls ? (' ' + tCls) : '');
+					var clsList = ur.baseCls.slice();
+					if (tCls) clsList.push(tCls);
+					if (selectedIp === un.ip) clsList.push('is-selected');
+					ur.el.className = clsList.join(' ');
 				}
-				// Retry eligible AUTO discovery after backoff even when topology is unchanged or cutout was unsaved
 				if (manifest && manifest.devices && manifest.devices.length > 0) {
 					var rm = resolveRouterMeta(un);
-					if (rm && rm.needsAutoFetch) maybeAutoDiscover(un, rm, ur);
+					if (rm && rm.needsAutoFetch && !rm.isOverride) maybeAutoDiscover(un, rm, ur, false);
 				}
 			}
 			if (edgeSig !== lastEdgeSig) {
 				lastEdgeSig = edgeSig;
 				recomputeEdgesAndSize();
 			}
+			if (selectedIp) syncOpenInspectorLive();
 			ensureLoop();
 			return;
 		}
 
 		lastTopoSig = sig;
 		lastEdgeSig = edgeSig;
-		while (floorsEl.firstChild) floorsEl.removeChild(floorsEl.firstChild);
+		clearEl(floorsEl);
 		domNodes = Object.create(null);
 
 		var pendingLoads = [];
@@ -982,18 +1773,21 @@ function createController(opts) {
 				rowEl.appendChild(built.el);
 				pendingLoads.push({ node: nd, resolved: resolved, rec: built });
 			}
-			var fEl = E('div', { class: 'dd-m3d-floor depth-' + Math.min(2, fi) }, [
+			floorsEl.appendChild(E('div', { class: 'dd-m3d-floor depth-' + Math.min(2, fi) }, [
 				E('div', { class: 'dd-m3d-slab' }),
 				E('div', { class: 'dd-m3d-floor-label' }, [floorLabel]),
 				rowEl
-			]);
-			floorsEl.appendChild(fEl);
+			]));
 		}
 		for (var pl = 0; pl < pendingLoads.length; pl++) {
 			startImageLoad(pendingLoads[pl].node, pendingLoads[pl].resolved, pendingLoads[pl].rec);
 		}
+		if (selectedIp) syncOpenInspectorLive();
 
-		sceneEl.style.minWidth = Math.max(680, maxRow * 218 + 40) + 'px';
+		var availW = (scrollerEl && scrollerEl.clientWidth) ? (scrollerEl.clientWidth - 28) : 680;
+		sceneNatW = Math.max(680, maxRow * 218 + 40, availW);
+		sceneEl.style.minWidth = sceneNatW + 'px';
+		sceneEl.style.width = sceneNatW + 'px';
 		if (typeof requestAnimationFrame === 'function') {
 			if (layoutRafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(layoutRafId);
 			layoutRafId = requestAnimationFrame(function() {
@@ -1022,6 +1816,8 @@ function createController(opts) {
 
 	if (typeof document !== 'undefined' && document.addEventListener) {
 		document.addEventListener('visibilitychange', onVisChange);
+		document.addEventListener('fullscreenchange', onFsChange);
+		document.addEventListener('keydown', onKeyDown);
 	}
 	if (typeof window !== 'undefined' && window.addEventListener) {
 		window.addEventListener('resize', onWindowResize);
@@ -1046,6 +1842,7 @@ function createController(opts) {
 			});
 			ensureLoop();
 		} else {
+			closeInspector();
 			stopLoop();
 		}
 	}
@@ -1053,10 +1850,13 @@ function createController(opts) {
 	function destroy() {
 		destroyed = true;
 		active = false;
+		closeInspector();
 		stopLoop();
 		loadQueue.length = 0;
 		if (typeof document !== 'undefined' && document.removeEventListener) {
 			document.removeEventListener('visibilitychange', onVisChange);
+			document.removeEventListener('fullscreenchange', onFsChange);
+			document.removeEventListener('keydown', onKeyDown);
 		}
 		if (typeof window !== 'undefined' && window.removeEventListener) {
 			window.removeEventListener('resize', onWindowResize);
@@ -1072,6 +1872,12 @@ function createController(opts) {
 		setActive: setActive,
 		update: update,
 		destroy: destroy,
+		openInspector: openInspector,
+		closeInspector: closeInspector,
+		applyZoom: applyZoom,
+		toggleFullscreen: toggleFullscreen,
+		getEdgeGeoms: function() { return edgeGeoms.slice(); },
+		getOverrideKeyForNode: getOverrideKeyForNode,
 		isAnimating: function() { return rafId !== 0; }
 	};
 }
@@ -1079,6 +1885,8 @@ function createController(opts) {
 return baseclass.extend({
 	normalizeTopology: normalizeTopology,
 	parseSignalMetrics: parseSignalMetrics,
+	getLinkColor: getLinkColor,
+	getOverrideKeyForNode: getOverrideKeyForNode,
 	createController: createController
 });
 // [/VERIFIED-GOLDEN]

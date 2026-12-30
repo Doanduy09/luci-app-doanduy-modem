@@ -52,6 +52,16 @@ function markNegative(slug) {
 	} catch (e) {}
 }
 
+function clearNegative(slug) {
+	if (!slug) return;
+	delete clientNegCache[slug];
+	try {
+		if (typeof sessionStorage !== 'undefined') {
+			sessionStorage.removeItem('dd_icon_neg_' + slug);
+		}
+	} catch (e) {}
+}
+
 function isNegativeCached(slug, serverNegMap) {
 	if (!slug) return false;
 	var now = Date.now();
@@ -381,12 +391,13 @@ function autoDiscoverAndSave(opts) {
 	var rpc = (opts && opts.rpc) || {};
 	var minScore = (opts && opts.minScore) || 72;
 	var serverNeg = opts && opts.serverNeg;
+	var force = !!(opts && opts.force);
 	var isCancelled = (opts && opts.isCancelled) || function() { return false; };
 
 	if (!slug || !modelName || !rpc.discoverIcon || !rpc.saveIcon) {
 		return Promise.resolve({ ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: 'invalid_args' });
 	}
-	if (isNegativeCached(slug, serverNeg)) {
+	if (!force && isNegativeCached(slug, serverNeg)) {
 		return Promise.resolve({ ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: 'negative_cached' });
 	}
 
@@ -400,7 +411,7 @@ function autoDiscoverAndSave(opts) {
 		}
 	}
 
-	return Promise.resolve(rpc.discoverIcon(modelName, false)).then(function(res) {
+	return Promise.resolve(rpc.discoverIcon(modelName, force)).then(function(res) {
 		if (isCancelled()) return { ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: 'aborted' };
 		if (!res || res.success === false) {
 			var code = (res && res.code) || 'discover_failed';
@@ -460,6 +471,7 @@ function autoDiscoverAndSave(opts) {
 			if (isCancelled()) return { ok: false, cutoutOk: true, savedOk: false, retryable: true, reason: 'aborted' };
 			return Promise.resolve(rpc.saveIcon(slug, modelName, cut.dataUrl, false)).then(function(saveRes) {
 				var savedOk = !!(saveRes && saveRes.success === true);
+				if (savedOk) clearNegative(slug);
 				var sCode = savedOk ? 'saved' : ((saveRes && saveRes.code) || 'save_failed');
 				return {
 					ok: savedOk,
@@ -489,6 +501,7 @@ return baseclass.extend({
 	isNegativeCached: isNegativeCached,
 	isDefinitiveMissCode: isDefinitiveMissCode,
 	markNegative: markNegative,
+	clearNegative: clearNegative,
 	scoreStudioCandidate: scoreStudioCandidate,
 	floodCutoutAndTrim: floodCutoutAndTrim,
 	autoDiscoverAndSave: autoDiscoverAndSave

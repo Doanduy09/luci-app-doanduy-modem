@@ -7,21 +7,26 @@ local cjson = require("cjson.safe")
 local ok_nixio, nixio = pcall(require, "nixio")
 local fs = ok_nixio and nixio.fs or nil
 
-local CACHE_DIR = os.getenv("DOANDUY_CUSTOM_ICON_DIR") or "/etc/doanduy/custom_routers"
-local NEG_FILE  = os.getenv("DOANDUY_ICON_NEG_FILE") or "/tmp/doanduy_mesh_icon_neg.json"
-local LOCK_DIR  = os.getenv("DOANDUY_ICON_LOCK_DIR") or "/var/lock"
-local LOCK_FILE = LOCK_DIR .. "/doanduy_mesh_icon.lock"
-local CURL_BIN  = os.getenv("DOANDUY_ICON_CURL_BIN") or "/usr/bin/curl"
+local CACHE_DIR      = os.getenv("DOANDUY_CUSTOM_ICON_DIR") or "/etc/doanduy/custom_routers"
+local NEG_FILE       = os.getenv("DOANDUY_ICON_NEG_FILE") or "/tmp/doanduy_mesh_icon_neg.json"
+local OVERRIDES_FILE = os.getenv("DOANDUY_ICON_OVERRIDES_FILE") or "/etc/doanduy/mesh_router_overrides.json"
+local MANIFEST_FILE  = os.getenv("DOANDUY_ICON_MANIFEST_FILE") or "/www/luci-static/resources/doanduy/routers/manifest.json"
+local LOCK_DIR       = os.getenv("DOANDUY_ICON_LOCK_DIR") or "/var/lock"
+local LOCK_FILE      = LOCK_DIR .. "/doanduy_mesh_icon.lock"
+local DISC_LOCK_FILE = LOCK_DIR .. "/doanduy_mesh_discover.lock"
+local CURL_BIN       = os.getenv("DOANDUY_ICON_CURL_BIN") or "/usr/bin/curl"
 
-local MAX_FILES        = 12
-local MAX_RAW_BYTES    = 32768
-local MAX_DATAURL_LEN  = 44000
-local MAX_JSON_QUOTA   = 393216
-local MAX_HTML_BYTES   = 393216
-local MIN_FREE_KB      = 2048
-local NEG_TTL_SEC      = 86400
-local MIN_DIM          = 16
-local MAX_DIM          = 384
+local MAX_FILES           = 12
+local MAX_RAW_BYTES       = 32768
+local MAX_DATAURL_LEN     = 44000
+local MAX_JSON_QUOTA      = 393216
+local MAX_HTML_BYTES      = 393216
+local MAX_OVERRIDES       = 32
+local MAX_OVERRIDES_BYTES = 8192
+local MIN_FREE_KB         = 2048
+local NEG_TTL_SEC         = 86400
+local MIN_DIM             = 16
+local MAX_DIM             = 384
 
 local BANNED_DOMAINS = {
 	"freepik", "shutterstock", "vecteezy", "istockphoto",
@@ -215,7 +220,7 @@ local function atomic_write_file(target_path, content, mode_str)
 end
 
 -- Strict fail-closed locking using nixio.open + fd:lock (stock LuCI nixio has NO nixio.fcntl!)
-local function with_lock(nonblock, fn)
+local function with_named_lock(lock_path, nonblock, fn)
 	if not ok_nixio or not nixio.open or not has_fs() then
 		return { success = false, code = "lock_unavailable" }
 	end
@@ -223,11 +228,11 @@ local function with_lock(nonblock, fn)
 	if not ok_dir then
 		return { success = false, code = derr or "lock_dir_unsafe" }
 	end
-	local lst = fs.lstat(LOCK_FILE)
+	local lst = fs.lstat(lock_path)
 	if lst and lst.type == "lnk" then
 		return { success = false, code = "lock_symlink" }
 	end
-	local fd = nixio.open(LOCK_FILE, "w+", "600")
+	local fd = nixio.open(lock_path, "w+", "600")
 	if not fd or not fd.lock then
 		if fd then pcall(function() fd:close() end) end
 		return { success = false, code = "lock_unavailable" }
@@ -243,6 +248,70 @@ local function with_lock(nonblock, fn)
 	pcall(function() fd:close() end)
 	if not ok_call then return { success = false, code = "internal_error" } end
 	return res
+end
+
+local function with_lock(nonblock, fn)
+	return with_named_lock(LOCK_FILE, nonblock, fn)
+end
+
+local function valid_override_key(k)
+	if type(k) ~= "string" then return false end
+	if k:sub(1, 4) == "mac:" then
+		if #k ~= 21 then return false end
+		local m = k:sub(5)
+		if m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") == nil then return false end
+		if m ~= m:lower() then return false end
+		if m == "00:00:00:00:00:00" or m == "ff:ff:ff:ff:ff:ff" then return false end
+		local fb = tonumber(m:sub(1, 2), 16)
+		if not fb or (fb % 4) ~= 0 then return false end
+		return true
+	elseif k:sub(1, 3) == "ip:" then
+		local o1, o2, o3, o4 = k:match("^ip:(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+		if not o1 then return false end
+		local octs = { o1, o2, o3, o4 }
+		for i = 1, 4 do
+			local s = octs[i]
+			if #s > 3 or (#s > 1 and s:sub(1, 1) == "0") then return false end
+			local n = tonumber(s)
+			if not n or n < 0 or n > 255 then return false end
+		end
+		return true
+	end
+	return false
+end
+
+local function load_overrides_map()
+	local ovr_dir = OVERRIDES_FILE:match("^(.*)/[^/]+$") or "/etc/doanduy"
+	if not validate_dir(ovr_dir, false) then return {} end
+	if not is_regular_file(OVERRIDES_FILE) then return {} end
+	local raw = read_file_bounded(OVERRIDES_FILE, MAX_OVERRIDES_BYTES + 1024)
+	if not raw then return {} end
+	local doc = cjson.decode(raw)
+	if type(doc) ~= "table" then return {} end
+	local out = {}
+	for k, v in pairs(doc) do
+		if valid_override_key(k) and type(v) == "table" then
+			local t = tostring(v.type or "")
+			local id = tostring(v.id or "")
+			if (t == "catalog" or t == "custom") and valid_slug(id) then
+				out[k] = { type = t, id = id, updated_at = tonumber(v.updated_at) or 0 }
+			end
+		end
+	end
+	return out
+end
+
+local function catalog_has_id(target_id)
+	if not valid_slug(target_id) then return false end
+	if not is_regular_file(MANIFEST_FILE) then return false end
+	local raw = read_file_bounded(MANIFEST_FILE, 262144)
+	if not raw then return false end
+	local doc = cjson.decode(raw)
+	if type(doc) ~= "table" or type(doc.devices) ~= "table" then return false end
+	for _, d in ipairs(doc.devices) do
+		if type(d) == "table" and d.id == target_id then return true end
+	end
+	return false
 end
 
 local function get_free_kb()
@@ -511,14 +580,18 @@ local function list_cache_entries()
 end
 
 local function handle_get(req)
+	local slug = req and req.slug or ""
 	local ok_d, derr = validate_dir(CACHE_DIR, false)
 	if not ok_d then
 		if derr == "dir_missing" then
-			return { success = true, items = {}, neg = load_neg_map() }
+			if slug ~= "" then
+				if not valid_slug(slug) then return { success = false, code = "bad_slug" } end
+				return { success = false, code = "not_found" }
+			end
+			return { success = true, items = {}, neg = load_neg_map(), overrides = load_overrides_map() }
 		end
 		return { success = false, code = derr or "cache_dir_unsafe" }
 	end
-	local slug = req and req.slug or ""
 	if slug ~= "" then
 		if not valid_slug(slug) then return { success = false, code = "bad_slug" } end
 		local p = CACHE_DIR .. "/" .. slug .. ".json"
@@ -545,7 +618,7 @@ local function handle_get(req)
 			items[e.slug] = { slug = e.slug, model = e.model, w = e.w, h = e.h, updated_at = e.updated_at }
 		end
 	end
-	return { success = true, items = items, neg = load_neg_map() }
+	return { success = true, items = items, neg = load_neg_map(), overrides = load_overrides_map() }
 end
 
 local function fetch_bing_html(query_str)
@@ -643,9 +716,15 @@ local function handle_discover(req)
 	if slug == "" then return { success = false, code = "invalid_slug" } end
 	local force = (req and req.force == true)
 
-	return with_lock(true, function()
-		local neg = load_neg_map()
-		if not force and neg[slug] then
+	-- Hold non-blocking discovery lock across external curl ONLY so save/override never block behind network I/O
+	return with_named_lock(DISC_LOCK_FILE, true, function()
+		local neg_hit = with_lock(false, function()
+			local neg = load_neg_map()
+			if not force and neg[slug] then return true end
+			return false
+		end)
+		if type(neg_hit) == "table" then return neg_hit end
+		if neg_hit == true then
 			return { success = true, slug = slug, cached_miss = true, candidates = {} }
 		end
 		local html, ferr = fetch_bing_html(model .. " router white background")
@@ -696,8 +775,11 @@ local function handle_discover(req)
 			return { success = false, slug = slug, code = "parser_empty", candidates = {} }
 		end
 		if #cands == 0 then
-			neg[slug] = os.time()
-			save_neg_map(neg)
+			with_lock(false, function()
+				local neg = load_neg_map()
+				neg[slug] = os.time()
+				save_neg_map(neg)
+			end)
 		end
 		return { success = true, slug = slug, model = model, candidates = cands }
 	end)
@@ -845,6 +927,74 @@ local function handle_delete(req)
 	end)
 end
 
+local function handle_set_override(req)
+	local key = tostring(req and req.key or "")
+	local ttype = tostring(req and req.target_type or "")
+	local tid = tostring(req and req.target_id or "")
+	if not valid_override_key(key) then
+		return { success = false, code = "bad_override_key" }
+	end
+	if ttype ~= "reset" and ttype ~= "catalog" and ttype ~= "custom" then
+		return { success = false, code = "bad_target_type" }
+	end
+	if ttype ~= "reset" and not valid_slug(tid) then
+		return { success = false, code = "bad_target_id" }
+	end
+
+	return with_lock(false, function()
+		local ovr_dir = OVERRIDES_FILE:match("^(.*)/[^/]+$") or "/etc/doanduy"
+		local ok_dir, derr = validate_dir(ovr_dir, true)
+		if not ok_dir then return { success = false, code = derr or "override_dir_unsafe" } end
+		if is_symlink(OVERRIDES_FILE) then return { success = false, code = "target_symlink" } end
+
+		local ovr = load_overrides_map()
+		if ttype == "reset" then
+			if ovr[key] == nil then
+				return { success = true, key = key, unchanged = true, overrides = ovr }
+			end
+			ovr[key] = nil
+		else
+			if ttype == "catalog" then
+				if not catalog_has_id(tid) then
+					return { success = false, code = "unknown_catalog_id" }
+				end
+			elseif ttype == "custom" then
+				local ok_cd = validate_dir(CACHE_DIR, false)
+				if not ok_cd or not is_regular_file(CACHE_DIR .. "/" .. tid .. ".json") then
+					return { success = false, code = "missing_custom_icon" }
+				end
+			end
+			local cur = ovr[key]
+			if cur and cur.type == ttype and cur.id == tid then
+				return { success = true, key = key, unchanged = true, overrides = ovr }
+			end
+			ovr[key] = { type = ttype, id = tid, updated_at = os.time() }
+		end
+
+		local free_kb = get_free_kb()
+		if free_kb < MIN_FREE_KB then
+			return { success = false, code = "low_flash_space", free_kb = free_kb }
+		end
+
+		-- Enforce MAX_OVERRIDES (evict oldest)
+		local keys = {}
+		for k, v in pairs(ovr) do keys[#keys + 1] = { k = k, ts = v.updated_at or 0 } end
+		table.sort(keys, function(a, b) return a.ts < b.ts end)
+		local idx = 1
+		while #keys - idx + 1 > MAX_OVERRIDES and idx <= #keys do
+			ovr[keys[idx].k] = nil
+			idx = idx + 1
+		end
+		local encoded = cjson.encode(ovr)
+		if not encoded or #encoded > MAX_OVERRIDES_BYTES then
+			return { success = false, code = "override_quota_exceeded" }
+		end
+		local ok_w, werr = atomic_write_file(OVERRIDES_FILE, encoded .. "\n", "644")
+		if not ok_w then return { success = false, code = werr or "write_failed" } end
+		return { success = true, key = key, target_type = ttype, target_id = tid, overrides = ovr }
+	end)
+end
+
 local method = arg and arg[1] or ""
 local raw_in = io.stdin:read(65536) or "{}"
 local req = cjson.decode(raw_in)
@@ -858,6 +1008,8 @@ elseif method == "saveRouterIcon" then
 	out_json(handle_save(req))
 elseif method == "deleteRouterIcon" then
 	out_json(handle_delete(req))
+elseif method == "setRouterIconOverride" then
+	out_json(handle_set_override(req))
 else
 	out_json({ success = false, code = "unknown_method" })
 end
