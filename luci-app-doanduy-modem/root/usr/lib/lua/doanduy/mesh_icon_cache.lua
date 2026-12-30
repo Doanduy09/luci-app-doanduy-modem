@@ -14,9 +14,28 @@ local MANIFEST_FILE  = os.getenv("DOANDUY_ICON_MANIFEST_FILE") or "/www/luci-sta
 local LOCK_DIR       = os.getenv("DOANDUY_ICON_LOCK_DIR") or "/var/lock"
 local LOCK_FILE      = LOCK_DIR .. "/doanduy_mesh_icon.lock"
 local DISC_LOCK_FILE = LOCK_DIR .. "/doanduy_mesh_discover.lock"
+local function now_sec()
+	local env_now = tonumber(os.getenv("DOANDUY_ICON_NOW") or "")
+	if env_now ~= nil and env_now > 0 then return math.floor(env_now) end
+	return os.time()
+end
+
+local function mono_sec()
+	local env_now = tonumber(os.getenv("DOANDUY_ICON_NOW") or "")
+	if env_now ~= nil and env_now > 0 then return env_now end
+	local f = io.open("/proc/uptime", "r")
+	if f then
+		local l = f:read("*l") or ""
+		f:close()
+		local up = tonumber(l:match("^(%d+%.?%d*)"))
+		if up and up > 0 then return up end
+	end
+	return os.time()
+end
+
 local CURL_BIN       = os.getenv("DOANDUY_ICON_CURL_BIN") or "/usr/bin/curl"
 
-local MAX_FILES           = 12
+local MAX_FILES           = 32
 local MAX_RAW_BYTES       = 32768
 local MAX_DATAURL_LEN     = 44000
 local MAX_JSON_QUOTA      = 393216
@@ -24,13 +43,41 @@ local MAX_HTML_BYTES      = 393216
 local MAX_OVERRIDES       = 32
 local MAX_OVERRIDES_BYTES = 8192
 local MIN_FREE_KB         = 2048
-local NEG_TTL_SEC         = 86400
+local NEG_TTL_SEC         = 7200
 local MIN_DIM             = 16
 local MAX_DIM             = 384
+local DISCOVERY_DEADLINE_S = 8
 
 local BANNED_DOMAINS = {
 	"freepik", "shutterstock", "vecteezy", "istockphoto",
 	"alamy", "dreamstime", "123rf", "depositphotos", "taobao", "alicdn"
+}
+
+local GARBAGE_TITLE_WORDS = {
+	"unboxing", "packaging", "diagram", "schematic", "teardown",
+	"pcb", "screenshot", "anime", "cartoon", "wallpaper"
+}
+
+local GENERIC_MARKETING_TOKENS = {
+	["5g"] = true, ["4g"] = true, ["lte"] = true, ["wifi"] = true,
+	["wifi6"] = true, ["wifi6e"] = true, ["wifi7"] = true, ["2g"] = true,
+	["6g"] = true, ["10g"] = true, ["n300"] = true, ["ac1200"] = true,
+	["ac1900"] = true, ["ac2100"] = true, ["ax1500"] = true, ["ax1800"] = true,
+	["ax3000"] = true, ["ax3200"] = true, ["ax3600"] = true, ["ax4200"] = true,
+	["ax5400"] = true, ["ax6000"] = true, ["ax6600"] = true, ["be3600"] = true,
+	["be5000"] = true, ["be5100"] = true, ["be6500"] = true, ["be7000"] = true,
+	["be7200"] = true, ["be9300"] = true
+}
+
+local VENDOR_FAMILIES = {
+	tplink = "tplink", asus = "asus", xiaomi = "xiaomi", redmi = "xiaomi",
+	huawei = "huawei", honor = "huawei", zte = "zte", netgear = "netgear",
+	dlink = "dlink", glinet = "glinet", mikrotik = "mikrotik",
+	ubiquiti = "ubiquiti", unifi = "ubiquiti", linksys = "linksys",
+	zyxel = "zyxel", tenda = "tenda", totolink = "totolink",
+	mercusys = "mercusys", cudy = "cudy", ruijie = "ruijie", reyee = "ruijie",
+	h3c = "h3c", jdcloud = "jdcloud", cmcc = "cmcc", keenetic = "keenetic",
+	synology = "synology", avm = "avm", fritzbox = "avm", teltonika = "teltonika"
 }
 
 local GENERIC_SLUGS = {
@@ -62,6 +109,17 @@ local function is_regular_file(path)
 	local st = fs.lstat(path)
 	return st ~= nil and st.type == "reg"
 end
+
+local function resolve_curl_bin()
+	local env_bin = os.getenv("DOANDUY_ICON_CURL_BIN")
+	if env_bin and env_bin ~= "" then return env_bin end
+	if has_fs() then
+		if is_regular_file("/usr/bin/curl") then return "/usr/bin/curl" end
+		if is_regular_file("/bin/curl") then return "/bin/curl" end
+	end
+	return "/usr/bin/curl"
+end
+CURL_BIN = resolve_curl_bin()
 
 local function file_size(path)
 	if not has_fs() then return 0 end
@@ -519,7 +577,7 @@ local function load_neg_map()
 	if not raw then return {} end
 	local doc = cjson.decode(raw)
 	if type(doc) ~= "table" then return {} end
-	local now = os.time()
+	local now = now_sec()
 	local out = {}
 	for k, v in pairs(doc) do
 		if valid_slug(k) and type(v) == "number" and (now - v) < NEG_TTL_SEC and v <= (now + 300) then
@@ -531,7 +589,8 @@ end
 
 local function save_neg_map(map)
 	local s = cjson.encode(map or {})
-	if s then atomic_write_file(NEG_FILE, s .. "\n", "600") end
+	if not s then return false, "encode_failed" end
+	return atomic_write_file(NEG_FILE, s .. "\n", "600")
 end
 
 -- Count ALL regular *.json files (including malformed/oversized) for strict quota enforcement
@@ -621,11 +680,13 @@ local function handle_get(req)
 	return { success = true, items = items, neg = load_neg_map(), overrides = load_overrides_map() }
 end
 
-local function fetch_bing_html(query_str)
+local function fetch_bing_html(query_str, conn_timeout_s, max_time_s)
 	if not ok_nixio or not nixio.pipe or not nixio.fork or not nixio.exec then
 		return nil, "missing_nixio"
 	end
-	local url = "https://www.bing.com/images/search?q=" .. url_encode(query_str)
+	local cto = tostring(math.max(1, math.min(2, math.floor(conn_timeout_s or 2))))
+	local mto = tostring(math.max(1, math.min(3, math.floor(max_time_s or 3))))
+	local url = "https://www.bing.com/images/async?q=" .. url_encode(query_str) .. "&first=0&count=20&adlt=Strict&mkt=en-US"
 	local rfd, wfd = nixio.pipe()
 	if not rfd or not wfd then return nil, "pipe_failed" end
 	local pid = nixio.fork()
@@ -654,8 +715,8 @@ local function fetch_bing_html(query_str)
 			"-q", "-fsSL",
 			"--proto", "=https",
 			"--max-redirs", "0",
-			"--connect-timeout", "3",
-			"--max-time", "6",
+			"--connect-timeout", cto,
+			"--max-time", mto,
 			"--max-filesize", tostring(MAX_HTML_BYTES),
 			"-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36",
 			url
@@ -691,14 +752,95 @@ local function is_allowed_bing_thumb(u)
 	return false
 end
 
-local function extract_model_tokens(model)
-	local tokens = {}
-	for tok in tostring(model or ""):lower():gmatch("[a-z0-9]+") do
-		if #tok >= 3 and tok ~= "router" and tok ~= "wifi" and tok ~= "mesh" and tok ~= "wireless" and tok ~= "dual" and tok ~= "band" and tok ~= "cpe" then
-			tokens[#tokens + 1] = { val = tok, has_digit = (tok:match("%d") ~= nil) }
+local function clean_query_model(raw)
+	local s = tostring(raw or "")
+	-- Strip recognized firmware/build annotations while preserving model codes
+	s = s:gsub("%b()", function(grp)
+		local low = grp:lower()
+		if low:find("openwrt", 1, true) or low:find("immortalwrt", 1, true) or low:find("u-boot", 1, true)
+			or low:find("uboot", 1, true) or low:find("layout", 1, true) or low:find("stock", 1, true)
+			or low:find("doan bang duy", 1, true) or low:find("doanduy", 1, true) or low:find("5g cpe", 1, true)
+			or low:find("telenor", 1, true) or low:find("custom", 1, true) then
+			return " "
+		end
+		return grp
+	end)
+	local low_s = s:lower()
+	local wp = low_s:find(" with motorcomm", 1, true)
+		or low_s:find(" with realtek", 1, true)
+		or low_s:find(" with marvell", 1, true)
+		or low_s:find(" with aquantia", 1, true)
+	if wp then s = s:sub(1, wp - 1) end
+	s = trim(s:gsub("%s+", " "))
+	if s == "" then return tostring(raw or "") end
+	return s
+end
+
+local function strip_trailing_rev(q)
+	local r = tostring(q or ""):gsub("%s+[Vv][1-9]%.?%d*%s*$", "")
+	r = r:gsub("%s+[Rr][Ee][Vv]%.?%s*[A-Za-z0-9]+%s*$", "")
+	return trim(r)
+end
+
+local function canonicalize_brand_text(s)
+	local low = tostring(s or ""):lower()
+	low = low:gsub("[^a-z0-9]+", " ")
+	low = " " .. trim(low:gsub("%s+", " ")) .. " "
+	low = low:gsub(" tp link ", " tplink ")
+	low = low:gsub(" gl inet ", " glinet ")
+	low = low:gsub(" d link ", " dlink ")
+	low = low:gsub(" fritz box ", " fritzbox ")
+	return trim(low)
+end
+
+local function extract_vendor_families(s)
+	local c = " " .. canonicalize_brand_text(s) .. " "
+	local fams = {}
+	for tok, fam in pairs(VENDOR_FAMILIES) do
+		if c:find(" " .. tok .. " ", 1, true) then
+			fams[fam] = true
 		end
 	end
-	return tokens
+	return fams
+end
+
+local function has_vendor_conflict(query_fams, hay_text)
+	local has_q = false
+	for _ in pairs(query_fams) do has_q = true; break end
+	if not has_q then return false end
+	local h_fams = extract_vendor_families(hay_text)
+	local has_h = false
+	for _ in pairs(h_fams) do has_h = true; break end
+	if not has_h then return false end
+	for qf in pairs(query_fams) do
+		if h_fams[qf] then return false end
+	end
+	return true
+end
+
+local function has_garbage_title_word(title)
+	local low = tostring(title or ""):lower()
+	for _, w in ipairs(GARBAGE_TITLE_WORDS) do
+		if low:find(w, 1, true) then return true end
+	end
+	local norm = " " .. low:gsub("[^a-z0-9]+", " ") .. " "
+	if norm:find(" box ", 1, true) then return true end
+	return false
+end
+
+local function extract_model_tokens(model)
+	local tokens = {}
+	local has_distinctive = false
+	for tok in canonicalize_brand_text(model):gmatch("[a-z0-9]+") do
+		if #tok >= 3 and tok ~= "router" and tok ~= "wifi" and tok ~= "mesh" and tok ~= "wireless" and tok ~= "dual" and tok ~= "band" and tok ~= "cpe" then
+			local has_d = (tok:match("%d") ~= nil)
+			local is_rev = (tok:match("^v%d+$") ~= nil) or (tok:match("^rev%d*$") ~= nil)
+			local is_dist = has_d and not is_rev and not GENERIC_MARKETING_TOKENS[tok]
+			if is_dist then has_distinctive = true end
+			tokens[#tokens + 1] = { val = tok, has_digit = has_d, distinctive = is_dist }
+		end
+	end
+	return tokens, has_distinctive
 end
 
 local function is_banned_domain(text)
@@ -718,7 +860,8 @@ local function handle_discover(req)
 
 	-- Hold non-blocking discovery lock across external curl ONLY so save/override never block behind network I/O
 	return with_named_lock(DISC_LOCK_FILE, true, function()
-		local neg_hit = with_lock(false, function()
+		local deadline = mono_sec() + DISCOVERY_DEADLINE_S
+		local neg_hit = with_lock(true, function()
 			local neg = load_neg_map()
 			if not force and neg[slug] then return true end
 			return false
@@ -727,40 +870,66 @@ local function handle_discover(req)
 		if neg_hit == true then
 			return { success = true, slug = slug, cached_miss = true, candidates = {} }
 		end
-		local html, ferr = fetch_bing_html(model .. " router white background")
-		if not html or #html == 0 then
-			return { success = false, slug = slug, code = ferr or "fetch_failed", candidates = {} }
-		end
 
-		local tokens = extract_model_tokens(model)
+		local clean_q = clean_query_model(model)
+		local core_q = strip_trailing_rev(clean_q)
+		if core_q == "" then core_q = clean_q end
+		local query_list = {}
+		local q_seen = {}
+		local function add_q(qstr)
+			qstr = trim(qstr)
+			if qstr ~= "" and not q_seen[qstr] then
+				q_seen[qstr] = true
+				query_list[#query_list + 1] = qstr
+			end
+		end
+		add_q(clean_q .. " router white background")
+		add_q(core_q .. " wireless router product photo")
+		add_q(core_q .. " router png")
+
+		local tokens, has_distinctive = extract_model_tokens(clean_q)
+		local query_fams = extract_vendor_families(clean_q)
 		local seen = {}
 		local cands = {}
-		local parsed_items = 0
+		local total_parsed = 0
+		local had_fetch_error = false
+		local had_parser_error = false
+		local last_err = ""
 
-		local function process_raw_meta(raw_m)
+		local function process_raw_meta(raw_m, counter)
 			local dec_m = html_unescape(raw_m)
 			local obj = cjson.decode(dec_m)
 			if type(obj) ~= "table" then return end
-			parsed_items = parsed_items + 1
+			counter.parsed = counter.parsed + 1
 			if #cands >= 6 then return end
 			local turl = tostring(obj.turl or "")
 			local base_turl = turl:match("^(https://tse?[1-4]%.mm%.bing%.net/th%?id=OIP%.[A-Za-z0-9_%-]+)") or ""
 			local title = tostring(obj.t or obj.pt or "")
 			local murl = tostring(obj.murl or "")
-			if base_turl ~= "" and not seen[base_turl] and is_allowed_bing_thumb(base_turl) and not is_banned_domain(murl .. " " .. title) then
-				local hay = (title .. " " .. murl):lower()
+			if base_turl ~= "" and not seen[base_turl] and is_allowed_bing_thumb(base_turl)
+				and not is_banned_domain(murl .. " " .. title)
+				and not has_garbage_title_word(title)
+				and not has_vendor_conflict(query_fams, title .. " " .. murl) then
+				local hay_padded = " " .. canonicalize_brand_text(title .. " " .. murl) .. " "
 				local token_ok = (#tokens == 0)
+				local dist_hit = false
 				local digit_hit = false
 				local any_digit_tok = false
 				for _, tk in ipairs(tokens) do
+					local matched_tk = (hay_padded:find(" " .. tk.val .. " ", 1, true) ~= nil)
+					if tk.distinctive and matched_tk then
+						dist_hit = true
+						token_ok = true
+					end
 					if tk.has_digit then
 						any_digit_tok = true
-						if hay:find(tk.val, 1, true) then digit_hit = true; token_ok = true end
-					elseif hay:find(tk.val, 1, true) then
+						if matched_tk then digit_hit = true; token_ok = true end
+					elseif matched_tk then
 						token_ok = true
 					end
 				end
-				if any_digit_tok and not digit_hit then token_ok = false end
+				if has_distinctive and not dist_hit then token_ok = false
+				elseif any_digit_tok and not digit_hit then token_ok = false end
 				if token_ok then
 					seen[base_turl] = true
 					cands[#cands + 1] = { url = base_turl, title = title:sub(1, 80) }
@@ -768,18 +937,50 @@ local function handle_discover(req)
 			end
 		end
 
-		for raw_m in html:gmatch('m="(%b{})"') do process_raw_meta(raw_m) end
-		for raw_m in html:gmatch("m='(%b{})'") do process_raw_meta(raw_m) end
-
-		if parsed_items == 0 then
-			return { success = false, slug = slug, code = "parser_empty", candidates = {} }
+		for qi = 1, math.min(3, #query_list) do
+			if #cands >= 4 then break end
+			local rem = deadline - mono_sec()
+			if qi >= 2 and rem < 2 then
+				if #cands == 0 then had_fetch_error = true; last_err = "deadline_exceeded" end
+				break
+			end
+			if rem < 1 then
+				if #cands == 0 then had_fetch_error = true; last_err = "deadline_exceeded" end
+				break
+			end
+			local html, ferr = fetch_bing_html(query_list[qi], math.min(2, rem), math.min(3, rem))
+			if not html or #html == 0 then
+				had_fetch_error = true
+				last_err = ferr or "fetch_failed"
+			else
+				local counter = { parsed = 0 }
+				for raw_m in html:gmatch('m="(%b{})"') do process_raw_meta(raw_m, counter) end
+				for raw_m in html:gmatch("m='(%b{})'") do process_raw_meta(raw_m, counter) end
+				if counter.parsed == 0 then
+					had_parser_error = true
+					if last_err == "" then last_err = "parser_empty" end
+				end
+				total_parsed = total_parsed + counter.parsed
+			end
 		end
+
 		if #cands == 0 then
-			with_lock(false, function()
+			if total_parsed == 0 or had_parser_error then
+				return { success = false, slug = slug, code = (last_err ~= "" and last_err) or "parser_empty", candidates = {} }
+			end
+			if had_fetch_error then
+				return { success = false, slug = slug, code = (last_err ~= "" and last_err) or "fetch_failed", candidates = {} }
+			end
+			local nw_res = with_lock(true, function()
 				local neg = load_neg_map()
-				neg[slug] = os.time()
-				save_neg_map(neg)
+				neg[slug] = now_sec()
+				local ok_s, s_err = save_neg_map(neg)
+				if not ok_s then return { success = false, slug = slug, code = s_err or "neg_write_failed", candidates = {} } end
+				return true
 			end)
+			if type(nw_res) == "table" then
+				return nw_res
+			end
 		end
 		return { success = true, slug = slug, model = model, candidates = cands }
 	end)
@@ -790,12 +991,14 @@ local function handle_save(req)
 	if slug == "" then return { success = false, code = "bad_slug" } end
 	local model = sanitize_model(req and req.model or slug)
 	if model == "" then model = slug end
+	local is_neg = (req and req.negative == true)
 
-	return with_lock(false, function()
-		if req and req.negative == true then
+	return with_lock(is_neg, function()
+		if is_neg then
 			local neg = load_neg_map()
-			neg[slug] = os.time()
-			save_neg_map(neg)
+			neg[slug] = now_sec()
+			local ok_s, s_err = save_neg_map(neg)
+			if not ok_s then return { success = false, slug = slug, code = s_err or "neg_write_failed" } end
 			return { success = true, slug = slug, negative_cached = true }
 		end
 
@@ -841,7 +1044,7 @@ local function handle_save(req)
 			w = meta.w,
 			h = meta.h,
 			format = meta.format,
-			updated_at = os.time(),
+			updated_at = now_sec(),
 			dataUrl = data_url
 		}
 		local new_json = cjson.encode(new_obj)

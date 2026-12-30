@@ -581,22 +581,22 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T09:45:31.207Z",
+      "verified_at": "2026-12-30T10:12:13.816Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/mesh_3d.js": {
-          "sha256": "dc737167ace6815af03c7b7a160b5389fd50f9814326f954864cd6dba9dbac6a",
+          "sha256": "699f3a0feb5682288561cc64a8ffc65341b0ecdf5a16596d1cb91a728da332b2",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/mesh_cutout.js": {
-          "sha256": "b785f859b673be591a3b59e8f54ae17de0a0cce7b7ead8454c7e8b71a559d06c",
+          "sha256": "831afecc280884434b3ca7ad78414a0d9e398bb7dfce31f6487ffdc537c66bb5",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/mesh_router_matcher.js": {
-          "sha256": "6126471b47aba2ade811af8e38343cb4aa15d2bb5cde3d41d5394b2cd56914fe",
+          "sha256": "8b9389d4d1312e36f3591b0d3e1004dcc18017a8b7c6e22b08c533d509f72b40",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js": {
@@ -2496,7 +2496,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js": {
-          "sha256": "791af5a315e36ee65a6f82f5260590f9a795d51237480015f6d201ae1e4b3ed1",
+          "sha256": "6e4e5b5785ee467b815bf55037405f0d974f3353f7d0ee957ad73de9474b8981",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/preload/doanduy_net_ifaces_clean.js": {
@@ -2512,7 +2512,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua": {
-          "sha256": "359ec77e855804e170ca36f1c9c40568d81f24d5ebfad312f7f4c7e645d606be",
+          "sha256": "6c27a77cfeaa22c664376876f73ce9716a6aea8f3fe20c5df3232fde35063506",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -2520,7 +2520,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh": {
-          "sha256": "aa9d9de87895cff628b8c5ed097a4797b0e7c43b41c34438dc312fccb96771d0",
+          "sha256": "75c16ddcc1da4d622c5ab832e9a2f6bbece668cb3788f7147d6957677a2c8354",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/README.md": {
@@ -2528,7 +2528,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "93a8d65135d85882efb50de10d6f13cf5aca83d9189e71ddaa670f60c131c6cc",
+          "sha256": "58be2b1f5e7a645c73bc3c335c11e5ea62e77c2e06d345b1e87c565c89c6ed57",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -2609,8 +2609,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T05:17:12.493Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2026-12-30T10:12:13.963Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -2652,7 +2652,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota": {
-          "sha256": "7891120556b6d73a9ed17767170cb8d8281d6cd35f6cbbbe7af41a88caf4d50f",
+          "sha256": "c1f0eb46d178fe9ed1affcffbd8ab0d4456391d17e8ef0e46b76522c4837d63b",
           "mode": "100755"
         },
         "scenarios/09-ota/README.md": {

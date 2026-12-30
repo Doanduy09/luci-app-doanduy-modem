@@ -21,12 +21,150 @@ function stripAccents(str) {
 		: String(str || '');
 }
 
+function canonicalizeBrandTokens(norm) {
+	return String(norm || '')
+		.replace(/\btp link\b/g, 'tplink')
+		.replace(/\bgl inet\b/g, 'glinet')
+		.replace(/\bd link\b/g, 'dlink')
+		.replace(/\bwi fi\b/g, 'wifi')
+		.replace(/\bfritz box\b/g, 'fritzbox')
+		.replace(/\bfritz repeater\b/g, 'fritzrepeater')
+		.replace(/\bwireless tag\b/g, 'wirelesstag')
+		.replace(/\bair cube\b/g, 'aircube');
+}
+
 function normalizeText(str) {
-	return stripAccents(str)
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, ' ')
-		.trim()
-		.replace(/\s+/g, ' ');
+	return canonicalizeBrandTokens(
+		stripAccents(str)
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim()
+			.replace(/\s+/g, ' ')
+	);
+}
+
+function stripFirmwareAnnotations(raw) {
+	var s = String(raw || '').trim();
+	if (!s) return '';
+	s = s.replace(/\((?:[^)]*\b(?:openwrt|immortalwrt|u-boot|uboot|ubootmod|layout|stock|5g\s*cpe|doan\s*bang\s*duy|doanduy|wi-?fi\s*[4567]e?|mesh|telenor|custom|mod)\b[^)]*)\)/gi, ' ');
+	s = s.replace(/\s+\bwith\s+(?:motorcomm|realtek|marvell|aquantia|qca\d*|mt\d+|yt\d+)\b.*$/i, '');
+	return s.replace(/\s+/g, ' ').trim();
+}
+
+function stripTrailingRevision(raw) {
+	return String(raw || '').replace(/\s+\b(?:v[1-9](?:\.\d+)?|rev\.?\s*[a-z0-9]+)\s*$/i, '').trim();
+}
+
+function extractRevisionTokens(raw) {
+	var norm = normalizeText(raw);
+	if (!norm) return [];
+	var m = norm.match(/\bv[1-9]\b/g);
+	return m ? m : [];
+}
+
+function hasContradictoryRevision(rawA, rawB) {
+	var ra = extractRevisionTokens(rawA);
+	var rb = extractRevisionTokens(rawB);
+	if (!ra.length || !rb.length) return false;
+	for (var i = 0; i < ra.length; i++) {
+		if (rb.indexOf(ra[i]) === -1) return true;
+	}
+	return false;
+}
+
+var BRAND_FAMILIES = [
+	['tplink'],
+	['asus'],
+	['xiaomi', 'redmi'],
+	['huawei', 'honor'],
+	['zte'],
+	['netgear'],
+	['linksys'],
+	['cudy'],
+	['glinet'],
+	['mikrotik'],
+	['ubiquiti', 'unifi', 'aircube', 'litebeam', 'nanobeam', 'powerbeam'],
+	['zyxel'],
+	['dlink'],
+	['tenda'],
+	['totolink'],
+	['mercusys'],
+	['ruijie', 'reyee'],
+	['h3c'],
+	['jdcloud'],
+	['cmcc'],
+	['avm', 'fritzbox', 'fritzrepeater'],
+	['keenetic'],
+	['synology'],
+	['google'],
+	['friendlyarm', 'nanopi'],
+	['bananapi'],
+	['wavlink'],
+	['wirelesstag'],
+	['dasan'],
+	['nokia'],
+	['teltonika'],
+	['viettel', 'sdmc'],
+	['vnpt', 'igate'],
+	['fpt', 'igate']
+];
+
+var OEM_COMPATIBLE_BRANDS = {
+	viettel: { sdmc: true, zte: true, huawei: true, dasan: true },
+	sdmc: { viettel: true },
+	vnpt: { igate: true },
+	fpt: { igate: true },
+	igate: { vnpt: true, fpt: true }
+};
+
+function extractBrandTokens(text) {
+	var norm = normalizeText(text);
+	if (!norm) return [];
+	var padded = ' ' + norm + ' ';
+	var found = [];
+	var seen = Object.create(null);
+	for (var i = 0; i < BRAND_FAMILIES.length; i++) {
+		var fam = BRAND_FAMILIES[i];
+		for (var j = 0; j < fam.length; j++) {
+			var tok = fam[j];
+			if (padded.indexOf(' ' + tok + ' ') !== -1 && !seen[tok]) {
+				seen[tok] = true;
+				found.push(tok);
+			}
+		}
+	}
+	return found;
+}
+
+function brandTokensCompatible(tokA, tokB) {
+	if (tokA === tokB) return true;
+	if (OEM_COMPATIBLE_BRANDS[tokA] && OEM_COMPATIBLE_BRANDS[tokA][tokB]) return true;
+	if (OEM_COMPATIBLE_BRANDS[tokB] && OEM_COMPATIBLE_BRANDS[tokB][tokA]) return true;
+	for (var i = 0; i < BRAND_FAMILIES.length; i++) {
+		var fam = BRAND_FAMILIES[i];
+		if (fam.indexOf(tokA) !== -1 && fam.indexOf(tokB) !== -1) return true;
+	}
+	return false;
+}
+
+function hasBrandConflict(inputTexts, dev) {
+	var inTokens = [];
+	var list = Array.isArray(inputTexts) ? inputTexts : [inputTexts];
+	for (var i = 0; i < list.length; i++) {
+		var ts = extractBrandTokens(list[i]);
+		for (var j = 0; j < ts.length; j++) {
+			if (inTokens.indexOf(ts[j]) === -1) inTokens.push(ts[j]);
+		}
+	}
+	if (!inTokens.length) return false;
+	var devTokens = extractBrandTokens((dev && dev.id ? dev.id : '') + ' ' + (dev && dev.title ? dev.title : ''));
+	if (!devTokens.length) return false;
+	for (var a = 0; a < inTokens.length; a++) {
+		for (var b = 0; b < devTokens.length; b++) {
+			if (brandTokensCompatible(inTokens[a], devTokens[b])) return false;
+		}
+	}
+	return true;
 }
 
 function slugifyModel(raw) {
@@ -136,7 +274,53 @@ function findExactMatch(text, devices) {
 	return null;
 }
 
-function findBoundaryKeywordMatch(text, devices) {
+function findUniqueStrippedTitleMatch(text, devices) {
+	var norm = normalizeText(text);
+	if (!norm || norm.length < 4) return null;
+	var hits = [];
+	var seen = Object.create(null);
+	for (var i = 0; i < devices.length; i++) {
+		var dev = devices[i];
+		var bareTitle = String(dev.title || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+		if (bareTitle && normalizeText(bareTitle) === norm && !seen[dev.id]) {
+			seen[dev.id] = true;
+			hits.push(dev);
+		}
+	}
+	return hits.length === 1 ? hits[0] : null;
+}
+
+function findUniqueRevisionStrippedMatch(revStrippedText, devices, conflictSources) {
+	var norm = normalizeText(revStrippedText);
+	if (!norm || norm.length < 4) return null;
+	var hits = [];
+	var seen = Object.create(null);
+	for (var i = 0; i < devices.length; i++) {
+		var dev = devices[i];
+		if (hasBrandConflict(conflictSources, dev)) continue;
+		var matchedDev = false;
+		var titleNorm = normalizeText(dev.title);
+		var titleNoRev = normalizeText(stripTrailingRevision(dev.title));
+		var bareTitle = String(dev.title || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+		var bareNoRev = normalizeText(stripTrailingRevision(bareTitle));
+		if (titleNorm === norm || titleNoRev === norm || bareNoRev === norm) {
+			matchedDev = true;
+		}
+		var kws = dev.match_keywords || [];
+		for (var j = 0; !matchedDev && j < kws.length; j++) {
+			var kn = normalizeText(kws[j]);
+			var knNoRev = normalizeText(stripTrailingRevision(kws[j]));
+			if (kn === norm || knNoRev === norm) matchedDev = true;
+		}
+		if (matchedDev && !seen[dev.id]) {
+			seen[dev.id] = true;
+			hits.push(dev);
+		}
+	}
+	return hits.length === 1 ? hits[0] : null;
+}
+
+function findBoundaryKeywordMatch(text, devices, conflictSources) {
 	var norm = normalizeText(text);
 	if (!norm) return null;
 	var best = null;
@@ -144,6 +328,7 @@ function findBoundaryKeywordMatch(text, devices) {
 	var tieCount = 0;
 	for (var i = 0; i < devices.length; i++) {
 		var dev = devices[i];
+		if (conflictSources && hasBrandConflict(conflictSources, dev)) continue;
 		var kws = dev.match_keywords || [];
 		var devBestLen = 0;
 		for (var j = 0; j < kws.length; j++) {
@@ -161,7 +346,6 @@ function findBoundaryKeywordMatch(text, devices) {
 		}
 	}
 	if (!best) return null;
-	// Only treat equal-length ties if unambiguous; deterministic fallback picks first only when tied on same device
 	if (tieCount > 1 && bestLen < 6) return null;
 	return best;
 }
@@ -197,12 +381,41 @@ function resolveRouter(info, manifest, customMap) {
 	// If remote master reported only placeholder "Router Chính", do not substitute local board or trigger AUTO search
 	var modelIsGeneric = isGenericOrEmptyLabel(rawModel);
 	var boardIsGeneric = isGenericOrEmptyLabel(rawBoard);
+	var cleanedModel = stripFirmwareAnnotations(rawModel);
+	var conflictSources = [rawBoard, rawModel].filter(Boolean);
 
-	// Tier 0: Validated server-side custom cache
-	if (customMap && typeof customMap === 'object') {
+	var matched = null;
+	var matchedBy = '';
+
+	// Pass 1 (Priority 1): Exact DTS board_name / exact model (BEFORE custom_cache; non-generic remote model allowed!)
+	if (rawBoard && !boardIsGeneric) {
+		var bExact = findExactMatch(rawBoard, devices);
+		if (bExact) {
+			matched = bExact;
+			matchedBy = 'board_exact';
+		}
+	}
+	if (!matched && rawModel && !modelIsGeneric) {
+		var mExact = findExactMatch(rawModel, devices);
+		if (mExact && (!rawBoard || boardIsGeneric || !hasBrandConflict([rawBoard], mExact))) {
+			matched = mExact;
+			matchedBy = 'model_exact';
+		}
+	}
+	if (!matched && rawBoard && !boardIsGeneric) {
+		matched = findBoundaryKeywordMatch(rawBoard, devices, [rawBoard]);
+		if (matched) matchedBy = 'board_name';
+	}
+
+	// Tier 1.5: Validated server-side custom cache (checked after Pass 1 exact catalog confirmation)
+	if (!matched && customMap && typeof customMap === 'object') {
 		var candSlugs = [];
 		if (!boardIsGeneric) candSlugs.push(slugifyModel(rawBoard));
 		if (!modelIsGeneric) candSlugs.push(slugifyModel(rawModel));
+		if (cleanedModel && !isGenericOrEmptyLabel(cleanedModel)) {
+			var csClean = slugifyModel(cleanedModel);
+			if (csClean && candSlugs.indexOf(csClean) === -1) candSlugs.push(csClean);
+		}
 		for (var ci = 0; ci < candSlugs.length; ci++) {
 			var cs = candSlugs[ci];
 			if (cs && customMap[cs]) {
@@ -225,43 +438,52 @@ function resolveRouter(info, manifest, customMap) {
 		}
 	}
 
-	var matched = null;
-	var matchedBy = '';
-
-	// Tier 1: Exact normalized DTS board_name alias -> boundary keyword match
-	if (rawBoard && !boardIsGeneric) {
-		var bExact = findExactMatch(rawBoard, devices);
-		if (bExact) {
-			matched = bExact;
-			matchedBy = 'board_exact';
-		} else {
-			matched = findBoundaryKeywordMatch(rawBoard, devices);
-			if (matched) matchedBy = 'board_name';
+	// Pass 2 (Priority 2): Cleaned firmware-annotation & unambiguous single-target revision-stripped chassis match (socVerified=false)
+	if (!matched && rawBoard && !boardIsGeneric) {
+		matched = findUniqueStrippedTitleMatch(rawBoard, devices);
+		if (matched) matchedBy = 'board_name';
+		if (!matched) {
+			var bRevStripped = stripTrailingRevision(rawBoard);
+			if (bRevStripped && bRevStripped !== rawBoard && !isGenericOrEmptyLabel(bRevStripped)) {
+				matched = findUniqueRevisionStrippedMatch(bRevStripped, devices, [rawBoard]);
+				if (matched) matchedBy = 'board_name';
+			}
+		}
+	}
+	if (!matched && rawModel && !modelIsGeneric) {
+		matched = findExactMatch(rawModel, devices);
+		if (matched) matchedBy = 'model';
+		if (!matched && cleanedModel && !isGenericOrEmptyLabel(cleanedModel)) {
+			matched = findExactMatch(cleanedModel, devices)
+				|| findUniqueStrippedTitleMatch(cleanedModel, devices)
+				|| findBoundaryKeywordMatch(cleanedModel, devices, conflictSources);
+			if (matched) matchedBy = 'model';
+		}
+		if (!matched) {
+			matched = findBoundaryKeywordMatch(rawModel, devices, conflictSources);
+			if (matched) matchedBy = 'model';
+		}
+		if (!matched && cleanedModel && !isGenericOrEmptyLabel(cleanedModel)) {
+			var revStripped = stripTrailingRevision(cleanedModel);
+			if (revStripped && revStripped !== cleanedModel && !isGenericOrEmptyLabel(revStripped)) {
+				matched = findUniqueRevisionStrippedMatch(revStripped, devices, conflictSources);
+				if (matched) matchedBy = 'model_chassis';
+			}
 		}
 	}
 
-	// Tier 2: Exact normalized model alias -> boundary-aware model/name keyword match
-	if (!matched && !isRemoteMaster && rawModel && !modelIsGeneric) {
-		matched = findExactMatch(rawModel, devices);
-		if (matched) matchedBy = 'model_exact';
-	}
-	if (!matched && rawModel && !modelIsGeneric) {
-		matched = findExactMatch(rawModel, devices) || findBoundaryKeywordMatch(rawModel, devices);
-		if (matched) matchedBy = 'model';
-	}
+	// Pass 3 (Priority 3): Hostname & unique global unicast MAC OUI with Brand Conflict Guard (socVerified=false)
 	if (!matched && !isRemoteMaster && rawName && !isGenericOrEmptyLabel(rawName)) {
-		matched = findBoundaryKeywordMatch(rawName, devices);
+		matched = findBoundaryKeywordMatch(rawName, devices, conflictSources);
 		if (matched) matchedBy = 'name';
 	}
-
-	// Tier 3: Unambiguous globally-administered unicast MAC OUI hint (weak hint)
 	if (!matched && input.mac) {
 		var cleanMac = isValidGlobalUnicastMac(input.mac);
 		if (cleanMac) {
 			var ouiIdx = buildOuiIndex(devices);
 			var pref8 = cleanMac.slice(0, 8);
 			var hits = ouiIdx[pref8] || [];
-			if (hits.length === 1) {
+			if (hits.length === 1 && !hasBrandConflict([rawBoard, rawModel, rawName], hits[0])) {
 				matched = hits[0];
 				matchedBy = 'mac_oui';
 			}
@@ -292,7 +514,10 @@ function resolveRouter(info, manifest, customMap) {
 
 	var canDiscover = (matchedBy === 'fallback') && !modelIsGeneric && !(isRemoteMaster && modelIsGeneric);
 	var assetFile = matched.asset || (matched.id + '.json');
-	var socVerified = isSocVerifiedMatch(matchedBy === 'board_exact' ? rawBoard : rawModel, matched, matchedBy);
+	var socVerified = isSocVerifiedMatch(matchedBy === 'board_exact' ? rawBoard : rawModel, matched, matchedBy)
+		&& !hasContradictoryRevision(rawBoard, rawModel)
+		&& !(rawBoard && !boardIsGeneric && hasBrandConflict([rawBoard], matched))
+		&& !(rawModel && !modelIsGeneric && hasBrandConflict([rawModel], matched));
 
 	return {
 		id: matched.id,
@@ -313,6 +538,8 @@ function resolveRouter(info, manifest, customMap) {
 return baseclass.extend({
 	slugifyModel: slugifyModel,
 	normalizeText: normalizeText,
+	stripFirmwareAnnotations: stripFirmwareAnnotations,
+	cleanModelForQuery: stripFirmwareAnnotations,
 	isGenericOrEmptyLabel: isGenericOrEmptyLabel,
 	isValidGlobalUnicastMac: isValidGlobalUnicastMac,
 	isValidIpv4: isValidIpv4,

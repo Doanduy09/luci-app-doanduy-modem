@@ -50,8 +50,8 @@ function ensureTreeStyles() {
         '}',
         // CSS Sơ đồ cây phân tầng tự động (Chính ở giữa trên -> Các Phụ cùng cấp nằm ngang chung 1 tầng -> Phụ mesh Phụ nằm ở tầng dưới)
         '.dd-tree-stage { display: flex; justify-content: flex-start; align-items: flex-start; padding: 18px 10px 18px; overflow: auto; position: relative; }',
-        '.dd-tree-zoomwrap { position: relative; margin: 0 auto; flex: 0 0 auto; }',
-        '.dd-tree { display: inline-block; transform-origin: top left; }',
+        '.dd-tree-zoomwrap { position: relative; margin: auto; flex: 0 0 auto; }',
+        '.dd-tree { display: block; width: max-content; min-width: max-content; transform-origin: top left; }',
         '.dd-mesh-2d-zoom { display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border-radius: 999px; background: #f1f5f9; border: 1px solid #cbd5e1; }',
         '.dd-mesh-2d-zbtn { border: 1px solid transparent; background: transparent; color: #334155; font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 999px; cursor: pointer; white-space: nowrap; }',
         '.dd-mesh-2d-zbtn:hover { background: #e2e8f0; }',
@@ -86,12 +86,14 @@ function ensureTreeStyles() {
         '.dd-router-node.is-main { border-color: #2563eb; }',
         '.dd-router-node.is-sub  { border-color: #0891b2; }',
         'body.dd-mesh-fs-lock { overflow: hidden !important; }',
+        'body.dd-mesh-fs-lock .main-left, body.dd-mesh-fs-lock #mainmenu, body.dd-mesh-fs-lock > header, body.dd-mesh-fs-lock .slide-menu { visibility: hidden !important; pointer-events: none !important; }',
+        'body.dd-mesh-fs-lock #modal_overlay, body.dd-mesh-fs-lock .modal { z-index: 100100 !important; }',
         '.dd-mesh-pane-shell {',
         '  border: 1px solid #cbd5e1; border-radius: 16px; padding: 16px 20px;',
         '  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%); min-height: 300px; box-sizing: border-box;',
         '}',
         '.dd-mesh-pane-shell.is-fullscreen {',
-        '  position: fixed; inset: 0; z-index: 9950; width: 100vw; height: 100vh; height: 100dvh;',
+        '  position: fixed; inset: 0; z-index: 99980; width: 100vw; height: 100vh; height: 100dvh;',
         '  max-width: none; margin: 0; border: 0; border-radius: 0;',
         '  display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden;',
         '  padding: clamp(10px, 1.8vw, 20px) clamp(12px, 2.4vw, 30px) 28px;',
@@ -109,7 +111,7 @@ function ensureTreeStyles() {
         '  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);',
         '}',
         '.dd-mesh-pane-shell.is-fullscreen .dd-tree-stage {',
-        '  flex: 1 1 auto; min-height: clamp(260px, 50vh, 640px); align-items: center; width: 100%; box-sizing: border-box;',
+        '  flex: 1 1 auto; min-height: clamp(240px, 48vh, 640px); align-items: flex-start; width: 100%; box-sizing: border-box;',
         '}',
         '.dd-mesh-btn-fs {',
         '  display: inline-flex; align-items: center; gap: 5px; font-weight: 800; font-size: 12px;',
@@ -334,6 +336,10 @@ return baseclass.extend({
         var latestState = null;
         var fleetVitals = {};
         var lastVitalsTs = 0;
+        var vitalsEpoch = 0;
+        var lastAppliedVitalsEpoch = 0;
+        var lastPeerMacByIp = Object.create(null);
+        var ipReplaceEpoch = Object.create(null);
         var formDirty = false;
         var uiSyncMode = null;
         var wifiHold = null;
@@ -383,15 +389,67 @@ return baseclass.extend({
             click: function() { toggleMesh(selRoleMode.value || 'auto'); }
         }, 'Áp dụng');
 
-        var treeStage = E('div', { class: 'dd-tree-stage' }, '');
-        var mesh3dStage = E('div', { style: 'display: none; margin-top: 12px;' });
-        var viewMode = '2d';
+        var treeStage = E('div', { class: 'dd-tree-stage', style: 'display: none;' }, '');
+        var mesh3dStage = E('div', { style: 'display: block; margin-top: 12px;' });
+        var viewMode = '3d';
         var mesh3dCtrl = null;
         var autoFit2d = true;
         var scale2d = 1.0;
         var ZOOM_2D_STEPS = [0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 1.0, 1.15, 1.25];
         var lastStageW = 0;
         var lastWinH = 0;
+        var settleRaf1 = 0;
+        var settleRaf2 = 0;
+
+        function measure2dNatural(treeEl) {
+            if (!treeEl) return { w: 0, h: 0 };
+            return {
+                w: Number(treeEl.offsetWidth || treeEl.scrollWidth || 0),
+                h: Number(treeEl.offsetHeight || treeEl.scrollHeight || 0)
+            };
+        }
+
+        function computeAvailableFullscreenStageHeight() {
+            var shellH = Number((typeof meshShell !== 'undefined' && meshShell && meshShell.clientHeight) || (typeof window !== 'undefined' && window.innerHeight) || 720);
+            var topH = Number((typeof topbarEl !== 'undefined' && topbarEl && topbarEl.offsetHeight) || 58);
+            var bannerH = 0;
+            if (typeof r1TunnelBanner !== 'undefined' && r1TunnelBanner && r1TunnelBanner.style.display !== 'none') bannerH += Number(r1TunnelBanner.offsetHeight || 44);
+            if (typeof opErrorBanner !== 'undefined' && opErrorBanner && opErrorBanner.style.display !== 'none') bannerH += Number(opErrorBanner.offsetHeight || 44);
+            if (typeof meshNoticeBanner !== 'undefined' && meshNoticeBanner && meshNoticeBanner.style.display !== 'none') bannerH += Number(meshNoticeBanner.offsetHeight || 44);
+            return Math.max(220, shellH - topH - bannerH - 110);
+        }
+
+        function cancelSettleRafs() {
+            if (typeof cancelAnimationFrame === 'function') {
+                if (settleRaf1) { cancelAnimationFrame(settleRaf1); settleRaf1 = 0; }
+                if (settleRaf2) { cancelAnimationFrame(settleRaf2); settleRaf2 = 0; }
+            } else {
+                settleRaf1 = 0;
+                settleRaf2 = 0;
+            }
+        }
+
+        function scheduleLayoutSettle() {
+            cancelSettleRafs();
+            function runSettle() {
+                if (meshDestroyed || pane.style.display === 'none') return;
+                if (viewMode === '2d') fit2dTree(false);
+                else if (mesh3dCtrl && typeof mesh3dCtrl.notifyResize === 'function') mesh3dCtrl.notifyResize();
+            }
+            if (typeof requestAnimationFrame === 'function') {
+                settleRaf1 = requestAnimationFrame(function() {
+                    settleRaf1 = 0;
+                    if (meshDestroyed || pane.style.display === 'none') return;
+                    runSettle();
+                    settleRaf2 = requestAnimationFrame(function() {
+                        settleRaf2 = 0;
+                        runSettle();
+                    });
+                });
+            } else {
+                runSettle();
+            }
+        }
 
         function update2dZoomUi() {
             lbl2dZoom.textContent = Math.round(scale2d * 100) + '%';
@@ -406,46 +464,44 @@ return baseclass.extend({
             if (!wrapEl && treeStage.firstChild) wrapEl = treeStage.firstChild;
             if (!treeEl && wrapEl && wrapEl.firstChild) treeEl = wrapEl.firstChild;
             if (treeEl) {
-                var natW = Number(treeEl.scrollWidth || treeEl.offsetWidth || 0);
-                var natH = Number(treeEl.scrollHeight || treeEl.offsetHeight || 0);
+                var nat = measure2dNatural(treeEl);
                 treeEl.style.transform = (scale2d === 1) ? '' : ('scale(' + scale2d + ')');
                 if (wrapEl) {
-                    if (natW > 0) wrapEl.style.width = Math.round(natW * scale2d) + 'px';
-                    if (natH > 0) wrapEl.style.height = Math.round(natH * scale2d) + 'px';
+                    if (nat.w > 0) wrapEl.style.width = Math.round(nat.w * scale2d) + 'px';
+                    if (nat.h > 0) wrapEl.style.height = Math.round(nat.h * scale2d) + 'px';
                 }
             }
             update2dZoomUi();
         }
 
-        function fit2dTree() {
-            if (viewMode !== '2d' || pane.style.display === 'none') return;
+        function fit2dTree(forceFit) {
+            if (!forceFit && (viewMode !== '2d' || pane.style.display === 'none')) return;
             var wrapEl = (typeof treeStage.querySelector === 'function') ? treeStage.querySelector('.dd-tree-zoomwrap') : null;
             var treeEl = (typeof treeStage.querySelector === 'function') ? treeStage.querySelector('.dd-tree') : null;
             if (!wrapEl && treeStage.firstChild) wrapEl = treeStage.firstChild;
             if (!treeEl && wrapEl && wrapEl.firstChild) treeEl = wrapEl.firstChild;
             if (!treeEl) return;
-            var natW = Number(treeEl.scrollWidth || treeEl.offsetWidth || 0);
-            var natH = Number(treeEl.scrollHeight || treeEl.offsetHeight || 0);
+            var nat = measure2dNatural(treeEl);
             if (!autoFit2d) {
                 apply2dZoom(scale2d, false);
                 return;
             }
             var availW = Math.max(240, Number(treeStage.clientWidth || (typeof window !== 'undefined' && window.innerWidth) || 960) - 20);
-            var vh = (typeof window !== 'undefined' && Number(window.innerHeight) > 260) ? Number(window.innerHeight) : 0;
-            var stRect = (vh && treeStage.getBoundingClientRect) ? treeStage.getBoundingClientRect() : null;
-            var topUsed = (stRect && typeof stRect.top === 'number' && stRect.top >= 0 && stRect.top < vh * 0.6) ? stRect.top : 74;
-            var availH = vh ? Math.max(200, vh - topUsed - (isMeshFullscreen ? 140 : 40)) : 0;
-            var sW = natW > 0 ? (availW / natW) : 1;
-            var sH = (availH > 0 && natH > 0) ? (availH / natH) : 1.15;
+            var sW = nat.w > 0 ? (availW / nat.w) : 1;
+            var sH = 1.15;
+            if (isMeshFullscreen) {
+                var availH = computeAvailableFullscreenStageHeight();
+                sH = (availH > 0 && nat.h > 0) ? (availH / nat.h) : 1.15;
+            }
             var fit = Math.max(0.35, Math.min(1.15, Math.round(Math.min(sW, sH, 1.15) * 100) / 100));
             apply2dZoom(fit, false);
         }
 
         function scheduleFit2dTree() {
             if (typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(function() { fit2dTree(); });
+                requestAnimationFrame(function() { fit2dTree(false); });
             } else {
-                fit2dTree();
+                fit2dTree(false);
             }
         }
 
@@ -466,9 +522,9 @@ return baseclass.extend({
         var btn2dAuto = E('button', {
             type: 'button', class: 'dd-mesh-2d-zbtn is-active',
             title: 'Tự động co giãn sơ đồ 2D vừa khung mọi màn hình',
-            click: function() { autoFit2d = true; fit2dTree(); }
+            click: function() { autoFit2d = true; fit2dTree(true); }
         }, 'Auto vừa khung');
-        var zoom2dWrap = E('div', { class: 'dd-mesh-2d-zoom' }, [btn2dOut, lbl2dZoom, btn2dIn, btn2dAuto]);
+        var zoom2dWrap = E('div', { class: 'dd-mesh-2d-zoom', style: 'display: none;' }, [btn2dOut, lbl2dZoom, btn2dIn, btn2dAuto]);
 
         function updateViewToggleUi() {
             var is3d = (viewMode === '3d');
@@ -479,49 +535,84 @@ return baseclass.extend({
             zoom2dWrap.style.display   = !is3d ? 'inline-flex' : 'none';
         }
 
-        function switchViewMode(mode) {
-            var next = (mode === '3d') ? '3d' : '2d';
-            if (viewMode === next) return;
-            viewMode = next;
+        function ensure3dController() {
+            if (meshDestroyed) return null;
+            if (mesh3dCtrl) return mesh3dCtrl;
+            if (!mesh3d || typeof mesh3d.createController !== 'function') return null;
+            try {
+                mesh3dCtrl = mesh3d.createController({
+                    container: mesh3dStage,
+                    onNodeAction: handleNodeAction,
+                    onToggleFullscreen: function() { setMeshFullscreen(!isMeshFullscreen); },
+                    isOuterFullscreen: function() { return isMeshFullscreen; },
+                    isModalOpen: isLuciModalOpen,
+                    getFullscreenStageHeight: computeAvailableFullscreenStageHeight,
+                    rpc: {
+                        getIcons: callMeshGetIcons,
+                        discoverIcon: callMeshDiscoverIcon,
+                        saveIcon: callMeshSaveIcon,
+                        deleteIcon: callMeshDeleteIcon,
+                        setIconOverride: callMeshSetIconOverride,
+                        getDetails: callMeshGetDetails
+                    }
+                });
+            } catch (e) {
+                mesh3dCtrl = null;
+            }
+            return mesh3dCtrl;
+        }
+
+        function resetViewScroll() {
+            if (typeof meshShell !== 'undefined' && meshShell) meshShell.scrollTop = 0;
+            if (treeStage) { treeStage.scrollLeft = 0; treeStage.scrollTop = 0; }
+        }
+
+        function applyViewModeLayout(resetScroll) {
             updateViewToggleUi();
             if (viewMode === '3d') {
+                var ctrl = ensure3dController();
+                if (!ctrl) {
+                    viewMode = '2d';
+                    updateViewToggleUi();
+                    mesh3dStage.style.display = 'none';
+                    treeStage.style.display = '';
+                    if (resetScroll) resetViewScroll();
+                    scheduleFit2dTree();
+                    return;
+                }
                 treeStage.style.display = 'none';
                 mesh3dStage.style.display = 'block';
-                if (!mesh3dCtrl && mesh3d && typeof mesh3d.createController === 'function') {
-                    mesh3dCtrl = mesh3d.createController({
-                        container: mesh3dStage,
-                        onNodeAction: handleNodeAction,
-                        rpc: {
-                            getIcons: callMeshGetIcons,
-                            discoverIcon: callMeshDiscoverIcon,
-                            saveIcon: callMeshSaveIcon,
-                            deleteIcon: callMeshDeleteIcon,
-                            setIconOverride: callMeshSetIconOverride,
-                            getDetails: callMeshGetDetails
-                        }
-                    });
-                }
-                if (mesh3dCtrl) {
-                    mesh3dCtrl.setActive(true);
-                    if (latestState) mesh3dCtrl.update(latestState, fleetVitals);
-                }
+                var visible = (pane.style.display !== 'none') && !meshDestroyed;
+                ctrl.setActive(visible);
+                if (typeof ctrl.syncOuterFullscreenUi === 'function') ctrl.syncOuterFullscreenUi(isMeshFullscreen);
+                if (visible && latestState) ctrl.update(latestState, fleetVitals);
+                if (resetScroll) resetViewScroll();
+                if (visible) scheduleLayoutSettle();
             } else {
                 mesh3dStage.style.display = 'none';
                 treeStage.style.display = '';
                 if (mesh3dCtrl) mesh3dCtrl.setActive(false);
-                scheduleFit2dTree();
+                if (resetScroll) resetViewScroll();
+                scheduleLayoutSettle();
             }
+        }
+
+        function switchViewMode(mode) {
+            var next = (mode === '3d') ? '3d' : '2d';
+            var changed = (viewMode !== next);
+            viewMode = next;
+            applyViewModeLayout(changed);
         }
 
         var btnView2d = E('button', {
             type: 'button',
-            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: #2563eb; color: #ffffff;',
+            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: transparent; color: #475569;',
             click: function() { switchViewMode('2d'); }
         }, '🌿 2D Cây');
 
         var btnView3d = E('button', {
             type: 'button',
-            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: transparent; color: #475569;',
+            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: #0e7490; color: #ffffff;',
             click: function() { switchViewMode('3d'); }
         }, '🧊 3D Thực Tế');
 
@@ -940,11 +1031,11 @@ return baseclass.extend({
             var ssid = (inMeshSsid.value || '').trim();
             var key = inMeshKey.value || '';
             if (!ssid || ssid.length > 32) {
-                ui.addNotification(null, E('p', '❌ Tên sóng Mesh phải từ 1 đến 32 ký tự!'), 'error');
+                notifyMesh('❌ Tên sóng Mesh phải từ 1 đến 32 ký tự!', 'error');
                 return;
             }
             if (key.length > 0 && (key.length < 8 || key.length > 63)) {
-                ui.addNotification(null, E('p', '❌ Mã bảo mật cụm Mesh phải từ 8 đến 63 ký tự!'), 'error');
+                notifyMesh('❌ Mã bảo mật cụm Mesh phải từ 8 đến 63 ký tự!', 'error');
                 return;
             }
             btnSaveCluster.disabled = true;
@@ -955,19 +1046,19 @@ return baseclass.extend({
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
                 if (!res || res.success === false) {
-                    ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lưu cấu hình cụm Mesh thất bại')]), 'error');
+                    notifyMesh('❌ ' + ((res && res.message) || 'Lưu cấu hình cụm Mesh thất bại'), 'error');
                     return;
                 }
                 advDirty = false;
                 inMeshKey.value = '';
                 chkForceRotate.checked = false;
-                ui.addNotification(null, E('p', ['✅ ' + res.message]), res.key_rotation_pending ? 'warning' : 'info');
+                notifyMesh('✅ ' + res.message, res.key_rotation_pending ? 'warning' : 'info');
                 setTimeout(refreshMesh, 1500);
                 setTimeout(function() { refreshDetails(true); }, 2000);
             }).catch(function(err) {
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
-                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
+                notifyMesh('❌ ' + err, 'error');
             });
         }
 
@@ -978,7 +1069,7 @@ return baseclass.extend({
                 btnModeMaster.disabled = false;
                 btnModeCustom.disabled = false;
                 if (res && res.success === false) {
-                    ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Không thể bật đồng bộ Master')]), 'error');
+                    notifyMesh('❌ ' + (res.message || 'Không thể bật đồng bộ Master'), 'error');
                     return;
                 }
                 uiSyncMode = 'master';
@@ -989,13 +1080,13 @@ return baseclass.extend({
                     renderWifiSummary(latestState.wifi);
                 }
                 updateWifiPanelVisibility();
-                ui.addNotification(null, E('p', ['✅ ' + ((res && res.message) || 'Đã chuyển sang đồng bộ theo Router Chính')]), 'info');
+                notifyMesh('✅ ' + ((res && res.message) || 'Đã chuyển sang đồng bộ theo Router Chính'), 'info');
                 setTimeout(refreshMesh, 1500);
                 setTimeout(refreshMesh, 4500);
             }).catch(function(err) {
                 btnModeMaster.disabled = false;
                 btnModeCustom.disabled = false;
-                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
+                notifyMesh('❌ ' + err, 'error');
             });
         }
 
@@ -1011,25 +1102,25 @@ return baseclass.extend({
             var hasK5 = !!(curW.has_key_5g !== undefined ? curW.has_key_5g : curW.has_key);
 
             if (!s2 && !s5) {
-                ui.addNotification(null, E('p', '❌ Vui lòng nhập tên Wi-Fi!'), 'error');
+                notifyMesh('❌ Vui lòng nhập tên Wi-Fi!', 'error');
                 return;
             }
             if (!s2) s2 = s5;
             if (!s5) s5 = s2;
             if (enc2 !== 'none' && k2.length > 0 && (k2.length < 8 || k2.length > 63)) {
-                ui.addNotification(null, E('p', '❌ Mật khẩu Wi-Fi 2.4G phải từ 8 đến 63 ký tự!'), 'error');
+                notifyMesh('❌ Mật khẩu Wi-Fi 2.4G phải từ 8 đến 63 ký tự!', 'error');
                 return;
             }
             if (enc5 !== 'none' && k5.length > 0 && (k5.length < 8 || k5.length > 63)) {
-                ui.addNotification(null, E('p', '❌ Mật khẩu Wi-Fi 5G phải từ 8 đến 63 ký tự!'), 'error');
+                notifyMesh('❌ Mật khẩu Wi-Fi 5G phải từ 8 đến 63 ký tự!', 'error');
                 return;
             }
             if (enc2 !== 'none' && k2.length === 0 && !hasK2) {
-                ui.addNotification(null, E('p', '❌ Vui lòng nhập mật khẩu Wi-Fi 2.4G (8-63 ký tự)!'), 'error');
+                notifyMesh('❌ Vui lòng nhập mật khẩu Wi-Fi 2.4G (8-63 ký tự)!', 'error');
                 return;
             }
             if (enc5 !== 'none' && k5.length === 0 && !hasK5) {
-                ui.addNotification(null, E('p', '❌ Vui lòng nhập mật khẩu Wi-Fi 5G (8-63 ký tự)!'), 'error');
+                notifyMesh('❌ Vui lòng nhập mật khẩu Wi-Fi 5G (8-63 ký tự)!', 'error');
                 return;
             }
 
@@ -1039,7 +1130,7 @@ return baseclass.extend({
                 btnSaveWifi.disabled = false;
                 btnSaveWifi.textContent = '💾 Lưu & Áp dụng Wi-Fi';
                 if (!res || res.success === false) {
-                    ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lưu Wi-Fi thất bại')]), 'error');
+                    notifyMesh('❌ ' + ((res && res.message) || 'Lưu Wi-Fi thất bại'), 'error');
                     return;
                 }
                 uiSyncMode = 'custom';
@@ -1062,13 +1153,13 @@ return baseclass.extend({
                     renderWifiSummary(latestState.wifi);
                 }
                 updateWifiPanelVisibility();
-                ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
+                notifyMesh('✅ ' + res.message, 'info');
                 setTimeout(refreshMesh, 1500);
                 setTimeout(refreshMesh, 4500);
             }).catch(function(err) {
                 btnSaveWifi.disabled = false;
                 btnSaveWifi.textContent = '💾 Lưu & Áp dụng Wi-Fi';
-                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
+                notifyMesh('❌ ' + err, 'error');
             });
         }
 
@@ -1107,7 +1198,7 @@ return baseclass.extend({
                 var txt = msg || 'Thao tác Mesh thất bại';
                 opErrorBanner.textContent = '❌ ' + txt;
                 opErrorBanner.style.display = 'block';
-                ui.addNotification(null, E('p', ['❌ ' + txt]), 'error');
+                notifyMesh('❌ ' + txt, 'error');
             }
 
             function pollOpCompletion(opId, triesLeft) {
@@ -1121,7 +1212,7 @@ return baseclass.extend({
                         if (op.success) {
                             roleDirty = false;
                             if (op.applied_ip && action === 'node') {
-                                ui.addNotification(null, E('p', ['✅ Đã chuyển Router Phụ (IP áp dụng: ' + op.applied_ip + ')']), 'info');
+                                notifyMesh('✅ Đã chuyển Router Phụ (IP áp dụng: ' + op.applied_ip + ')', 'info');
                             }
                             renderState(st);
                         } else {
@@ -1134,7 +1225,7 @@ return baseclass.extend({
                         if (triesLeft <= 20) {
                             pendingOpId = null;
                             finish();
-                            ui.addNotification(null, E('p', ['⚠️ Không tìm thấy bản ghi trạng thái lệnh Mesh (' + opId + ') — kiểm tra lại trạng thái hiện tại.']), 'warning');
+                            notifyMesh('⚠️ Không tìm thấy bản ghi trạng thái lệnh Mesh (' + opId + ') — kiểm tra lại trạng thái hiện tại.', 'warning');
                             refreshMesh();
                             return;
                         }
@@ -1142,7 +1233,7 @@ return baseclass.extend({
                     if (triesLeft <= 0) {
                         pendingOpId = null;
                         finish();
-                        ui.addNotification(null, E('p', ['⚠️ Chưa nhận xác nhận hoàn tất lệnh Mesh trong 25 giây — kiểm tra lại trạng thái hiện tại.']), 'warning');
+                        notifyMesh('⚠️ Chưa nhận xác nhận hoàn tất lệnh Mesh trong 25 giây — kiểm tra lại trạng thái hiện tại.', 'warning');
                         refreshMesh();
                         return;
                     }
@@ -1186,6 +1277,32 @@ return baseclass.extend({
 
         function renderState(st) {
             latestState = st;
+            if (st && st.success !== false) {
+                var replacedAny = false;
+                var seenMacIps = Object.create(null);
+                function checkNodeMac(ip, mac) {
+                    if (!isValidIpv4(ip)) return;
+                    var cleanIp = String(ip).trim();
+                    var cleanMac = String(mac || '').trim().toLowerCase();
+                    seenMacIps[cleanIp] = true;
+                    if (lastPeerMacByIp[cleanIp] && cleanMac && lastPeerMacByIp[cleanIp] !== cleanMac) {
+                        delete fleetVitals[cleanIp];
+                        ipReplaceEpoch[cleanIp] = (ipReplaceEpoch[cleanIp] || 0) + 1;
+                        replacedAny = true;
+                    }
+                    if (cleanMac) lastPeerMacByIp[cleanIp] = cleanMac;
+                }
+                if (st.role !== 'node') checkNodeMac(st.local_ip, st.local_mac);
+                if (Array.isArray(st.peers)) {
+                    for (var mi = 0; mi < st.peers.length; mi++) {
+                        if (st.peers[mi]) checkNodeMac(st.peers[mi].ip, st.peers[mi].mac);
+                    }
+                }
+                if (replacedAny) {
+                    lastVitalsTs = 0;
+                    refreshVitalsOnDemand(true);
+                }
+            }
             while (treeStage.firstChild) treeStage.removeChild(treeStage.firstChild);
 
             if (!st || st.success === false) {
@@ -1341,8 +1458,11 @@ return baseclass.extend({
                     ])
                 ]);
                 treeStage.appendChild(E('div', { class: 'dd-tree-zoomwrap' }, [standaloneTree]));
-                scheduleFit2dTree();
-                if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
+                if (viewMode === '2d') scheduleFit2dTree();
+                if (viewMode === '3d') {
+                    var saCtrl3d = ensure3dController();
+                    if (saCtrl3d) saCtrl3d.update(st, fleetVitals);
+                }
                 return;
             }
 
@@ -1365,8 +1485,11 @@ return baseclass.extend({
                     ])
                 ]);
                 treeStage.appendChild(E('div', { class: 'dd-tree-zoomwrap' }, [singleTree]));
-                scheduleFit2dTree();
-                if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
+                if (viewMode === '2d') scheduleFit2dTree();
+                if (viewMode === '3d') {
+                    var sCtrl3d = ensure3dController();
+                    if (sCtrl3d) sCtrl3d.update(st, fleetVitals);
+                }
                 return;
             }
 
@@ -1386,6 +1509,11 @@ return baseclass.extend({
             var childrenMap = {};
             sortedPeers.forEach(function(p) {
                 if (!p || !p.ip) return;
+                var pv = fleetVitals[p.ip] || null;
+                var pModel = p.model || 'Router Phụ';
+                if (matcher && typeof matcher.isGenericOrEmptyLabel === 'function' && matcher.isGenericOrEmptyLabel(pModel) && pv && pv.board_model && !matcher.isGenericOrEmptyLabel(pv.board_model)) {
+                    pModel = pv.board_model;
+                }
                 var par = (p.parent_ip && validIps[p.parent_ip] && p.parent_ip !== p.ip) ? p.parent_ip : masterIp;
                 var tdVal = (par !== masterIp) ? Math.max(2, Number(p.tier_depth || 2)) : Number(p.tier_depth || 1);
                 if (!childrenMap[par]) childrenMap[par] = [];
@@ -1394,14 +1522,14 @@ return baseclass.extend({
                     isSearching: false,
                     isActive: true,
                     roleText: tdVal >= 2 ? ('ROUTER PHỤ TẦNG ' + tdVal) : 'ROUTER PHỤ',
-                    model: p.model || 'Router Phụ',
+                    model: pModel,
                     ip: p.ip,
                     signal: p.signal || '',
                     tq: Number(p.tq || 0),
                     tierDepth: tdVal,
                     donorSlotId: Number(p.donor_slot_id || 0),
                     relayAp: !!p.relay_ap,
-                    vitals: fleetVitals[p.ip] || null,
+                    vitals: pv,
                     onNodeAction: handleNodeAction
                 });
             });
@@ -1422,14 +1550,19 @@ return baseclass.extend({
             }
 
             var rootIp = (role === 'node' ? masterIp : currentIp);
+            var rootV = fleetVitals[rootIp] || null;
+            var rootModel = (role === 'node' ? st.master_model : st.board_model) || 'Router Chính';
+            if (matcher && typeof matcher.isGenericOrEmptyLabel === 'function' && matcher.isGenericOrEmptyLabel(rootModel) && rootV && rootV.board_model && !matcher.isGenericOrEmptyLabel(rootV.board_model)) {
+                rootModel = rootV.board_model;
+            }
             var rootNode = {
                 isPrimary: true,
                 isSearching: isSearching && peers.length === 0,
                 isActive: isEnabled || !!st.has_internet,
                 roleText: 'ROUTER CHÍNH',
-                model: (role === 'node' ? st.master_model : st.board_model) || 'Router Chính',
+                model: rootModel,
                 ip: rootIp,
-                vitals: fleetVitals[rootIp] || null,
+                vitals: rootV,
                 onNodeAction: handleNodeAction
             };
 
@@ -1440,35 +1573,73 @@ return baseclass.extend({
             ]);
 
             treeStage.appendChild(E('div', { class: 'dd-tree-zoomwrap' }, [rootTree]));
-            scheduleFit2dTree();
-            if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
+            if (viewMode === '2d') scheduleFit2dTree();
+            if (viewMode === '3d') {
+                var ctrl3d = ensure3dController();
+                if (ctrl3d) ctrl3d.update(st, fleetVitals);
+            }
         }
 
         function handleNodeAction(ip, action) {
             if (!isValidIpv4(ip)) return;
             callMeshNodeAction(String(ip).trim(), action).then(function(r) {
-                ui.addNotification(null, E('p', {}, [ (r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Đã gửi lệnh') ]), (r && r.success) ? 'info' : 'error');
+                notifyMesh((r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Đã gửi lệnh'), (r && r.success) ? 'info' : 'error');
             }).catch(function(e) {
-                ui.addNotification(null, E('p', {}, [ '❌ Lỗi điều khiển Node: ' + String(e && e.message || e) ]), 'error');
+                notifyMesh('❌ Lỗi điều khiển Node: ' + String(e && e.message || e), 'error');
             });
         }
 
-        function refreshVitalsOnDemand() {
+        function hasMissingPeerVitals() {
+            if (!latestState) return false;
+            var role = latestState.role || '';
+            var curIp = isValidIpv4(latestState.local_ip) ? String(latestState.local_ip).trim() : '';
+            var mIp = isValidIpv4(latestState.master_ip) ? String(latestState.master_ip).trim() : '';
+            if (role === 'node' && mIp && !fleetVitals[mIp]) return true;
+            if (curIp && !fleetVitals[curIp]) return true;
+            var ps = Array.isArray(latestState.peers) ? latestState.peers : [];
+            for (var i = 0; i < ps.length; i++) {
+                if (ps[i] && isValidIpv4(ps[i].ip) && !fleetVitals[String(ps[i].ip).trim()]) return true;
+            }
+            return false;
+        }
+
+        function refreshVitalsOnDemand(force) {
             var now = Date.now();
-            if (now - lastVitalsTs < 15000) return;
+            var needImmediate = !!force || hasMissingPeerVitals();
+            var minGap = needImmediate ? 2000 : 15000;
+            if (lastVitalsTs && (now - lastVitalsTs) < minGap) return;
             lastVitalsTs = now;
+            var reqEpoch = ++vitalsEpoch;
+            var macSnap = Object.assign({}, lastPeerMacByIp);
+            var ipEpochSnap = Object.assign({}, ipReplaceEpoch);
             callMeshGetVitals().then(function(r) {
-                if (!r || !Array.isArray(r.nodes)) return;
+                if (meshDestroyed || !r || !Array.isArray(r.nodes)) return;
+                if (reqEpoch < lastAppliedVitalsEpoch) return;
+                lastAppliedVitalsEpoch = reqEpoch;
                 var nextVitals = {};
-                r.nodes.forEach(function(n) { if (n && n.ip) nextVitals[n.ip] = n; });
+                r.nodes.forEach(function(n) {
+                    if (!n || !n.ip) return;
+                    var nip = String(n.ip).trim();
+                    if ((ipReplaceEpoch[nip] || 0) !== (ipEpochSnap[nip] || 0)) return;
+                    var curMac = lastPeerMacByIp[nip] || '';
+                    var snapMac = macSnap[nip] || '';
+                    if (curMac && snapMac && curMac !== snapMac) return;
+                    var entry = Object.assign({}, n);
+                    if (snapMac) entry._mac = snapMac;
+                    nextVitals[nip] = entry;
+                });
                 fleetVitals = nextVitals;
                 if (latestState) renderState(latestState);
             }).catch(function() {});
         }
 
         function refreshMesh() {
-            refreshVitalsOnDemand();
-            return callMeshStatus('').then(renderState).catch(function() {});
+            refreshVitalsOnDemand(false);
+            return callMeshStatus('').then(function(st) {
+                if (meshDestroyed) return;
+                renderState(st);
+                if (hasMissingPeerVitals()) refreshVitalsOnDemand(false);
+            }).catch(function() {});
         }
 
         var isMeshFullscreen = false;
@@ -1480,26 +1651,59 @@ return baseclass.extend({
             click: function() { setMeshFullscreen(!isMeshFullscreen); }
         }, '⛶ Toàn màn hình');
 
+        var topbarEl = E('div', { class: 'dd-mesh-topbar' }, [
+            E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
+                E('span', { style: 'font-weight: 900; font-size: 15.5px; color: #0f172a;' }, '🌐 Auto-Mesh'),
+                statusPill,
+                topoPill
+            ]),
+            E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px; justify-content: flex-end;' }, [
+                viewToggleWrap,
+                zoom2dWrap,
+                selRoleMode,
+                btnApplyRole,
+                btnOn,
+                btnOff,
+                btnExitFs
+            ])
+        ]);
+
+        var meshNoticeBanner = E('div', {
+            style: 'display: none; margin-top: 8px; padding: 8px 12px; border-radius: 10px; font-size: 12.5px; font-weight: 700; border: 1px solid #93c5fd; background: #eff6ff; color: #1e40af; cursor: pointer;',
+            title: 'Bấm để ẩn thông báo',
+            click: function() { meshNoticeBanner.style.display = 'none'; }
+        }, '');
+
+        function notifyMesh(msg, kind) {
+            var txt = String(msg || '');
+            if (ui && typeof ui.addNotification === 'function') {
+                try { ui.addNotification(null, E('p', {}, [txt]), kind || 'info'); } catch (e) {}
+            }
+            if (isMeshFullscreen && meshNoticeBanner) {
+                meshNoticeBanner.textContent = txt;
+                meshNoticeBanner.style.display = 'block';
+                if (kind === 'error') {
+                    meshNoticeBanner.style.borderColor = '#fca5a5';
+                    meshNoticeBanner.style.background = '#fef2f2';
+                    meshNoticeBanner.style.color = '#b91c1c';
+                } else if (kind === 'warning') {
+                    meshNoticeBanner.style.borderColor = '#fcd34d';
+                    meshNoticeBanner.style.background = '#fffbeb';
+                    meshNoticeBanner.style.color = '#92400e';
+                } else {
+                    meshNoticeBanner.style.borderColor = '#86efac';
+                    meshNoticeBanner.style.background = '#f0fdf4';
+                    meshNoticeBanner.style.color = '#166534';
+                }
+            }
+        }
+
         var meshShell = E('div', {
             class: 'dd-mesh-pane-shell'
         }, [
             E('div', { class: 'dd-mesh-workspace' }, [
-                E('div', { class: 'dd-mesh-topbar' }, [
-                    E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
-                        E('span', { style: 'font-weight: 900; font-size: 15.5px; color: #0f172a;' }, '🌐 Auto-Mesh'),
-                        statusPill,
-                        topoPill
-                    ]),
-                    E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px; justify-content: flex-end;' }, [
-                        viewToggleWrap,
-                        zoom2dWrap,
-                        selRoleMode,
-                        btnApplyRole,
-                        btnOn,
-                        btnOff,
-                        btnExitFs
-                    ])
-                ]),
+                topbarEl,
+                meshNoticeBanner,
                 r1TunnelBanner,
                 opErrorBanner,
                 treeStage,
@@ -1509,11 +1713,34 @@ return baseclass.extend({
             ])
         ]);
 
-        var pane = E('div', { style: 'display: none;' }, [meshShell]);
+        var meshShellAnchor = E('div', { style: 'display: none;' });
+        var pane = E('div', { style: 'display: none;' }, [meshShell, meshShellAnchor]);
+
+        function syncFullscreenPortal() {
+            if (typeof document === 'undefined' || !document.body) return;
+            var body = document.body;
+            var paneMounted = (typeof body.contains === 'function') ? body.contains(pane) : true;
+            var wantPortal = !meshDestroyed && isMeshFullscreen && (pane.style.display !== 'none') && paneMounted;
+            if (wantPortal) {
+                if (meshShell.parentNode !== body) {
+                    body.appendChild(meshShell);
+                }
+            } else if (meshDestroyed) {
+                if (meshShell.parentNode === body && typeof body.removeChild === 'function') {
+                    body.removeChild(meshShell);
+                }
+            } else if (meshShell.parentNode !== pane) {
+                if (typeof pane.insertBefore === 'function' && meshShellAnchor.parentNode === pane) {
+                    pane.insertBefore(meshShell, meshShellAnchor);
+                } else {
+                    pane.appendChild(meshShell);
+                }
+            }
+        }
 
         function syncBodyScrollLock() {
             if (typeof document === 'undefined' || !document.body) return;
-            var visible = (pane.style.display !== 'none');
+            var visible = (pane.style.display !== 'none') && !meshDestroyed;
             var lock = isMeshFullscreen && visible;
             if (document.body.classList && document.body.classList.toggle) {
                 document.body.classList.toggle('dd-mesh-fs-lock', lock);
@@ -1531,19 +1758,36 @@ return baseclass.extend({
             btnExitFs.title = isMeshFullscreen
                 ? 'Thu gọn về khung tab bình thường (Phím tắt: ESC)'
                 : 'Phóng toàn màn hình không gian Mesh';
+            if (!isMeshFullscreen && meshNoticeBanner) meshNoticeBanner.style.display = 'none';
+            syncFullscreenPortal();
             syncBodyScrollLock();
-            if (viewMode === '2d') scheduleFit2dTree();
-            if (mesh3dCtrl && typeof mesh3dCtrl.notifyResize === 'function') {
-                if (typeof requestAnimationFrame === 'function') {
-                    requestAnimationFrame(function() { mesh3dCtrl.notifyResize(); });
-                } else {
-                    mesh3dCtrl.notifyResize();
+            if (mesh3dCtrl && typeof mesh3dCtrl.syncOuterFullscreenUi === 'function') {
+                mesh3dCtrl.syncOuterFullscreenUi(isMeshFullscreen);
+            }
+            resetViewScroll();
+            scheduleLayoutSettle();
+        }
+
+        function isLuciModalOpen() {
+            if (typeof document === 'undefined') return false;
+            if (document.body && document.body.classList && typeof document.body.classList.contains === 'function' && document.body.classList.contains('modal-overlay-active')) {
+                return true;
+            }
+            if (typeof document.getElementById === 'function') {
+                var mo = document.getElementById('modal_overlay');
+                if (mo && mo.style && mo.style.display !== 'none' && (mo.offsetHeight > 0 || (mo.classList && mo.classList.contains && mo.classList.contains('active')))) {
+                    return true;
                 }
             }
+            return false;
         }
 
         function hasOpenInner3dEscapeTarget() {
-            if (viewMode !== '3d' || !mesh3dStage || typeof mesh3dStage.querySelector !== 'function') return false;
+            if (viewMode !== '3d') return false;
+            if (mesh3dCtrl && typeof mesh3dCtrl.hasOpenEscapeTarget === 'function') {
+                return !!mesh3dCtrl.hasOpenEscapeTarget();
+            }
+            if (!mesh3dStage || typeof mesh3dStage.querySelector !== 'function') return false;
             var innerFs = mesh3dStage.querySelector('.dd-m3d-root.is-fs-fallback');
             if (innerFs) return true;
             var innerIns = mesh3dStage.querySelector('.dd-m3d-inspector');
@@ -1554,6 +1798,8 @@ return baseclass.extend({
         function onMeshKeyDown(ev) {
             if (!ev || ev.key !== 'Escape') return;
             if (!isMeshFullscreen || pane.style.display === 'none') return;
+            if (ev._ddMeshHandled) return;
+            if (isLuciModalOpen()) return;
             if (hasOpenInner3dEscapeTarget()) return;
             setMeshFullscreen(false);
         }
@@ -1580,20 +1826,20 @@ return baseclass.extend({
 
         function handleVisibilityChange() {
             if (meshDestroyed) return;
+            syncFullscreenPortal();
             syncBodyScrollLock();
             if (pane.style.display === 'none') {
+                cancelSettleRafs();
                 if (mesh3dCtrl && typeof mesh3dCtrl.setActive === 'function') mesh3dCtrl.setActive(false);
             } else {
-                if (viewMode === '2d') scheduleFit2dTree();
-                if (viewMode === '3d' && mesh3dCtrl && typeof mesh3dCtrl.setActive === 'function') {
-                    mesh3dCtrl.setActive(true);
-                }
+                applyViewModeLayout(false);
             }
         }
 
         function cleanupMeshRuntime() {
             if (meshDestroyed) return;
             meshDestroyed = true;
+            cancelSettleRafs();
             if (meshPollTimer) {
                 clearInterval(meshPollTimer);
                 meshPollTimer = 0;
@@ -1617,6 +1863,7 @@ return baseclass.extend({
                 window.removeEventListener('resize', onMeshWindowResize);
             }
             isMeshFullscreen = false;
+            syncFullscreenPortal();
             syncBodyScrollLock();
             if (mesh3dCtrl && typeof mesh3dCtrl.destroy === 'function') mesh3dCtrl.destroy();
         }
@@ -1677,6 +1924,8 @@ return baseclass.extend({
             if (document.body.contains(pane)) meshMountedOnce = true;
             ensureObservers();
             setMeshFullscreen(true);
+            applyViewModeLayout(true);
+            refreshVitalsOnDemand(true);
             return refreshMesh();
         };
         return pane;

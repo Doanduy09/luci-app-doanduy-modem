@@ -668,7 +668,15 @@ end' 2>/dev/null | tr -dc '0-9')
 					elif [ "${_tc:-0}" -ge 65 ] 2>/dev/null; then _tst="warm"
 					elif [ "${_tc:-0}" -gt 0 ] 2>/dev/null; then _tst="cool"
 					fi
-					printf '{"ip":"%s","temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s","cpu_pct":%s,"thermal_state":"%s"}' "${_lip:-192.168.1.1}" "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off" "${_cpu:-0}" "$_tst"
+					local _bn="" _bm="" _hn=""
+					[ -r /tmp/sysinfo/board_name ] && _bn=$(tr -cd 'A-Za-z0-9,._-' < /tmp/sysinfo/board_name 2>/dev/null | cut -c1-64)
+					[ -n "$_bn" ] || { [ -r /proc/device-tree/compatible ] && _bn=$(tr '\000' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9,._-' | cut -c1-64); }
+					[ -r /tmp/sysinfo/model ] && _bm=$(tr -d '\000-\037\177' < /tmp/sysinfo/model 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-80 | sed 's/\\/\\\\/g; s/"/\\"/g')
+					[ -n "$_bm" ] || { [ -r /proc/device-tree/model ] && _bm=$(tr -d '\000-\037\177' < /proc/device-tree/model 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-80 | sed 's/\\/\\\\/g; s/"/\\"/g'); }
+					_hn=$(uci -q get system.@system[0].hostname 2>/dev/null || true)
+					[ -n "$_hn" ] || { [ -r /proc/sys/kernel/hostname ] && _hn=$(cat /proc/sys/kernel/hostname 2>/dev/null || true); }
+					_hn=$(printf '%s' "$_hn" | tr -d '\000-\037\177' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-48 | sed 's/\\/\\\\/g; s/"/\\"/g')
+					printf '{"ip":"%s","temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s","cpu_pct":%s,"thermal_state":"%s","board_name":"%s","board_model":"%s","hostname":"%s"}' "${_lip:-192.168.1.1}" "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off" "${_cpu:-0}" "$_tst" "$_bn" "$_bm" "$_hn"
 				}
 				_v_sign() {
 					local _ip="$1" _act="$2" _mk _ts _nc _sg _url
@@ -721,13 +729,16 @@ end' 2>/dev/null | tr -dc '0-9')
 								_poff=$(printf '%s' "$_pr" | jsonfilter -e '@.offload' 2>/dev/null | tr -cd 'A-Za-z0-9/_-')
 								_pcpu=$(printf '%s' "$_pr" | jsonfilter -e '@.cpu_pct' 2>/dev/null | tr -dc '0-9')
 								_ptst=$(printf '%s' "$_pr" | jsonfilter -e '@.thermal_state' 2>/dev/null | tr -cd 'a-z')
+								_pbn=$(printf '%s' "$_pr" | jsonfilter -e '@.board_name' 2>/dev/null | tr -cd 'A-Za-z0-9,._-' | cut -c1-64)
+								_pbm=$(printf '%s' "$_pr" | jsonfilter -e '@.board_model' 2>/dev/null | tr -d '\000-\037\177' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-80 | sed 's/\\/\\\\/g; s/"/\\"/g')
+								_phn=$(printf '%s' "$_pr" | jsonfilter -e '@.hostname' 2>/dev/null | tr -d '\000-\037\177' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-48 | sed 's/\\/\\\\/g; s/"/\\"/g')
 								if [ -z "$_ptst" ]; then
 									if [ "${_ptc:-0}" -ge 75 ] 2>/dev/null; then _ptst="hot"
 									elif [ "${_ptc:-0}" -ge 65 ] 2>/dev/null; then _ptst="warm"
 									elif [ "${_ptc:-0}" -gt 0 ] 2>/dev/null; then _ptst="cool"
 									else _ptst="unknown"; fi
 								fi
-								_items="${_items},{\"ip\":\"${_pip}\",\"temp_c\":${_ptc:-0},\"mem_avail_mb\":${_pma:-0},\"uptime_s\":${_pup:-0},\"offload\":\"${_poff:-CPU}\",\"cpu_pct\":${_pcpu:-0},\"thermal_state\":\"${_ptst}\"}"
+								_items="${_items},{\"ip\":\"${_pip}\",\"temp_c\":${_ptc:-0},\"mem_avail_mb\":${_pma:-0},\"uptime_s\":${_pup:-0},\"offload\":\"${_poff:-CPU}\",\"cpu_pct\":${_pcpu:-0},\"thermal_state\":\"${_ptst}\",\"board_name\":\"${_pbn}\",\"board_model\":\"${_pbm}\",\"hostname\":\"${_phn}\"}"
 								;;
 						esac
 					done

@@ -131,7 +131,16 @@ end' 2>/dev/null | tr -dc '0-9')
 		elif [ "${_tc:-0}" -ge 65 ] 2>/dev/null; then _tst="warm"
 		elif [ "${_tc:-0}" -gt 0 ] 2>/dev/null; then _tst="cool"
 		fi
-		printf '{"ok":true,"temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s","cpu_pct":%s,"thermal_state":"%s"}\n' "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off" "${_cpu:-0}" "$_tst"
+		_bn=""
+		[ -r /tmp/sysinfo/board_name ] && _bn=$(tr -cd 'A-Za-z0-9,._-' < /tmp/sysinfo/board_name 2>/dev/null | cut -c1-64)
+		[ -n "$_bn" ] || { [ -r /proc/device-tree/compatible ] && _bn=$(tr '\000' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9,._-' | cut -c1-64); }
+		_bm=""
+		[ -r /tmp/sysinfo/model ] && _bm=$(tr -d '\000-\037\177' < /tmp/sysinfo/model 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-80 | sed 's/\\/\\\\/g; s/"/\\"/g')
+		[ -n "$_bm" ] || { [ -r /proc/device-tree/model ] && _bm=$(tr -d '\000-\037\177' < /proc/device-tree/model 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-80 | sed 's/\\/\\\\/g; s/"/\\"/g'); }
+		_hn=$(uci -q get system.@system[0].hostname 2>/dev/null || true)
+		[ -n "$_hn" ] || { [ -r /proc/sys/kernel/hostname ] && _hn=$(cat /proc/sys/kernel/hostname 2>/dev/null || true); }
+		_hn=$(printf '%s' "$_hn" | tr -d '\000-\037\177' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-48 | sed 's/\\/\\\\/g; s/"/\\"/g')
+		printf '{"ok":true,"temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s","cpu_pct":%s,"thermal_state":"%s","board_name":"%s","board_model":"%s","hostname":"%s"}\n' "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off" "${_cpu:-0}" "$_tst" "$_bn" "$_bm" "$_hn"
 		;;
 	locate_led)
 		(

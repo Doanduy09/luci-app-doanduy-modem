@@ -9,7 +9,7 @@ var MAX_PROBE_SIDE = 200;
 var MAX_CUTOUT_INPUT_SIDE = 480;
 var MAX_OUT_DIM = 185;
 var MAX_DATAURL_LEN = 43000; // <= ~32 KiB binary
-var NEG_CACHE_TTL_MS = 86400 * 1000;
+var NEG_CACHE_TTL_MS = 7200 * 1000; // 2 hours (synced with Lua & mesh_3d.js)
 var clientNegCache = Object.create(null);
 
 function sanitizeModelForSearch(rawModel) {
@@ -41,9 +41,9 @@ function isSafeRasterDataUrl(url) {
 	return s.length <= MAX_DATAURL_LEN && SAFE_DATAURL_RX.test(s);
 }
 
-function markNegative(slug) {
+function markNegative(slug, nowFn) {
 	if (!slug) return;
-	var now = Date.now();
+	var now = (typeof nowFn === 'function') ? nowFn() : Date.now();
 	clientNegCache[slug] = now;
 	try {
 		if (typeof sessionStorage !== 'undefined') {
@@ -62,9 +62,9 @@ function clearNegative(slug) {
 	} catch (e) {}
 }
 
-function isNegativeCached(slug, serverNegMap) {
+function isNegativeCached(slug, serverNegMap, nowFn) {
 	if (!slug) return false;
-	var now = Date.now();
+	var now = (typeof nowFn === 'function') ? nowFn() : Date.now();
 	if (clientNegCache[slug] && (now - clientNegCache[slug]) < NEG_CACHE_TTL_MS) return true;
 	if (serverNegMap && serverNegMap[slug]) {
 		var srvMs = Number(serverNegMap[slug]) * 1000;
@@ -283,6 +283,17 @@ function floodCutoutAndTrim(imgEl, maxDim) {
 	maxY = Math.min(srcH - 1, maxY + pad);
 	var cw = maxX - minX + 1;
 	var ch = maxY - minY + 1;
+	if (cw < 16 || ch < 16) {
+		return { ok: false, reason: 'fragmented_remnant', opaqueRatio: Number(opaqueRatio.toFixed(2)) };
+	}
+	var bboxFill = postOpaque / Math.max(1, cw * ch);
+	if (bboxFill < 0.12) {
+		return { ok: false, reason: 'fragmented_remnant', bboxFill: Number(bboxFill.toFixed(2)) };
+	}
+	var trimAr = cw / ch;
+	if (trimAr < 0.24 || trimAr > 3.8) {
+		return { ok: false, reason: 'extreme_aspect_ratio', aspectRatio: Number(trimAr.toFixed(2)) };
+	}
 	var outMax = maxDim || MAX_OUT_DIM;
 	var sc = Math.min(1, outMax / Math.max(cw, ch));
 	var tw = Math.max(16, Math.round(cw * sc));
@@ -332,6 +343,8 @@ var DEFINITIVE_MISS_CODES = {
 	no_clean_studio_photo: true,
 	foreground_lost: true,
 	foreground_eroded: true,
+	fragmented_remnant: true,
+	extreme_aspect_ratio: true,
 	encode_failed_or_too_large: true
 };
 
@@ -393,22 +406,33 @@ function autoDiscoverAndSave(opts) {
 	var serverNeg = opts && opts.serverNeg;
 	var force = !!(opts && opts.force);
 	var isCancelled = (opts && opts.isCancelled) || function() { return false; };
+	var nowFn = (opts && typeof opts.nowFn === 'function') ? opts.nowFn : function() { return Date.now(); };
+	var scored = [];
+	var bestScore = 0;
 
 	if (!slug || !modelName || !rpc.discoverIcon || !rpc.saveIcon) {
 		return Promise.resolve({ ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: 'invalid_args' });
 	}
-	if (!force && isNegativeCached(slug, serverNeg)) {
+	if (!force && isNegativeCached(slug, serverNeg, nowFn)) {
 		return Promise.resolve({ ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: 'negative_cached' });
 	}
 
 	function persistNegative(reason) {
-		if (!isDefinitiveMissCode(reason)) return Promise.resolve();
-		markNegative(slug);
-		try {
-			return Promise.resolve(rpc.saveIcon(slug, modelName, '', true)).catch(function() {});
-		} catch (e) {
-			return Promise.resolve();
+		if (!isDefinitiveMissCode(reason)) {
+			return Promise.resolve({ ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: reason, bestScore: bestScore });
 		}
+		return Promise.resolve().then(function() {
+			return rpc.saveIcon(slug, modelName, '', true);
+		}).then(function(negRes) {
+			if (negRes && negRes.success === true) {
+				markNegative(slug, nowFn);
+				return { ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: reason, bestScore: bestScore };
+			}
+			var nCode = (negRes && negRes.code) || 'neg_save_failed';
+			return { ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: nCode, bestScore: bestScore };
+		}).catch(function() {
+			return { ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: 'neg_save_rpc_error', bestScore: bestScore };
+		});
 	}
 
 	return Promise.resolve(rpc.discoverIcon(modelName, force)).then(function(res) {
@@ -419,16 +443,15 @@ function autoDiscoverAndSave(opts) {
 		}
 		var cands = Array.isArray(res.candidates) ? res.candidates.slice(0, 6) : [];
 		if (res.cached_miss || cands.length === 0) {
-			markNegative(slug);
+			markNegative(slug, nowFn);
 			return { ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: res.cached_miss ? 'cached_miss' : 'no_candidates' };
 		}
 
-		var best = null;
 		var thumbFetchErrors = 0;
 		var chain = Promise.resolve();
 		cands.forEach(function(cand) {
 			chain = chain.then(function() {
-				if (isCancelled() || (best && best.score >= 92)) return;
+				if (isCancelled()) return;
 				var url = cand && cand.url;
 				if (!isAllowedThumbnailUrl(url)) return;
 				return loadCandidateThumbnail(url, { isCancelled: isCancelled }).then(function(img) {
@@ -445,7 +468,10 @@ function autoDiscoverAndSave(opts) {
 					var pctx = probe.getContext('2d', { willReadFrequently: true });
 					pctx.drawImage(img, 0, 0, pw, ph);
 					var m = scoreStudioCandidate(pctx.getImageData(0, 0, pw, ph).data, pw, ph);
-					if (!best || m.score > best.score) best = { img: img, url: url, score: m.score, reason: m.reason };
+					if (m.score > bestScore) bestScore = m.score;
+					if (m.score >= minScore) {
+						scored.push({ img: img, url: url, score: m.score, reason: m.reason });
+					}
 				}).catch(function() {
 					thumbFetchErrors++;
 				});
@@ -454,22 +480,41 @@ function autoDiscoverAndSave(opts) {
 
 		return chain.then(function() {
 			if (isCancelled()) return { ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: 'aborted' };
-			if (!best || best.score < minScore) {
+			scored.sort(function(a, b) { return b.score - a.score; });
+			var topCandidates = scored.slice(0, 3);
+			if (topCandidates.length === 0) {
+				scored.length = 0;
 				if (thumbFetchErrors > 0) {
-					return { ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: 'thumb_fetch_failed', bestScore: best ? best.score : 0 };
+					return { ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: 'thumb_fetch_failed', bestScore: bestScore };
 				}
-				return persistNegative('no_clean_studio_photo').then(function() {
-					return { ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: 'no_clean_studio_photo', bestScore: best ? best.score : 0 };
-				});
+				return persistNegative('no_clean_studio_photo');
 			}
-			var cut = floodCutoutAndTrim(best.img, MAX_OUT_DIM);
-			if (!cut.ok) {
-				return persistNegative(cut.reason).then(function() {
-					return { ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: cut.reason };
-				});
+
+			var chosen = null;
+			var chosenCut = null;
+			var lastCutReason = 'no_clean_studio_photo';
+			for (var ti = 0; ti < topCandidates.length; ti++) {
+				var cut = floodCutoutAndTrim(topCandidates[ti].img, MAX_OUT_DIM);
+				if (cut && cut.ok) {
+					chosen = topCandidates[ti];
+					chosenCut = cut;
+					break;
+				}
+				lastCutReason = (cut && cut.reason) || lastCutReason;
+			}
+			// Release temporary image references
+			for (var ri = 0; ri < scored.length; ri++) scored[ri].img = null;
+			scored.length = 0;
+			topCandidates.length = 0;
+
+			if (!chosenCut) {
+				if (thumbFetchErrors > 0) {
+					return { ok: false, cutoutOk: false, savedOk: false, retryable: true, reason: 'thumb_fetch_failed', bestScore: bestScore };
+				}
+				return persistNegative(lastCutReason);
 			}
 			if (isCancelled()) return { ok: false, cutoutOk: true, savedOk: false, retryable: true, reason: 'aborted' };
-			return Promise.resolve(rpc.saveIcon(slug, modelName, cut.dataUrl, false)).then(function(saveRes) {
+			return Promise.resolve(rpc.saveIcon(slug, modelName, chosenCut.dataUrl, false)).then(function(saveRes) {
 				var savedOk = !!(saveRes && saveRes.success === true);
 				if (savedOk) clearNegative(slug);
 				var sCode = savedOk ? 'saved' : ((saveRes && saveRes.code) || 'save_failed');
@@ -479,14 +524,14 @@ function autoDiscoverAndSave(opts) {
 					savedOk: savedOk,
 					retryable: !savedOk,
 					id: slug,
-					score: best.score,
-					dataUrl: cut.dataUrl,
-					width: cut.width,
-					height: cut.height,
+					score: chosen.score,
+					dataUrl: chosenCut.dataUrl,
+					width: chosenCut.width,
+					height: chosenCut.height,
 					reason: sCode
 				};
 			}).catch(function() {
-				return { ok: false, cutoutOk: true, savedOk: false, retryable: true, id: slug, dataUrl: cut.dataUrl, reason: 'save_rpc_error' };
+				return { ok: false, cutoutOk: true, savedOk: false, retryable: true, id: slug, dataUrl: chosenCut.dataUrl, reason: 'save_rpc_error' };
 			});
 		});
 	}).catch(function() {

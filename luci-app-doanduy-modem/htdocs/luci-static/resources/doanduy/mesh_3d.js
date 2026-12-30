@@ -4,7 +4,7 @@
 'require doanduy.mesh_router_matcher as matcher';
 'require doanduy.mesh_cutout as cutout';
 
-var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json?v=r260';
+var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json?v=r261';
 var SAFE_DATAURL_RX = /^data:image\/(webp|png);base64,[A-Za-z0-9+/=]+$/;
 var SAFE_HTTP_URL_RX = /^https?:\/\/[0-9A-Za-z.:\[\]-]+$/;
 var MAX_FLOOR_DEPTH = 6;
@@ -12,6 +12,8 @@ var MAX_CONCURRENT_LOADS = 3;
 var GALLERY_PAGE_SIZE = 16;
 var ZOOM_STEPS = [0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 1.0, 1.15, 1.25];
 var DETAILS_CACHE_MS = 10000;
+var NEG_STATE_TTL_MS = 7200 * 1000;
+var DEFAULT_TELEMETRY_GRACE_MS = 2500;
 
 function ensureStyles() {
 	if (typeof document === 'undefined' || !document.head) return;
@@ -295,6 +297,35 @@ function formatVitalsRamOffload(v) {
 	return ram + ' · ' + off;
 }
 
+function mergeVitalsIdentity(baseBoardName, baseModel, baseName, v, allowLocalFallback, nodeMac) {
+	var bn = String(baseBoardName || '').trim();
+	var md = String(baseModel || '').trim();
+	var nm = String(baseName || '').trim();
+	var validV = null;
+	if (v && typeof v === 'object') {
+		var vMac = String(v._mac || '').trim().toLowerCase();
+		var nMac = String(nodeMac || '').trim().toLowerCase();
+		if (!vMac || !nMac || vMac === nMac) {
+			validV = v;
+		}
+	}
+	if (validV) {
+		var vBn = String(validV.board_name || '').trim();
+		var vBm = String(validV.board_model || '').trim();
+		var vHn = String(validV.hostname || '').trim();
+		if (!bn && vBn && !matcher.isGenericOrEmptyLabel(vBn)) bn = vBn;
+		if (matcher.isGenericOrEmptyLabel(md) && vBm && !matcher.isGenericOrEmptyLabel(vBm)) md = vBm;
+		if (matcher.isGenericOrEmptyLabel(nm) && vHn && !matcher.isGenericOrEmptyLabel(vHn)) nm = vHn;
+	}
+	return {
+		boardName: bn,
+		model: md || allowLocalFallback || '',
+		name: nm,
+		vitals: validV,
+		hasVitals: !!validV
+	};
+}
+
 function normalizeTopology(st, fleetVitals) {
 	var vitalsMap = (fleetVitals && typeof fleetVitals === 'object') ? fleetVitals : {};
 	if (!st || st.success === false) return { nodes: [], edges: [], floors: [] };
@@ -306,10 +337,47 @@ function normalizeTopology(st, fleetVitals) {
 	var currentIp = rawLocalIp || '__local__';
 	var masterIp = rawMasterIp || (role === 'node' ? '__master__' : currentIp);
 	var isSearching = !!st.searching;
+	var isAutoIdle = !!st.auto_idle;
 	var isR1Tunnel = !!st.r1_lan_tunnel_active;
-	var isEnabled = (!!st.enabled && !st.auto_idle && role !== 'standalone') || isR1Tunnel;
+	var hasExplicitCfgEn = (st.cfg_enabled !== undefined && st.cfg_enabled !== null);
+	var rawCfgEn = hasExplicitCfgEn ? st.cfg_enabled : st.enabled;
+	var isCfgOff = (String(st.cfg_mode || '') === 'standalone') ||
+		(hasExplicitCfgEn && (rawCfgEn === false || rawCfgEn === 0 || rawCfgEn === '0')) ||
+		(!hasExplicitCfgEn && !isAutoIdle && !isR1Tunnel && (rawCfgEn === false || rawCfgEn === 0 || rawCfgEn === '0'));
+	var cfgEnabled = !isCfgOff;
+	var isEnabled = (cfgEnabled && !isAutoIdle && role !== 'standalone') || isR1Tunnel;
+
+	if (!cfgEnabled && !isR1Tunnel) {
+		var saV = vitalsMap[currentIp] || null;
+		var saId = mergeVitalsIdentity(st.board_name || '', st.board_model || '', st.local_name || '', saV, 'Router DOANDUY', st.local_mac || '');
+		var saNode = {
+			ip: currentIp,
+			parentIp: '',
+			depth: 0,
+			isPrimary: false,
+			isStandalone: true,
+			isCurrent: true,
+			isSearching: false,
+			isActive: true,
+			roleText: 'ROUTER ĐỘC LẬP (KHÔNG MESH)',
+			model: saId.model,
+			name: saId.name,
+			mac: st.local_mac || '',
+			boardName: saId.boardName,
+			hasVitals: saId.hasVitals,
+			isRemoteMaster: false,
+			signal: '',
+			tq: 0,
+			donorSlotId: 0,
+			relayAp: false,
+			vitals: saId.vitals
+		};
+		return { nodes: [saNode], edges: [], floors: [[saNode]] };
+	}
 
 	if (role === 'searching_node' && peers.length === 0) {
+		var selfV = vitalsMap[currentIp] || null;
+		var selfId = mergeVitalsIdentity(st.board_name || '', st.board_model || '', st.local_name || '', selfV, 'Router DOANDUY', st.local_mac || '');
 		var selfNode = {
 			ip: currentIp,
 			parentIp: '',
@@ -319,21 +387,33 @@ function normalizeTopology(st, fleetVitals) {
 			isSearching: true,
 			isActive: true,
 			roleText: 'ĐANG DÒ MESH',
-			model: st.board_model || 'Router DOANDUY',
-			name: st.local_name || '',
+			model: selfId.model,
+			name: selfId.name,
 			mac: st.local_mac || '',
-			boardName: st.board_name || '',
+			boardName: selfId.boardName,
+			hasVitals: selfId.hasVitals,
 			isRemoteMaster: false,
 			signal: '',
 			tq: 0,
 			donorSlotId: 0,
 			relayAp: false,
-			vitals: vitalsMap[currentIp] || null
+			vitals: selfId.vitals
 		};
 		return { nodes: [selfNode], edges: [], floors: [[selfNode]] };
 	}
 
 	var rootIp = (role === 'node') ? masterIp : currentIp;
+	var isRootRemoteMaster = (role === 'node' && rootIp !== currentIp);
+	var rootMac = (role === 'node') ? '' : (st.local_mac || '');
+	var rootV = vitalsMap[rootIp] || null;
+	var rootId = mergeVitalsIdentity(
+		isRootRemoteMaster ? '' : (st.board_name || ''),
+		(role === 'node' ? st.master_model : st.board_model) || '',
+		(role === 'node' ? st.master_name : st.local_name) || '',
+		rootV,
+		'Router Chính',
+		rootMac
+	);
 	var byIp = Object.create(null);
 
 	byIp[rootIp] = {
@@ -345,16 +425,17 @@ function normalizeTopology(st, fleetVitals) {
 		isSearching: isSearching && peers.length === 0,
 		isActive: isEnabled || !!st.has_internet,
 		roleText: 'ROUTER CHÍNH',
-		model: (role === 'node' ? st.master_model : st.board_model) || 'Router Chính',
-		name: (role === 'node' ? st.master_name : st.local_name) || '',
-		mac: (role === 'node') ? '' : (st.local_mac || ''),
-		boardName: (role === 'node') ? '' : (st.board_name || ''),
-		isRemoteMaster: (role === 'node' && rootIp !== currentIp),
+		model: rootId.model,
+		name: rootId.name,
+		mac: rootMac,
+		boardName: rootId.boardName,
+		hasVitals: rootId.hasVitals,
+		isRemoteMaster: isRootRemoteMaster,
 		signal: '',
 		tq: 0,
 		donorSlotId: 0,
 		relayAp: false,
-		vitals: vitalsMap[rootIp] || null
+		vitals: rootId.vitals
 	};
 
 	var sortedPeers = peers.slice().sort(function(a, b) {
@@ -364,6 +445,8 @@ function normalizeTopology(st, fleetVitals) {
 		if (!p || !p.ip) return;
 		var pip = String(p.ip);
 		if (pip === rootIp || byIp[pip]) return;
+		var pv = vitalsMap[pip] || null;
+		var pId = mergeVitalsIdentity(p.board_name || '', p.model || '', p.name || '', pv, 'Router Phụ', p.mac || '');
 		byIp[pip] = {
 			ip: pip,
 			rawParent: p.parent_ip ? String(p.parent_ip) : rootIp,
@@ -373,20 +456,23 @@ function normalizeTopology(st, fleetVitals) {
 			isSearching: false,
 			isActive: true,
 			roleText: 'ROUTER PHỤ',
-			model: p.model || 'Router Phụ',
-			name: p.name || '',
+			model: pId.model,
+			name: pId.name,
 			mac: p.mac || '',
-			boardName: p.board_name || '',
+			boardName: pId.boardName,
+			hasVitals: pId.hasVitals,
 			isRemoteMaster: false,
 			signal: p.signal || '',
 			tq: Number(p.tq || 0),
 			donorSlotId: Number(p.donor_slot_id || 0),
 			relayAp: !!p.relay_ap,
-			vitals: vitalsMap[pip] || null
+			vitals: pId.vitals
 		};
 	});
 
 	if (role === 'node' && sortedPeers.length === 0 && currentIp !== rootIp && !byIp[currentIp]) {
+		var curV = vitalsMap[currentIp] || null;
+		var curId = mergeVitalsIdentity(st.board_name || '', st.board_model || '', st.local_name || '', curV, 'Router Phụ', st.local_mac || '');
 		byIp[currentIp] = {
 			ip: currentIp,
 			rawParent: rootIp,
@@ -396,16 +482,17 @@ function normalizeTopology(st, fleetVitals) {
 			isSearching: false,
 			isActive: false,
 			roleText: 'ROUTER PHỤ',
-			model: st.board_model || 'Router Phụ',
-			name: st.local_name || '',
+			model: curId.model,
+			name: curId.name,
 			mac: st.local_mac || '',
-			boardName: st.board_name || '',
+			boardName: curId.boardName,
+			hasVitals: curId.hasVitals,
 			isRemoteMaster: false,
 			signal: isR1Tunnel ? 'L2 Tunnel (chưa thông)' : 'Chờ kết nối',
 			tq: 0,
 			donorSlotId: Number(st.donor_slot_id || 0),
 			relayAp: false,
-			vitals: vitalsMap[currentIp] || null
+			vitals: curId.vitals
 		};
 	}
 
@@ -512,6 +599,9 @@ function createController(opts) {
 	var active = false;
 	var destroyed = false;
 	var initialized = false;
+	var catalogReady = false;
+	var nowFn = (opts && typeof opts.nowFn === 'function') ? opts.nowFn : function() { return Date.now(); };
+	var telemetryGraceMs = (opts && opts.telemetryGraceMs !== undefined) ? Math.max(0, Number(opts.telemetryGraceMs) || 0) : DEFAULT_TELEMETRY_GRACE_MS;
 	var manifest = null;
 	var customMeta = Object.create(null);
 	var overridesMap = Object.create(null);
@@ -521,6 +611,8 @@ function createController(opts) {
 	var loadQueue = [];
 	var activeLoads = 0;
 	var discoveryState = Object.create(null);
+	var firstSeenFallbackAt = Object.create(null);
+	var graceTimers = Object.create(null);
 	var nodeGenSeq = 1;
 	var lastTopoSig = '';
 	var lastEdgeSig = '';
@@ -639,31 +731,43 @@ function createController(opts) {
 	}
 
 	function fitZoom() {
-		var topoW = Math.max(520, maxRowNodes * 218 + 40);
+		var minTopoW = Math.max(680, maxRowNodes * 218 + 40);
 		var availW = Math.max(240, (scrollerEl.clientWidth || 720) - 16);
-		if (availW >= topoW) {
-			sceneNatW = Math.max(680, Math.round(availW - 12));
+		if (availW >= minTopoW) {
+			sceneNatW = Math.max(minTopoW, Math.min(Math.round(availW - 12), Math.max(880, minTopoW + 160)));
 		} else {
-			sceneNatW = Math.max(680, topoW);
+			sceneNatW = minTopoW;
 		}
 		sceneEl.style.minWidth = sceneNatW + 'px';
 		sceneEl.style.width = sceneNatW + 'px';
 		var natH = Math.max(220, sceneEl.offsetHeight || sceneNatH || 300);
 		var scaleW = availW / sceneNatW;
 		var scaleH = 1.15;
-		if (typeof window !== 'undefined' && Number(window.innerHeight) > 240) {
-			var vh = Number(window.innerHeight);
-			var scRect = scrollerEl.getBoundingClientRect ? scrollerEl.getBoundingClientRect() : null;
-			var topUsed = (scRect && typeof scRect.top === 'number' && scRect.top >= 0 && scRect.top < vh * 0.65) ? scRect.top : 130;
-			var bottomReserve = selectedIp ? 220 : 115;
-			var availH = Math.max(220, vh - topUsed - bottomReserve);
-			scaleH = availH / natH;
+		var isOuterFs = !!(opts && typeof opts.isOuterFullscreen === 'function' && opts.isOuterFullscreen());
+		var inAnyFs = isOuterFs || isFsFallback || (typeof document !== 'undefined' && document.fullscreenElement === rootEl);
+		if (inAnyFs) {
+			var stageBudgetH = (isOuterFs && opts && typeof opts.getFullscreenStageHeight === 'function')
+				? Number(opts.getFullscreenStageHeight() || 0)
+				: ((typeof window !== 'undefined' && Number(window.innerHeight) > 240) ? Number(window.innerHeight) - 36 : 0);
+			if (stageBudgetH > 0) {
+				var hudReserve = 78 + (selectedIp ? 210 : 24);
+				var availH = Math.max(220, stageBudgetH - hudReserve);
+				scaleH = availH / natH;
+			}
 		}
 		var fit = Math.max(0.35, Math.min(1.15, Math.round(Math.min(scaleW, scaleH, 1.15) * 100) / 100));
 		applyZoomInternal(fit);
 	}
 
+	function syncOuterFullscreenUi(isOn) {
+		btnFullscreen.textContent = isOn ? '✕' : '⛶';
+	}
+
 	function toggleFullscreen() {
+		if (opts && typeof opts.onToggleFullscreen === 'function') {
+			opts.onToggleFullscreen();
+			return;
+		}
 		if (typeof document !== 'undefined' && document.fullscreenElement === rootEl) {
 			if (document.exitFullscreen) document.exitFullscreen().catch(function() {});
 			return;
@@ -694,8 +798,14 @@ function createController(opts) {
 
 	function onKeyDown(ev) {
 		if (!ev || ev.key !== 'Escape') return;
-		if (isFsFallback) toggleFullscreen();
-		else if (selectedIp) closeInspector();
+		if (opts && typeof opts.isModalOpen === 'function' && opts.isModalOpen()) return;
+		if (isFsFallback) {
+			ev._ddMeshHandled = true;
+			toggleFullscreen();
+		} else if (selectedIp) {
+			ev._ddMeshHandled = true;
+			closeInspector();
+		}
 	}
 
 	function onFsChange() {
@@ -808,34 +918,83 @@ function createController(opts) {
 		}, isStale);
 	}
 
+	function clearGraceTimer(key) {
+		if (graceTimers[key]) {
+			clearTimeout(graceTimers[key]);
+			delete graceTimers[key];
+		}
+	}
+
+	function clearAllGraceTimers() {
+		var ks = Object.keys(graceTimers);
+		for (var i = 0; i < ks.length; i++) clearGraceTimer(ks[i]);
+	}
+
 	function applySlugResultToMatchingNodes(slug, res, model) {
 		var ips = Object.keys(domNodes);
+		var anyApplied = false;
 		for (var i = 0; i < ips.length; i++) {
-			var r = domNodes[ips[i]];
+			var ip = ips[i];
+			var r = domNodes[ip];
 			if (!r || r.discoverySlug !== slug) continue;
 			if (r.autoBadge) r.autoBadge.style.display = 'none';
+			var curNode = lastNodesByIp[ip];
+			if (!curNode) continue;
+			var curRes = resolveRouterMeta(curNode);
+			if (curRes.isOverride || (!curRes.isCustom && curRes.matchedBy !== 'fallback')) continue;
 			if (res && res.cutoutOk && res.dataUrl && SAFE_DATAURL_RX.test(res.dataUrl)) {
-				applyImageToNode(ips[i], res.dataUrl, res.savedOk, slug, r.gen, 2);
+				applyImageToNode(ip, res.dataUrl, res.savedOk, slug, r.gen, 2);
+				anyApplied = true;
 			}
 		}
 		if (res && res.savedOk && res.dataUrl && SAFE_DATAURL_RX.test(res.dataUrl)) {
 			customMeta[slug] = { slug: slug, model: model };
 			assetCache['cust:' + slug] = res.dataUrl;
 		}
+		return anyApplied;
+	}
+
+	function hasEligibleAutoNodeForSlug(slug) {
+		var ips = Object.keys(lastNodesByIp);
+		for (var i = 0; i < ips.length; i++) {
+			var nd = lastNodesByIp[ips[i]];
+			if (!nd) continue;
+			var curRes = resolveRouterMeta(nd);
+			if (curRes.isOverride || !curRes.needsAutoFetch) continue;
+			var ndSlug = matcher.slugifyModel(curRes.discoveryModel || nd.model || '');
+			if (ndSlug === slug) return true;
+		}
+		return false;
 	}
 
 	function maybeAutoDiscover(node, resolved, rec, forceManual) {
 		var rawModel = forceManual ? (node.model || '') : (resolved.discoveryModel || '');
 		if (!forceManual && !resolved.needsAutoFetch) return;
+		if (!forceManual && !catalogReady) return;
 		var slug = matcher.slugifyModel(rawModel);
 		if (!slug) return;
-		if (!forceManual && cutout.isNegativeCached(slug, serverNeg)) return;
+		var gKey = getOverrideKeyForNode(node) || String(node.ip || slug);
+		if (!forceManual && !node.hasVitals && telemetryGraceMs > 0) {
+			if (!firstSeenFallbackAt[gKey]) firstSeenFallbackAt[gKey] = nowFn();
+			var elapsed = nowFn() - firstSeenFallbackAt[gKey];
+			if (elapsed < telemetryGraceMs) {
+				if (!graceTimers[gKey]) {
+					graceTimers[gKey] = setTimeout(function() {
+						delete graceTimers[gKey];
+						if (active && !destroyed && lastState) update(lastState, lastVitals, false);
+					}, Math.max(10, telemetryGraceMs - elapsed));
+				}
+				return;
+			}
+		}
+		clearGraceTimer(gKey);
+		if (!forceManual && cutout.isNegativeCached(slug, serverNeg, nowFn)) return;
 		rec.discoverySlug = slug;
 		var ds = discoveryState[slug];
-		var now = Date.now();
+		var now = nowFn();
 		if (ds && !forceManual) {
-			if (ds.status === 'done') return;
-			if (ds.status === 'retry' && now < ds.retryAt) return;
+			if (ds.status === 'saved' && customMeta[slug]) return;
+			if ((ds.status === 'retry' || ds.status === 'neg') && now < ds.retryAt) return;
 			if (ds.status === 'inflight') {
 				if (rec.autoBadge) rec.autoBadge.style.display = 'inline-block';
 				return;
@@ -849,26 +1008,28 @@ function createController(opts) {
 			model: rawModel,
 			serverNeg: serverNeg,
 			force: !!forceManual,
-			isCancelled: function() { return destroyed; },
+			nowFn: nowFn,
+			isCancelled: function() { return destroyed || (!forceManual && !hasEligibleAutoNodeForSlug(slug)); },
 			rpc: {
 				discoverIcon: rpc.discoverIcon,
 				saveIcon: rpc.saveIcon
 			}
 		}).then(function(res) {
 			if (destroyed) return;
+			var doneNow = nowFn();
 			if (res && res.cutoutOk && res.savedOk) {
 				delete serverNeg[slug];
-				discoveryState[slug] = { status: 'done', retryAt: 0 };
+				discoveryState[slug] = { status: 'saved', retryAt: 0 };
 			} else if (res && res.retryable) {
-				discoveryState[slug] = { status: 'retry', retryAt: Date.now() + 60000 };
+				discoveryState[slug] = { status: 'retry', retryAt: doneNow + 60000 };
 			} else {
-				discoveryState[slug] = { status: 'done', retryAt: 0 };
+				discoveryState[slug] = { status: 'neg', retryAt: doneNow + NEG_STATE_TTL_MS };
 			}
 			applySlugResultToMatchingNodes(slug, res, rawModel);
 			if (selectedIp === node.ip) syncOpenInspectorLive();
 		}).catch(function() {
 			if (destroyed) return;
-			discoveryState[slug] = { status: 'retry', retryAt: Date.now() + 60000 };
+			discoveryState[slug] = { status: 'retry', retryAt: nowFn() + 60000 };
 			applySlugResultToMatchingNodes(slug, null, rawModel);
 		});
 		discoveryState[slug] = { status: 'inflight', retryAt: 0, promise: p };
@@ -962,6 +1123,7 @@ function createController(opts) {
 				serverNeg = (custRes.neg && typeof custRes.neg === 'object') ? custRes.neg : Object.create(null);
 				overridesMap = (custRes.overrides && typeof custRes.overrides === 'object') ? custRes.overrides : Object.create(null);
 			}
+			catalogReady = true;
 			var count = Array.isArray(manifest.devices) ? manifest.devices.length : 0;
 			hudStatusEl.textContent = count > 0
 				? ('Kho ' + count + ' mẫu thật • Bấm Router để xem Client / Đổi hình')
@@ -1712,7 +1874,7 @@ function createController(opts) {
 				title: 'Nháy đèn LED 15 giây để nhận diện vị trí router',
 				click: function() { onNodeAction(realIp, 'locate_led'); }
 			}, ['💡 Đèn']));
-			if (!node.isPrimary) {
+			if (!node.isPrimary && !node.isStandalone && !node.isSearching) {
 				actionBtns.push(E('button', {
 					type: 'button', class: 'dd-m3d-btn is-danger',
 					title: 'Khởi động lại riêng Node phụ này',
@@ -1793,11 +1955,29 @@ function createController(opts) {
 		var topo = normalizeTopology(st, fleetVitals);
 		currentEdges = topo.edges;
 		lastNodesByIp = Object.create(null);
-		for (var ni0 = 0; ni0 < topo.nodes.length; ni0++) lastNodesByIp[topo.nodes[ni0].ip] = topo.nodes[ni0];
+		var resolvedByIp = Object.create(null);
+		var activeGraceKeys = Object.create(null);
+		for (var ni0 = 0; ni0 < topo.nodes.length; ni0++) {
+			var tn0 = topo.nodes[ni0];
+			lastNodesByIp[tn0.ip] = tn0;
+			resolvedByIp[tn0.ip] = resolveRouterMeta(tn0);
+			if (resolvedByIp[tn0.ip].needsAutoFetch && !resolvedByIp[tn0.ip].isOverride && !tn0.hasVitals) {
+				activeGraceKeys[getOverrideKeyForNode(tn0) || String(tn0.ip)] = true;
+			}
+		}
+		var gkList = Object.keys(graceTimers);
+		for (var gki = 0; gki < gkList.length; gki++) {
+			if (!activeGraceKeys[gkList[gki]]) clearGraceTimer(gkList[gki]);
+		}
+		var fkList = Object.keys(firstSeenFallbackAt);
+		for (var fki = 0; fki < fkList.length; fki++) {
+			if (!activeGraceKeys[fkList[fki]] && !graceTimers[fkList[fki]]) delete firstSeenFallbackAt[fkList[fki]];
+		}
 		updateHudChips(st, topo.nodes);
 
 		var sig = topo.nodes.map(function(n) {
-			return [n.ip, n.mac || '', n.parentIp, n.depth, n.model, n.isActive ? 1 : 0, n.isSearching ? 1 : 0, n.donorSlotId, n.relayAp ? 1 : 0].join(':');
+			var r0 = resolvedByIp[n.ip] || {};
+			return [n.ip, n.mac || '', n.parentIp, n.depth, n.roleText || '', n.isPrimary ? 1 : 0, n.model, n.boardName || '', n.name || '', r0.id || '', r0.matchedBy || '', n.isActive ? 1 : 0, n.isSearching ? 1 : 0, n.donorSlotId, n.relayAp ? 1 : 0].join(':');
 		}).join('|') + '|' + (manifest && manifest.devices ? manifest.devices.length : 0);
 
 		var edgeSig = topo.edges.map(function(e) {
@@ -1853,7 +2033,7 @@ function createController(opts) {
 			var rowEl = E('div', { class: 'dd-m3d-row' });
 			for (var ni = 0; ni < fNodes.length; ni++) {
 				var nd = fNodes[ni];
-				var resolved = resolveRouterMeta(nd);
+				var resolved = resolvedByIp[nd.ip] || resolveRouterMeta(nd);
 				var built = buildNodeElement(nd, resolved);
 				domNodes[nd.ip] = built;
 				rowEl.appendChild(built.el);
@@ -1970,6 +2150,7 @@ function createController(opts) {
 	function destroy() {
 		destroyed = true;
 		active = false;
+		clearAllGraceTimers();
 		closeInspector();
 		stopLoop();
 		loadQueue.length = 0;
@@ -2000,6 +2181,8 @@ function createController(opts) {
 		getZoomScale: function() { return zoomScale; },
 		notifyResize: notifyResize,
 		toggleFullscreen: toggleFullscreen,
+		syncOuterFullscreenUi: syncOuterFullscreenUi,
+		hasOpenEscapeTarget: function() { return !!(isFsFallback || selectedIp); },
 		getEdgeGeoms: function() { return edgeGeoms.slice(); },
 		getOverrideKeyForNode: getOverrideKeyForNode,
 		isAnimating: function() { return rafId !== 0; }

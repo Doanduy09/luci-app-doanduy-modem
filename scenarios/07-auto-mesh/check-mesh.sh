@@ -7468,11 +7468,47 @@ let rafSeq = 1;
 const activeRafs = new Set();
 function makeEl(tag, attrs, children) {
   const el = {
-    tag, attrs: attrs || {}, style: {}, dataset: {}, children: [], isConnected: true, offsetParent: {},
-    offsetHeight: 420, clientWidth: 960, value: (attrs && attrs.value) || '',
+    tag, attrs: attrs || {}, style: {}, dataset: {}, children: [], parent: null, isConnected: true, offsetParent: {},
+    offsetWidth: 0, offsetHeight: 420, clientWidth: 960, clientHeight: 720, scrollTop: 0, scrollLeft: 0,
+    value: (attrs && attrs.value) || '',
     className: (attrs && attrs.class) || '', textContent: '', listeners: Object.create(null), focused: false,
-    appendChild(c) { if (c && typeof c === 'object') c.parent = this; this.children.push(c); return c; },
-    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
+    get parentNode() { return this.parent; },
+    set parentNode(p) { this.parent = p; },
+    appendChild(c) {
+      if (c && typeof c === 'object') {
+        if (c.parent && c.parent !== this && typeof c.parent.removeChild === 'function') c.parent.removeChild(c);
+        else if (c.parent === this) { const idx = this.children.indexOf(c); if (idx >= 0) this.children.splice(idx, 1); }
+        c.parent = this;
+      }
+      this.children.push(c);
+      return c;
+    },
+    insertBefore(c, ref) {
+      if (c && typeof c === 'object') {
+        if (c.parent && c.parent !== this && typeof c.parent.removeChild === 'function') c.parent.removeChild(c);
+        else if (c.parent === this) { const oldI = this.children.indexOf(c); if (oldI >= 0) this.children.splice(oldI, 1); }
+        c.parent = this;
+      }
+      const ri = ref ? this.children.indexOf(ref) : -1;
+      if (ri >= 0) this.children.splice(ri, 0, c);
+      else this.children.push(c);
+      return c;
+    },
+    removeChild(c) {
+      const i = this.children.indexOf(c);
+      if (i >= 0) {
+        this.children.splice(i, 1);
+        if (c && typeof c === 'object' && c.parent === this) c.parent = null;
+      }
+      return c;
+    },
+    contains(t) {
+      if (t === this) return true;
+      for (const ch of this.children) {
+        if (ch && typeof ch === 'object' && typeof ch.contains === 'function' && ch.contains(t)) return true;
+      }
+      return false;
+    },
     get firstChild() { return this.children[0] || null; },
     focus() { this.focused = true; },
     getBoundingClientRect() {
@@ -7586,12 +7622,21 @@ for (const sz of [1, 6, 12, 32]) {
     requestAnimationFrame: () => 0,
     cancelAnimationFrame: () => {},
   });
-  const rc = mesh3dRetry.createController({ container: makeEl('div'), rpc: { getIcons: () => Promise.resolve({ success: true, items: {}, neg: {}, overrides: { 'ip:192.168.1.1': { type: 'custom', id: 'evicted_slug' } } }) } });
+  const rc = mesh3dRetry.createController({
+    container: makeEl('div'),
+    nowFn: () => fakeNow,
+    telemetryGraceMs: 2500,
+    rpc: { getIcons: () => Promise.resolve({ success: true, items: {}, neg: {}, overrides: { 'ip:192.168.1.1': { type: 'custom', id: 'evicted_slug' } } }) }
+  });
   const unknownSt = { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'ZZZ-BrandNew-X999', peers: [] };
   rc.setActive(true);
   rc.update(unknownSt, {});
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(discoverCalls, 1, 'Initial discovery must fire once (even with evicted custom override)');
+  assert.equal(discoverCalls, 0, 'Discovery must wait during 2500ms telemetry grace period before firing');
+  fakeNow += 2600;
+  rc.update(unknownSt, {});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(discoverCalls, 1, 'Initial discovery must fire once after grace expires (even with evicted custom override)');
   // Open inspector & gallery and verify page cap <= 16 items
   rc.openInspector('192.168.1.1');
   const findAllByCls = (el, cls, acc) => {
@@ -7884,17 +7929,23 @@ for (const sz of [1, 6, 12, 32]) {
   assert.equal(m3dFull.getOverrideKeyForNode({ ip: '192.168.1.10' }), 'ip:192.168.1.10');
   fullCtrl.destroy();
 
-  // 4.4e 2D tab_mesh.js regression: zero-fabrication missing IP + responsive auto-fullscreen + balanced Exit / ESC + immediate hide/unmount cleanup
+  // 4.4e r261 Default 3D + Body-Portal Fullscreen + 2D drift-free auto-fit + modal ESC priority + cleanup
   const tabBodyClasses = new Set();
   const tabDocListeners = Object.create(null);
   const tabWinListeners = Object.create(null);
   let tabInDom = true;
+  let mockModalOpen = false;
   const tabBody = Object.assign(makeEl('body'), {
-    contains: () => tabInDom,
-    classList: { toggle: (c, on) => on ? tabBodyClasses.add(c) : tabBodyClasses.delete(c), contains: (c) => tabBodyClasses.has(c) }
+    contains(t) { return tabInDom && (t === tabPane || (t && t.parent === tabBody) || tabPane.contains(t)); },
+    classList: {
+      toggle: (c, on) => on ? tabBodyClasses.add(c) : tabBodyClasses.delete(c),
+      contains: (c) => tabBodyClasses.has(c)
+    }
   });
   const tabDoc = {
-    hidden: false, head: makeEl('head'), body: tabBody, getElementById: () => null, createElement: makeEl,
+    hidden: false, head: makeEl('head'), body: tabBody,
+    getElementById: (id) => (id === 'modal_overlay' && mockModalOpen) ? { style: { display: 'block' }, offsetHeight: 400, classList: { contains: () => true } } : null,
+    createElement: makeEl,
     addEventListener: (ev, fn) => { (tabDocListeners[ev] = tabDocListeners[ev] || []).push(fn); },
     removeEventListener: (ev, fn) => { if (tabDocListeners[ev]) tabDocListeners[ev] = tabDocListeners[ev].filter((f) => f !== fn); },
   };
@@ -7913,10 +7964,24 @@ for (const sz of [1, 6, 12, 32]) {
     disconnect() { this.disconnected = true; }
   }
   const m3dActiveEvents = [];
+  let m3dCreated = 0;
+  let m3dUpdates = 0;
   let m3dDestroyed = false;
+  let m3dLastFsUi = null;
   const tabMeshMod = loadLuciMod(path.join(resDir, 'tab_mesh.js'), {
     matcher,
-    mesh3d: { createController: () => ({ setActive(on) { m3dActiveEvents.push(!!on); }, update() {}, notifyResize() {}, destroy() { m3dDestroyed = true; } }) },
+    mesh3d: {
+      createController: () => {
+        m3dCreated++;
+        return {
+          setActive(on) { m3dActiveEvents.push(!!on); },
+          update() { m3dUpdates++; },
+          notifyResize() {},
+          syncOuterFullscreenUi(on) { m3dLastFsUi = !!on; },
+          destroy() { m3dDestroyed = true; }
+        };
+      }
+    },
     rpc: {
       declare: (def) => (..._args) => {
         if (def.method === 'status') return Promise.resolve(mockStatusPayload);
@@ -7934,6 +7999,7 @@ for (const sz of [1, 6, 12, 32]) {
     clearInterval: (id) => { clearedIntervals.push(id); },
     setTimeout: () => 0,
     requestAnimationFrame: (fn) => { fn(); return 0; },
+    cancelAnimationFrame: () => {},
   });
   const tabPane = tabMeshMod.renderPane({});
   const mockParent = makeEl('div');
@@ -7941,46 +8007,78 @@ for (const sz of [1, 6, 12, 32]) {
   tabPane.style.display = 'block';
   await tabPane._onShow();
   await new Promise((r) => setTimeout(r, 15));
-  const meshShell = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-pane-shell'))[0];
+  // R261-01: Default view is 3D with exactly one active controller receiving first status
+  assert.equal(m3dCreated, 1, 'Default view must create exactly 1 3D controller on first show');
+  assert.equal(m3dActiveEvents[m3dActiveEvents.length - 1], true, 'Default 3D controller must be active on first show');
+  assert.ok(m3dUpdates >= 1, 'Default 3D controller must receive first status payload');
+  assert.equal(m3dLastFsUi, true, 'Hosted 3D controller must sync fullscreen UI state');
+  // Portal check: while fullscreen & visible, meshShell moves directly into document.body (single instance!)
+  const countShells = (root) => findAll(root, (e) => hasCls(e, 'dd-mesh-pane-shell')).length;
+  const meshShell = findAll(tabBody, (e) => hasCls(e, 'dd-mesh-pane-shell'))[0];
   assert.ok(meshShell && hasCls(meshShell, 'is-fullscreen'), 'Entering Mesh tab must open fullscreen overlay');
+  assert.equal(meshShell.parentNode, tabBody, 'Fullscreen meshShell must portal to document.body to escape Argon sidebar');
+  assert.equal(countShells(tabPane), 0, 'Original tabPane must not hold duplicate meshShell while portaled');
   assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Fullscreen Mesh must lock background scroll');
-  const exitBtn = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-btn-fs'))[0];
+  const exitBtn = findAll(meshShell, (e) => hasCls(e, 'dd-mesh-btn-fs'))[0];
   assert.ok(exitBtn && textOf(exitBtn).includes('Thoát toàn màn hình'), 'Fullscreen Mesh must display Exit button');
-  const tree2dText = textOf(tabPane);
+  // R261-02: Switch explicitly to 2D Cây and confirm status refresh stays on 2D
+  findAll(meshShell, (e) => e.tag === 'button' && textOf(e).includes('2D Cây'))[0].attrs.click();
+  assert.equal(m3dActiveEvents[m3dActiveEvents.length - 1], false, 'Switching to 2D must deactivate 3D controller');
+  const tree2dText = textOf(meshShell);
   assert.ok(tree2dText.includes('JDCloud RE-SS-01') && tree2dText.includes('—'), '2D missing IP must render —');
   assert.ok(!tree2dText.includes('192.168.1.1'), '2D missing local_ip must not fabricate 192.168.1.1');
   assert.ok(!tree2dText.includes('__local__') && !tree2dText.includes('__master__'), '2D internal keys must never leak');
-  assert.equal(findAll(tabPane, (e) => e.tag === 'a' && String(e.attrs && e.attrs.href || '').startsWith('http://')).length, 0, 'Missing IP must produce no http:// link');
-  assert.equal(findAll(tabPane, (e) => e.tag === 'button' && textOf(e).includes('Đèn')).length, 0, 'Missing IP must produce no node action button');
+  assert.equal(findAll(meshShell, (e) => e.tag === 'a' && String(e.attrs && e.attrs.href || '').startsWith('http://')).length, 0, 'Missing IP must produce no http:// link');
+  assert.equal(findAll(meshShell, (e) => e.tag === 'button' && textOf(e).includes('Đèn')).length, 0, 'Missing IP must produce no node action button');
+  // R261-03: Exit/Re-enter restores meshShell cleanly into tabPane and back to body (20x loop)
   exitBtn.attrs.click();
   assert.ok(!hasCls(meshShell, 'is-fullscreen'), 'Clicking Exit must leave fullscreen');
+  assert.equal(meshShell.parentNode, tabPane, 'Exiting fullscreen must restore meshShell into tabPane');
   assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'Exiting fullscreen must unlock body scroll');
   assert.ok(textOf(exitBtn).includes('Toàn màn hình'), 'Inline mode button must switch to enter fullscreen');
+  for (let rep = 0; rep < 10; rep++) {
+    exitBtn.attrs.click();
+    assert.equal(meshShell.parentNode, tabBody);
+    exitBtn.attrs.click();
+    assert.equal(meshShell.parentNode, tabPane);
+  }
+  // R261-06: Open LuCI modal takes ESC priority over Mesh fullscreen
   exitBtn.attrs.click();
   assert.ok(hasCls(meshShell, 'is-fullscreen'), 'Clicking enter button must re-enter fullscreen');
+  mockModalOpen = true;
   for (const fn of (tabDocListeners.keydown || [])) fn({ key: 'Escape' });
-  assert.ok(!hasCls(meshShell, 'is-fullscreen'), 'ESC must exit Mesh fullscreen');
+  assert.ok(hasCls(meshShell, 'is-fullscreen'), 'ESC must yield to open LuCI modal_overlay');
+  mockModalOpen = false;
+  for (const fn of (tabDocListeners.keydown || [])) fn({ key: 'Escape' });
+  assert.ok(!hasCls(meshShell, 'is-fullscreen'), 'ESC must exit Mesh fullscreen when no modal is open');
+  assert.equal(meshShell.parentNode, tabPane, 'ESC exit must restore meshShell into tabPane');
   assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'ESC exit must unlock body scroll');
-  // 2D Auto Vừa Khung scaling test (wide tree inside narrow 420x680 viewport)
-  const btn2dAuto = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-2d-zbtn') && textOf(e).includes('Auto vừa khung'))[0];
+  // R261-04 & R261-07: 2D Auto Vừa Khung scaling test (wide tree inside narrow 420x680 viewport, scroll-invariant)
+  const btn2dAuto = findAll(meshShell, (e) => hasCls(e, 'dd-mesh-2d-zbtn') && textOf(e).includes('Auto vừa khung'))[0];
   assert.ok(btn2dAuto && hasCls(btn2dAuto, 'is-active'), '2D Auto vừa khung button must be active by default');
-  const treeStage2d = findAll(tabPane, (e) => hasCls(e, 'dd-tree-stage'))[0];
-  const treeEl2d = findAll(tabPane, (e) => hasCls(e, 'dd-tree'))[0];
+  const treeStage2d = findAll(meshShell, (e) => hasCls(e, 'dd-tree-stage'))[0];
+  const treeEl2d = findAll(meshShell, (e) => hasCls(e, 'dd-tree'))[0];
   treeStage2d.clientWidth = 420;
-  treeEl2d.scrollWidth = 1200;
-  treeEl2d.scrollHeight = 760;
+  treeEl2d.offsetWidth = 1200;
+  treeEl2d.offsetHeight = 760;
   btn2dAuto.attrs.click();
   const tfMatch = String(treeEl2d.style.transform || '').match(/scale\(([\d.]+)\)/);
   assert.ok(tfMatch && Number(tfMatch[1]) < 0.5 && Number(tfMatch[1]) >= 0.35, 'Wide 2D tree in 420x680 viewport must auto-scale < 0.5, got ' + treeEl2d.style.transform);
-  const btn2dMinus = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-2d-zbtn') && textOf(e) === '−')[0];
+  // Inline auto-fit ignores getBoundingClientRect().top (scrollY invariance)
+  const inlineScaleA = treeEl2d.style.transform;
+  treeStage2d.getBoundingClientRect = () => ({ top: 320 });
+  btn2dAuto.attrs.click();
+  assert.equal(treeEl2d.style.transform, inlineScaleA, 'Inline 2D fit must be invariant to scroll position');
+  const btn2dMinus = findAll(meshShell, (e) => hasCls(e, 'dd-mesh-2d-zbtn') && textOf(e) === '−')[0];
   btn2dMinus.attrs.click();
   assert.ok(!hasCls(btn2dAuto, 'is-active'), 'Manual 2D zoom must disable auto-fit highlight');
   btn2dAuto.attrs.click();
   assert.ok(hasCls(btn2dAuto, 'is-active'), 'Clicking 2D Auto vừa khung must restore auto-fit');
 
-  // Immediate hide cleanup (without waiting for 5s poll timer)
+  // R261-05: Immediate hide & unmount cleanup while portaled (no orphan shell, lock, listeners or observers)
   await tabPane._onShow();
-  findAll(tabPane, (e) => e.tag === 'button' && textOf(e).includes('3D Thực Tế'))[0].attrs.click();
+  findAll(meshShell, (e) => e.tag === 'button' && textOf(e).includes('3D Thực Tế'))[0].attrs.click();
+  assert.equal(meshShell.parentNode, tabBody, 'Re-opened fullscreen shell must portal to body');
   assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Re-opening Mesh must lock scroll');
   const styleObs = mockObservers.find((o) => o.target === tabPane);
   const mountObs = mockObservers.find((o) => o.target === tabBody);
@@ -7988,20 +8086,407 @@ for (const sz of [1, 6, 12, 32]) {
   assert.ok(mountObs.opts && mountObs.opts.childList === true && mountObs.opts.subtree === true, 'Mount observer must observe document.body subtree for ancestor removal');
   tabPane.style.display = 'none';
   styleObs.cb();
+  assert.equal(meshShell.parentNode, tabPane, 'Hiding Mesh tab must immediately return portaled shell to tabPane');
   assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'Hiding Mesh tab must immediately unlock body scroll');
   assert.equal(m3dActiveEvents[m3dActiveEvents.length - 1], false, 'Hiding Mesh tab must immediately deactivate 3D controller');
-  // Immediate unmount cleanup on ancestor removal (without waiting for 5s poll timer)
   tabPane.style.display = 'block';
   styleObs.cb();
+  assert.equal(meshShell.parentNode, tabBody, 'Showing fullscreen Mesh tab again must re-portal shell to body');
   assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Showing fullscreen Mesh tab again must restore scroll lock');
   tabInDom = false;
   mountObs.cb([{ type: 'childList', removedNodes: [mockParent] }]);
+  assert.equal(countShells(tabBody), 0, 'Unmounting Mesh tab while portaled must remove shell from document.body');
   assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'Removing ancestor containing Mesh tab must immediately unlock body scroll');
   assert.equal(m3dDestroyed, true, 'Unmounting Mesh tab must immediately destroy 3D controller');
   assert.equal(clearedIntervals.length, 1, 'Unmounting Mesh tab must clear poll interval immediately');
   assert.equal((tabDocListeners.keydown || []).length, 0, 'Unmounting Mesh tab must remove keydown listener immediately');
   assert.equal((tabWinListeners.resize || []).length, 0, 'Unmounting Mesh tab must remove window resize listener immediately');
   assert.equal(styleObs.disconnected && mountObs.disconnected, true, 'Both observers must disconnect on cleanup');
+
+  // R261-08..R261-13: 3-pass matcher ambiguity guards, compound brands, firmware cleaning, OEM aliases & brand conflict guard
+  assert.equal(matcher.resolveRouter({ model: 'Cudy M3000 v2 with Motorcomm YT8821 (OpenWrt U-Boot layout)' }, manifest, {}).id, 'cudy_m3000');
+  assert.equal(matcher.resolveRouter({ model: 'Cudy M3000 v2 with Motorcomm YT8821 (OpenWrt U-Boot layout)' }, manifest, {}).socVerified, false);
+  assert.equal(matcher.resolveRouter({ model: 'Cudy P2 v2' }, manifest, {}).matchedBy, 'fallback', 'Ambiguous Cudy P2 v2 must not pick arbitrary revision');
+  assert.equal(matcher.resolveRouter({ model: 'Cudy P2 v2' }, manifest, {}).socVerified, false);
+  assert.equal(matcher.resolveRouter({ model: 'GL.iNet GL-MT3600BE' }, manifest, {}).id, 'gl_inet_gl_mt3600be_beryl_7');
+  assert.equal(matcher.resolveRouter({ board_name: 'glinet,gl-mt3600be' }, manifest, {}).id, 'gl_inet_gl_mt3600be_beryl_7');
+  assert.equal(matcher.resolveRouter({ board_name: 'tplink,xx230v' }, manifest, {}).id, 'tp_link_xx230v');
+  assert.equal(matcher.resolveRouter({ model: 'JDCloud RE-SS-01' }, manifest, { jdcloud_re_ss_01: { model: 'Old Approx' } }).matchedBy, 'model_exact', 'Pass 1 exact match must beat approximate custom_cache');
+  assert.equal(matcher.resolveRouter({ model: 'ASUS Unknown X99', name: 'Cudy WR3000' }, manifest, {}).matchedBy, 'fallback', 'Brand conflict guard must block cross-brand hostname fallback');
+  assert.equal(matcher.resolveRouter({ board_name: 'cudy,m3000-v1', model: 'Cudy M3000 v2' }, manifest, {}).socVerified, false, 'Contradictory revision must suppress socVerified');
+
+  // R261-09, R261-10, R261-11, R261-17, R261-18: Delayed board_name invalidation, grace abort, 2h neg TTL, stale discovery guard
+  let r261Now = 5000000;
+  let r261Disc = 0;
+  let resolveLateDisc = null;
+  const r261M3d = loadLuciMod(path.join(resDir, 'mesh_3d.js'), {
+    matcher,
+    cutout: Object.assign({}, cutout, {
+      autoDiscoverAndSave: (o) => {
+        r261Disc++;
+        if (r261Disc === 1) return new Promise((res) => { resolveLateDisc = () => res({ ok: true, cutoutOk: true, savedOk: true, dataUrl: sampleDataUrl }); });
+        return Promise.resolve({ ok: false, cutoutOk: false, savedOk: false, retryable: false, reason: 'no_candidates' });
+      }
+    }),
+    E: makeEl, document: mkDoc,
+    window: { devicePixelRatio: 1, innerHeight: 900, addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false }) },
+    fetch: (u) => String(u).includes('manifest.json') ? Promise.resolve({ ok: true, json: () => Promise.resolve(manifest) }) : Promise.resolve({ ok: true, json: () => Promise.resolve({ dataUrl: sampleDataUrl }) }),
+    requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+  });
+  const r261Ctrl = r261M3d.createController({
+    container: makeEl('div'),
+    nowFn: () => r261Now,
+    telemetryGraceMs: 2500,
+    rpc: { getIcons: () => Promise.resolve({ success: true, items: {}, neg: {}, overrides: {} }) }
+  });
+  const r261St = { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'Custom Mystery Box', peers: [] };
+  r261Ctrl.setActive(true);
+  await new Promise((r) => setTimeout(r, 15));
+  r261Ctrl.update(r261St, {});
+  assert.equal(r261Disc, 0, 'Must defer online discovery during grace');
+  // R261-09 & R261-11: Delayed board_name resolves node during grace -> 0 discovery calls & Inspector updates!
+  r261Ctrl.openInspector('192.168.1.1');
+  r261Ctrl.update(r261St, { '192.168.1.1': { board_name: 'glinet,gl-mt3600be', cpu_pct: 10 } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(r261Disc, 0, 'Delayed board_name resolving to catalog during grace must fire 0 online discovery calls');
+  assert.ok(textOf(r261Ctrl.element).includes('GL-MT3600BE'), 'Delayed board_name must invalidate topology signature and update Inspector');
+  // R261-10 & R261-18: Legacy peer triggers discovery after grace; becomes overridden while inflight -> stale image ignored
+  const peerSt = { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-SS-01', peers: [{ ip: '192.168.1.50', parent_ip: '192.168.1.1', model: 'BrandX Rare 900' }] };
+  r261Ctrl.update(peerSt, {});
+  r261Now += 3000;
+  r261Ctrl.update(peerSt, {});
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(r261Disc, 1, 'Legacy peer without board fields must trigger discovery once after grace');
+  // Remove peer before discovery resolves
+  r261Ctrl.update({ success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-SS-01', peers: [] }, {});
+  resolveLateDisc();
+  await new Promise((r) => setTimeout(r, 15));
+  // R261-17: Definitive miss enters 2h neg state and becomes eligible again after 7200s
+  const peer2St = { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-SS-01', peers: [{ ip: '192.168.1.51', parent_ip: '192.168.1.1', model: 'BrandY Rare 901' }] };
+  r261Ctrl.update(peer2St, { '192.168.1.51': { cpu_pct: 5 } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(r261Disc, 2, 'Definitive miss attempt #1');
+  r261Now += 3600 * 1000; // 1 hour later -> still suppressed
+  r261Ctrl.update(peer2St, { '192.168.1.51': { cpu_pct: 6 } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(r261Disc, 2, 'Negative cache must still suppress at 1 hour');
+  r261Now += 3700 * 1000; // >2 hours total -> eligible again
+  r261Ctrl.update(peer2St, { '192.168.1.51': { cpu_pct: 7 } });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(r261Disc, 3, 'Negative cache must expire after 2 hours inside active tab');
+  r261Ctrl.destroy();
+
+  // R261-15: Top-3 candidate cutout fallback (candidate #1 score>=95 & #2 fail cutout, #3 succeeds -> 1 positive save)
+  const makeTestRgba = (w, h, kind) => {
+    const d = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
+        if (kind === 'thin' && y >= 48 && y <= 50 && x >= 10 && x <= 90) {
+          d[i] = 30; d[i + 1] = 30; d[i + 2] = 30; d[i + 3] = 255;
+        } else if (kind === 'good' && x >= 20 && x <= 80 && y >= 25 && y <= 75) {
+          d[i] = 40; d[i + 1] = 50; d[i + 2] = 60; d[i + 3] = 255;
+        } else if (kind === 'high_score_thin') {
+          // Make border alpha=0 for +20 score bonus so score >= 95 while cutout produces ultra-thin remnant!
+          if (x === 0 || y === 0 || x === w - 1 || y === h - 1) { d[i + 3] = 0; }
+          else if (x >= 30 && x <= 70 && y >= 49 && y <= 50) { d[i] = 20; d[i + 1] = 20; d[i + 2] = 20; d[i + 3] = 255; }
+        }
+      }
+    }
+    return d;
+  };
+  let top3Saves = 0;
+  let top3NegSaves = 0;
+  let lastSavedUrl = '';
+  const urlKindMap = {
+    'https://ts1.mm.bing.net/th?id=OIP.cand1': 'high_score_thin',
+    'https://ts2.mm.bing.net/th?id=OIP.cand2': 'thin',
+    'https://ts3.mm.bing.net/th?id=OIP.cand3': 'good'
+  };
+  const cutoutTop3 = loadLuciMod(path.join(resDir, 'mesh_cutout.js'), {
+    fetch: (u) => Promise.resolve(new Response(new Blob([String(u)], { type: 'image/jpeg' }))),
+    Blob, Response,
+    URL: { createObjectURL: (b) => b._mock || 'blob:x', revokeObjectURL: () => {} },
+    Image: class {
+      constructor() { this.naturalWidth = 100; this.naturalHeight = 100; }
+      set src(_x) {
+        const key = this._nextKey || 'good';
+        this._kind = key;
+        this.onload();
+      }
+    },
+    document: {
+      createElement: () => {
+        let curKind = 'good';
+        return {
+          width: 100, height: 100,
+          toDataURL: () => sampleDataUrl,
+          getContext: () => ({
+            drawImage(img) { curKind = img._kind || 'good'; },
+            getImageData: (_x, _y, w, h) => ({ data: makeTestRgba(w, h, curKind) }),
+            putImageData() {},
+          })
+        };
+      }
+    }
+  });
+  // Direct geometry assertions
+  assert.equal(cutoutTop3.floodCutoutAndTrim({ naturalWidth: 100, naturalHeight: 100, _kind: 'thin' }, 185).ok, false, 'Ultra-thin remnant must fail cutout geometry');
+  assert.equal(cutoutTop3.floodCutoutAndTrim({ naturalWidth: 100, naturalHeight: 100, _kind: 'good' }, 185).ok, true, 'Clean router silhouette must pass cutout geometry');
+  // End-to-end autoDiscoverAndSave: cand1 (score >= 95) & cand2 fail cutout, cand3 succeeds -> 1 positive save
+  const origBlob = Blob;
+  let fetchSeq = 0;
+  const cutoutTop3E2e = loadLuciMod(path.join(resDir, 'mesh_cutout.js'), {
+    fetch: (u) => Promise.resolve(new Response(new origBlob([String(u)], { type: 'image/jpeg' }))),
+    Blob: origBlob, Response,
+    URL: { createObjectURL: () => 'blob:cand_' + (fetchSeq++), revokeObjectURL: () => {} },
+    Image: class {
+      constructor() { this.naturalWidth = 100; this.naturalHeight = 100; }
+      set src(u) {
+        this._kind = u.endsWith('_0') ? 'high_score_thin' : (u.endsWith('_1') ? 'thin' : 'good');
+        this.onload();
+      }
+    },
+    document: {
+      createElement: () => {
+        let curKind = 'good';
+        return {
+          width: 100, height: 100,
+          toDataURL: () => sampleDataUrl,
+          getContext: () => ({
+            drawImage(img) { curKind = img._kind || 'good'; },
+            getImageData: (_x, _y, w, h) => ({ data: makeTestRgba(w, h, curKind) }),
+            putImageData() {},
+          })
+        };
+      }
+    }
+  });
+  const top3Res = await cutoutTop3E2e.autoDiscoverAndSave({
+    slug: 'top3_fallback_test',
+    model: 'ASUS RT-TOP3TEST',
+    minScore: 60,
+    rpc: {
+      discoverIcon: () => Promise.resolve({ success: true, candidates: Object.keys(urlKindMap).map((u) => ({ url: u, title: 'ASUS RT-TOP3TEST' })) }),
+      saveIcon: (_s, _m, dataUrl, neg) => {
+        if (neg) top3NegSaves++;
+        else { top3Saves++; lastSavedUrl = dataUrl; }
+        return Promise.resolve({ success: true });
+      }
+    }
+  });
+  assert.equal(top3Res.ok, true, 'Top-3 cutout fallback must succeed when candidate #3 is valid: ' + JSON.stringify(top3Res));
+  assert.equal(top3Saves, 1, 'Top-3 cutout fallback must persist exactly 1 positive save');
+  assert.equal(top3NegSaves, 0, 'Top-3 cutout fallback must not persist negative cache on success');
+  assert.ok(lastSavedUrl.startsWith('data:image/webp;base64,'));
+
+  // R261-21: Exact remote master telemetry beats matching custom_cache
+  const rmExact = matcher.resolveRouter(
+    { model: 'JDCloud RE-SS-01', isRemoteMaster: true },
+    manifest,
+    { jdcloud_re_ss_01: { model: 'Old Approx Remote' } }
+  );
+  assert.equal(rmExact.id, 'jdcloud_arthur', 'Exact remote master model must beat approximate custom_cache');
+  assert.equal(rmExact.matchedBy, 'model_exact');
+
+  // R261-22: Exact model evaluated BEFORE weak board boundary match (and contradictory brands suppress socVerified)
+  const exactOverWeak = matcher.resolveRouter(
+    { board_name: 'jdcloud,re-cs-02-mod', model: 'JDCloud RE-SS-01' },
+    manifest,
+    {}
+  );
+  assert.equal(exactOverWeak.id, 'jdcloud_arthur', 'Exact model must take precedence over weak same-brand board boundary match');
+  assert.equal(exactOverWeak.matchedBy, 'model_exact');
+  const brandConflict = matcher.resolveRouter(
+    { board_name: 'custom,sdmc_nr3053_mod', model: 'JDCloud RE-SS-01' },
+    manifest,
+    {}
+  );
+  assert.equal(brandConflict.socVerified, false, 'Contradictory board/model brands must suppress socVerified');
+
+  // R261-24: Same IP reused by replacement MAC must NOT inherit old router's board_name/board_model
+  const ipReuseTopo = r261M3d.normalizeTopology(
+    {
+      success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-SS-01',
+      peers: [{ ip: '192.168.1.55', parent_ip: '192.168.1.1', model: 'Router Phụ', mac: '00:22:33:44:55:BB' }]
+    },
+    { '192.168.1.55': { _mac: '00:11:22:33:44:AA', board_name: 'glinet,gl-mt3600be', board_model: 'GL.iNet GL-MT3600BE', cpu_pct: 99 } }
+  );
+  const reusedPeer = ipReuseTopo.nodes.find((n) => n.ip === '192.168.1.55');
+  assert.equal(reusedPeer.boardName, '', 'Replacement MAC at same IP must reject stale board_name');
+  assert.equal(reusedPeer.hasVitals, false, 'Replacement MAC at same IP must not count stale vitals as fresh confirmation');
+  assert.notEqual(reusedPeer.model, 'GL.iNet GL-MT3600BE', 'Replacement MAC at same IP must not inherit stale board_model');
+
+  // R261-25 (both orders, incl. cold-start empty snapMac): older vitals RPC cannot overwrite or leak across MAC replacement
+  let r25VitalsResolvers = [];
+  let r25StatusObj = {
+    success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-SS-01',
+    peers: [{ ip: '192.168.1.60', parent_ip: '192.168.1.1', model: 'ASUS TUF-AX4200', mac: '00:AA:BB:CC:DD:01' }]
+  };
+  let r25LastVitalsSeen = null;
+  let r25Now = 100000;
+  const r25OrigNow = Date.now;
+  Date.now = () => r25Now;
+  const r25TabMod = loadLuciMod(path.join(resDir, 'tab_mesh.js'), {
+    matcher,
+    mesh3d: {
+      createController: () => ({
+        setActive() {},
+        update(_s, vit) { r25LastVitalsSeen = vit; },
+        notifyResize() {}, syncOuterFullscreenUi() {}, destroy() {}
+      })
+    },
+    rpc: {
+      declare: (def) => () => {
+        if (def.method === 'status') return Promise.resolve(r25StatusObj);
+        if (def.method === 'getVitals') return new Promise((res) => r25VitalsResolvers.push(res));
+        return Promise.resolve({ success: true });
+      }
+    },
+    ui: { addNotification: () => {} },
+    E: makeEl, document: tabDoc, window: tabWin,
+    MutationObserver: MockMutationObserver, confirm: () => true,
+    setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 0,
+    requestAnimationFrame: (fn) => { fn(); return 0; }, cancelAnimationFrame: () => {},
+  });
+  tabInDom = true;
+  const r25Pane = r25TabMod.renderPane({});
+  r25Pane.style.display = 'block';
+  await r25Pane._onShow(); // cold-start: vitals #0 starts with EMPTY snapMac before status #1 settles MAC :01
+  r25Now += 3000;
+  r25StatusObj = {
+    success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-SS-01',
+    peers: [{ ip: '192.168.1.60', parent_ip: '192.168.1.1', model: 'ASUS TUF-AX4200', mac: '00:AA:BB:CC:DD:02' }]
+  };
+  await r25Pane._onShow(); // status #2 replaces MAC :01 -> :02, bumps ipReplaceEpoch['192.168.1.60']
+  assert.ok(r25VitalsResolvers.length >= 2, 'Expected >=2 vitals requests after MAC replacement');
+  // Order A: stale cold-start #0 arrives FIRST (before newest) -> MUST be rejected!
+  r25VitalsResolvers[0]({ nodes: [{ ip: '192.168.1.60', cpu_pct: 91, board_name: 'old-router' }] });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(r25LastVitalsSeen && r25LastVitalsSeen['192.168.1.60'], undefined, 'Cold-start stale vitals arriving before newest must be rejected after MAC replacement');
+  // Order B: newest arrives, then any remaining earlier responses arrive -> MUST NOT overwrite newest!
+  const r25NewestIdx = r25VitalsResolvers.length - 1;
+  r25VitalsResolvers[r25NewestIdx]({ nodes: [{ ip: '192.168.1.60', cpu_pct: 22, board_model: 'New Router' }] });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(r25LastVitalsSeen['192.168.1.60'].cpu_pct, 22, 'Newest vitals response must apply');
+  for (let oi = 1; oi < r25NewestIdx; oi++) {
+    r25VitalsResolvers[oi]({ nodes: [{ ip: '192.168.1.60', cpu_pct: 88, board_model: 'Old Router' }] });
+  }
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(r25LastVitalsSeen['192.168.1.60'].cpu_pct, 22, 'Older delayed vitals responses must NOT overwrite newer telemetry');
+  Date.now = r25OrigNow;
+
+  // R261-26: Real modal -> real 3D Inspector -> Mesh fullscreen ESC closes strictly ONE layer per press
+  const escListeners = [];
+  let r26ModalOpen = false;
+  const r26BodyClasses = new Set();
+  const r26Body = Object.assign(makeEl('body'), {
+    contains(t) { return t === r26Pane || (t && t.parent === r26Body) || r26Pane.contains(t); },
+    classList: {
+      toggle: (c, on) => on ? r26BodyClasses.add(c) : r26BodyClasses.delete(c),
+      contains: (c) => r26BodyClasses.has(c)
+    }
+  });
+  const r26Doc = {
+    hidden: false, head: makeEl('head'), body: r26Body,
+    getElementById: (id) => (id === 'modal_overlay' && r26ModalOpen) ? { style: { display: 'block' }, offsetHeight: 400, classList: { contains: () => true } } : null,
+    createElement: makeEl,
+    addEventListener: (ev, fn) => { if (ev === 'keydown') escListeners.push(fn); },
+    removeEventListener: (ev, fn) => { if (ev === 'keydown') { const idx = escListeners.indexOf(fn); if (idx >= 0) escListeners.splice(idx, 1); } },
+  };
+  const r26RealM3d = loadLuciMod(path.join(resDir, 'mesh_3d.js'), {
+    matcher, cutout, E: makeEl, document: r26Doc,
+    window: { devicePixelRatio: 1, innerHeight: 900, addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false }) },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(manifest) }),
+    requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+  });
+  let r26RealCtrl = null;
+  const r26TabMod = loadLuciMod(path.join(resDir, 'tab_mesh.js'), {
+    matcher,
+    mesh3d: { createController: (o) => { r26RealCtrl = r26RealM3d.createController(o); return r26RealCtrl; } },
+    rpc: {
+      declare: (def) => () => {
+        if (def.method === 'status') return Promise.resolve({ success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-SS-01', peers: [] });
+        if (def.method === 'getVitals') return Promise.resolve({ nodes: [] });
+        return Promise.resolve({ success: true, items: {}, neg: {}, overrides: {} });
+      }
+    },
+    ui: { addNotification: () => {} },
+    E: makeEl, document: r26Doc, window: tabWin,
+    MutationObserver: MockMutationObserver, confirm: () => true,
+    setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 0,
+    requestAnimationFrame: (fn) => { fn(); return 0; }, cancelAnimationFrame: () => {},
+  });
+  const r26Pane = r26TabMod.renderPane({});
+  r26Pane.style.display = 'block';
+  await r26Pane._onShow();
+  await new Promise((r) => setTimeout(r, 15));
+  const r26Shell = findAll(r26Body, (e) => hasCls(e, 'dd-mesh-pane-shell'))[0];
+  r26RealCtrl.openInspector('192.168.1.1');
+  const r26Ins = findAll(r26Shell, (e) => hasCls(e, 'dd-m3d-inspector'))[0];
+  assert.equal(r26Ins.style.display, 'block', 'Inspector must be open');
+  assert.ok(hasCls(r26Shell, 'is-fullscreen'), 'Mesh fullscreen must be active');
+  // Press 1: with LuCI modal open -> BOTH inspector and fullscreen stay open!
+  r26ModalOpen = true;
+  for (const fn of escListeners.slice()) fn({ key: 'Escape' });
+  assert.equal(r26Ins.style.display, 'block', 'ESC with LuCI modal open must NOT close 3D Inspector');
+  assert.ok(hasCls(r26Shell, 'is-fullscreen'), 'ESC with LuCI modal open must NOT close Mesh fullscreen');
+  // Press 2: modal closed -> ONLY inspector closes, fullscreen remains open!
+  r26ModalOpen = false;
+  for (const fn of escListeners.slice()) fn({ key: 'Escape' });
+  assert.equal(r26Ins.style.display, 'none', 'ESC #2 must close 3D Inspector');
+  assert.ok(hasCls(r26Shell, 'is-fullscreen'), 'ESC #2 must keep Mesh fullscreen open');
+  // Press 3: inspector closed -> Mesh fullscreen exits!
+  for (const fn of escListeners.slice()) fn({ key: 'Escape' });
+  assert.ok(!hasCls(r26Shell, 'is-fullscreen'), 'ESC #3 must exit Mesh fullscreen');
+  r26RealCtrl.destroy();
+
+  // R261-27: Negative-save busy, write failure & rejected RPC must NOT mark client negative cache and must stay retryable
+  for (const [tag, saveImpl, expCode] of [
+    ['busy', () => Promise.resolve({ success: false, code: 'busy' }), 'busy'],
+    ['write_fail', () => Promise.resolve({ success: false, code: 'neg_write_failed' }), 'neg_write_failed'],
+    ['rpc_reject', () => Promise.reject(new Error('rpc_down')), 'neg_save_rpc_error']
+  ]) {
+    const slug27 = 'neg_fail_' + tag;
+    const c27 = loadLuciMod(path.join(resDir, 'mesh_cutout.js'), {
+      fetch: () => Promise.resolve(new Response(new origBlob(['x'], { type: 'image/jpeg' }))),
+      Blob: origBlob, Response,
+      URL: { createObjectURL: () => 'blob:n27', revokeObjectURL: () => {} },
+      Image: class { set src(_x) { this.naturalWidth = 100; this.naturalHeight = 100; this.onload(); } },
+      document: { createElement: () => ({ width: 100, height: 100, getContext: () => ({ drawImage() {}, getImageData: (_x, _y, w, h) => ({ data: new Uint8Array(w * h * 4).fill(255) }) }) }) },
+    });
+    const r27 = await c27.autoDiscoverAndSave({
+      slug: slug27,
+      model: 'ASUS RT-NEG27',
+      rpc: {
+        discoverIcon: () => Promise.resolve({ success: true, candidates: [{ url: 'https://ts1.mm.bing.net/th?id=OIP.low27' }] }),
+        saveIcon: saveImpl
+      }
+    });
+    assert.equal(r27.retryable, true, 'R261-27 ' + tag + ' must remain retryable');
+    assert.equal(r27.reason, expCode, 'R261-27 ' + tag + ' must propagate ' + expCode);
+    assert.equal(c27.isNegativeCached(slug27, {}), false, 'R261-27 ' + tag + ' must NOT mark client negative cache');
+  }
+
+  // R261-28: Standalone mode parity under default 3D view
+  const saTopo = mesh3d.normalizeTopology({
+    success: true,
+    cfg_enabled: false,
+    cfg_mode: 'standalone',
+    enabled: false,
+    role: 'off',
+    local_ip: '192.168.1.1',
+    board_name: 'jdcloud,re-cs-02',
+    board_model: 'JDCloud RE-CS-02',
+    peers: [{ ip: '192.168.1.10', model: 'SDMC NR3053' }]
+  }, {});
+  assert.equal(saTopo.nodes.length, 1, 'R261-28 standalone must render only self node');
+  assert.equal(saTopo.edges.length, 0, 'R261-28 standalone must have zero edges');
+  assert.equal(saTopo.nodes[0].roleText, 'ROUTER ĐỘC LẬP (KHÔNG MESH)');
+  assert.equal(saTopo.nodes[0].isPrimary, false);
+  assert.equal(saTopo.nodes[0].isStandalone, true);
+  assert.equal(saTopo.nodes[0].isSearching, false);
 })().catch((e) => { console.error(e); process.exit(1); });
 
 // 4.5 Check ACL parity & LF across new files
@@ -8292,9 +8777,60 @@ EOF
     "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua getRouterIcons <<'EOF' | grep -q '"code":"not_found"'
 {"slug":"missing_slug_test"}
 EOF
+  # R261-17: 2-hour negative TTL expiry via DOANDUY_ICON_NOW (hit at 1h, expired at >2h)
+  rm -f "$_ic_t/neg_ttl.json"
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg_ttl.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 DOANDUY_ICON_NOW=1700001000 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon <<'EOF' | grep -q '"negative_cached":true'
+{"slug":"ttl_ci_miss","model":"TTL CI Miss","negative":true}
+EOF
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg_ttl.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 DOANDUY_ICON_NOW=1700004600 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua discoverRouterIcon <<'EOF' | grep -q '"cached_miss":true'
+{"model":"TTL CI Miss"}
+EOF
+  ! DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg_ttl.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 DOANDUY_ICON_NOW=1700008300 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua getRouterIcons <<'EOF' | grep -q 'ttl_ci_miss'
+{"slug":""}
+EOF
+  # R261-19: 32/33 file-count eviction + 384 KiB byte-quota eviction
+  mkdir -p "$_ic_t/cnt_cache"
+  _ci=1
+  while [ "$_ci" -le 33 ]; do
+    _slug=$(printf 'ci_icon_%02d' "$_ci")
+    DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cnt_cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg_ttl.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 DOANDUY_ICON_NOW=$((1700000000 + _ci)) \
+      "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon <<EOF | grep -q '"success":true'
+{"slug":"$_slug","model":"CI Icon $_ci","dataUrl":"$_sample_b64"}
+EOF
+    _ci=$((_ci + 1))
+  done
+  [ "$(ls -1 "$_ic_t/cnt_cache"/*.json | wc -l | tr -d ' ')" -eq 32 ]
+  [ ! -e "$_ic_t/cnt_cache/ci_icon_01.json" ]
+  [ -f "$_ic_t/cnt_cache/ci_icon_33.json" ]
+  mkdir -p "$_ic_t/byte_cache"
+  _big_b64=$(node -e 'const fs=require("fs"),p=require("path"),d="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers";let best="";for(const f of fs.readdirSync(d)){if(!f.endsWith(".json")||f==="manifest.json")continue;const u=JSON.parse(fs.readFileSync(p.join(d,f),"utf8")).dataUrl||"";if(u.length<=44000&&u.length>best.length)best=u;}console.log(best);')
+  _bi=1
+  while [ "$_bi" -le 25 ]; do
+    _bslug=$(printf 'ci_big_%02d' "$_bi")
+    DOANDUY_CUSTOM_ICON_DIR="$_ic_t/byte_cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg_ttl.json" DOANDUY_ICON_OVERRIDES_FILE="$_ic_t/overrides.json" DOANDUY_ICON_MANIFEST_FILE="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 DOANDUY_ICON_NOW=$((1700002000 + _bi)) \
+      "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon <<EOF | grep -q '"success":true'
+{"slug":"$_bslug","model":"CI Big $_bi","dataUrl":"$_big_b64"}
+EOF
+    _bi=$((_bi + 1))
+  done
+  _b_tot=$(cat "$_ic_t/byte_cache"/*.json | wc -c | tr -d ' ')
+  _b_cnt=$(ls -1 "$_ic_t/byte_cache"/*.json | wc -l | tr -d ' ')
+  [ "$_b_tot" -le 393216 ] && [ "$_b_cnt" -lt 25 ]
+  # R261-23: mixed valid-empty + parser-failure must return parser_empty without negative write (verified in CI Lua too)
+  grep -q 'had_parser_error' luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua
+  grep -q 'local nw_res = with_lock(true' luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua
   )
   echo "mesh_icon_cache.lua security, quota & override tests passed."
 fi
+# R261-20: verify mesh_ota & rpcd/doanduy.mesh emit sanitized board_name, board_model & hostname in vitals
+grep -q '"board_name":"%s","board_model":"%s","hostname":"%s"' luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota
+grep -q '"board_name":"%s","board_model":"%s","hostname":"%s"' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh
+grep -q '_pbn=' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh
+grep -q '_pbm=' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh
+grep -q '_phn=' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh
 # r259 Part A/D checks: 0600 cluster_mwan cache, pull_cluster_mwan CLI, near-field mtwifi TX power backoff behavioral test
 grep -q 'chmod 600 "$_tmp"' luci-app-doanduy-modem/root/usr/bin/auto_mesh
 grep -q 'pull_cluster_mwan)' luci-app-doanduy-modem/root/usr/bin/auto_mesh
