@@ -469,7 +469,7 @@ doanduy_reconcile_mtk_hnat() {
 				# Require durable atomic snapshot before disabling an originally enabled hook
 				_oe_tmp="${_dir}/orig_enabled.tmp.$$"
 				_in_tmp="${_dir}/inhibited.tmp.$$"
-				if printf '%s\n' "$_cur" > "$_oe_tmp" 2>/dev/null && mv -f "$_oe_tmp" "${_dir}/orig_enabled" 2>/dev/null && printf '1\n' > "$_in_tmp" 2>/dev/null && mv -f "$_in_tmp" "${_dir}/inhibited" 2>/dev/null; then
+				if [ ! -d "${_dir}/orig_enabled" ] && [ ! -d "${_dir}/inhibited" ] && printf '%s\n' "$_cur" > "$_oe_tmp" 2>/dev/null && mv -f "$_oe_tmp" "${_dir}/orig_enabled" 2>/dev/null && printf '1\n' > "$_in_tmp" 2>/dev/null && mv -f "$_in_tmp" "${_dir}/inhibited" 2>/dev/null; then
 					:
 				else
 					rm -f "$_oe_tmp" "$_in_tmp" "${_dir}/inhibited" 2>/dev/null || true

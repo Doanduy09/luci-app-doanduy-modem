@@ -1939,7 +1939,7 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     _hsnap="$_t/hsnap"
     mkdir -p "$_hsnap/sys/kernel/debug/hnat" "$_hsnap/tmp/run/doanduy_mtk_hnat/orig_enabled" "$_hsnap/var/lock" "$_hsnap/var/run"
     echo "enabled" > "$_hsnap/sys/kernel/debug/hnat/hook_toggle"
-    echo "1" > "$_hsnap/tmp/run/doanduy_mtk_hnat/mesh.inhibit"
+    echo "1" > "$_hsnap/tmp/run/doanduy_mtk_hnat/mesh_wl_tun.inhibit"
     (
         export DOANDUY_OFFLOAD_ROOT="$_hsnap" DOANDUY_MTK_HNAT_HOOK_PATH="$_hsnap/sys/kernel/debug/hnat/hook_toggle"
         export DOANDUY_MTK_HNAT_RUN_DIR="$_hsnap/tmp/run/doanduy_mtk_hnat" DOANDUY_MTK_HNAT_LOCK="$_hsnap/var/lock/hnat.lock"
@@ -1947,7 +1947,8 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
         export DOANDUY_MTK_HNAT_TRUST_MARKERS="1"
         . "$_off"
         _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
-        [ "$_rc" -ne 0 ] && [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "enabled" ]
+        [ "$_rc" -eq 1 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "enabled" ]
         [ ! -e "$_hsnap/tmp/run/doanduy_mtk_hnat/inhibited" ]
         [ ! -e "$_hsnap/tmp/run/doanduy_mtk_hnat/orig_enabled.tmp."* ]
     )
