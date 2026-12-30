@@ -686,7 +686,7 @@ grep -q 'ip saddr . ip daddr != @first_dst_v4' "$MWAN_BIN"
 { _ng_rc=0; grep -q 'youtubei\.googleapis\.com' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: youtubei still in banking_domains" >&2; exit 1; }; }
 grep -q 'iifname \\"\${_m_dev}\\" tcp flags syn / syn,rst tcp option maxseg size > \${_m_mss} tcp option maxseg size set \${_m_mss}' "$MWAN_BIN"
 grep -q 'dd_dw_\*)' "$MWAN_BIN"
-grep -q '0\.45+0\.5' "$MWAN_BIN"
+grep -q '0\.65+0\.5' "$MWAN_BIN"
 grep -q 'ct state established,related ct mark & 0x0f000000 == \${mark_hex}' "$MWAN_BIN"
 # Behavioral: DSCP rules MUST precede ct state established,related return
 _ln_dscp=$(grep -n 'ip daddr @banking_v4 ip dscp set af41' "$MWAN_BIN" | head -n1 | cut -d: -f1)
@@ -714,10 +714,51 @@ MOCKIP
     chmod +x "$_dw_box/bin/ip"
     PATH="$_dw_box/bin:$PATH" MOCK_UL=br-meshbh compute_active_picks
     _pct_wl=$(cat "$RUN_DIR/wan_2.target_share_pct")
-    [ "$_pct_wl" -le 35 ]
+    [ "$_pct_wl" -le 42 ]
     PATH="$_dw_box/bin:$PATH" MOCK_UL=eth0 compute_active_picks
     _pct_wire=$(cat "$RUN_DIR/wan_2.target_share_pct")
     [ "$_pct_wire" -ge 45 ]
+    [ "$_pct_wl" -lt "$_pct_wire" ]
+)
+# r259 Part B/C/D assertions: OK_GRACE, AC_VO DSCP EF, SWRR 13:7 interleaving, <=3:1 measured-donor clamp, cluster sample_ms
+grep -q 'OK_GRACE|2|' "$MWAN_BIN"
+grep -q 'ip protocol icmp ip daddr { 1.1.1.1, 8.8.8.8, 9.9.9.9 } ip dscp set ef' "$MWAN_BIN"
+grep -q 'lastRateSourceKey' "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js"
+grep -q 'cm\.sample_ms' "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js"
+(
+    _sw_box=$(mktemp -d)
+    trap 'rm -rf "$_sw_box"' EXIT
+    cat > "$_sw_box/bal_list" <<'EOF_SW'
+1|duydoan_5g|wwan0|0x01000000|0|13|50.0
+2|mesh_donor_1|dd_dw_1|0x02000000|0|7|80.0
+EOF_SW
+    MODE="balance"
+    _expr=$(emit_balanced_rule_expr "$_sw_box/bal_list" 0)
+    _c1=$(printf '%s' "$_expr" | grep -o 'select_wan1' | wc -l | tr -d ' ')
+    _c2=$(printf '%s' "$_expr" | grep -o 'select_wan2' | wc -l | tr -d ' ')
+    [ "$_c1" = "13" ] && [ "$_c2" = "7" ]
+    # Verify interleaving: NEVER 3 consecutive select_wan1
+    ! printf '%s' "$_expr" | grep -q 'select_wan1, [0-9]* : jump select_wan1, [0-9]* : jump select_wan1'
+    # Verify healthy measured donor clamp <= 3:1 (not floor-inflated cap_mbps)
+    mkdir -p "$_sw_box/snet/dd_l2_n12" "$_sw_box/bin"
+    RUN_DIR="$_sw_box"; MWAN_SYS_NET="$_sw_box/snet"; WEIGHT_MODE="auto"; MODE="balance"; GAME_WAN=""; BANK_WAN=""
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+    echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"
+    echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"
+    echo "50.0" > "$RUN_DIR/wan_1.rtt"; echo "50.0" > "$RUN_DIR/wan_1.rtt_ewma"
+    echo "140.0" > "$RUN_DIR/wan_2.rtt"; echo "140.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "120" > "$RUN_DIR/wan_2.cap_mbps"
+    echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
+    echo "120" > "$RUN_DIR/wan_2.peak_mbps"; echo "3" > "$RUN_DIR/wan_2.peak_hits"
+    cat > "$_sw_box/bin/ip" <<'MOCKIP2'
+#!/bin/sh
+[ "$1" = "-d" ] && echo "    gre remote 172.31.253.14 local 172.31.253.1 dev br-meshbh"
+MOCKIP2
+    chmod +x "$_sw_box/bin/ip"
+    PATH="$_sw_box/bin:$PATH" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 25 ]
 )
 # Explicit Failover priority must route primary through BEST_GAME_IDX (not blind row #1)
 MODE="failover"; GAME_WAN="wan"; rm -f "$RUN_DIR/pw_bind_dev"
@@ -1387,7 +1428,7 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     # r218 Regression #3: 3 consecutive score=0 ticks with +8192 rx_bytes per tick MUST NOT oscillate 0->1->0->1:
     # Tick 1 grants grace (OK|2|450.0), Tick 2 reports FAIL (fails=1), Tick 3 reports FAIL (fails=2 -> DOWN)!
     probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out1" "100"
-    grep -q '^OK|2|450.0$' "$r217_box/p_out1"
+    grep -q '^OK_GRACE|2|85.0$' "$r217_box/p_out1"
     MOCK_NEXT_RX=26384
     probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out2" "102"
     grep -q '^FAIL|0|999$' "$r217_box/p_out2"

@@ -131,45 +131,76 @@ if [ "$_action" = "mwan_status" ]; then
 	elif command -v ucode >/dev/null 2>&1; then
 		_payload=$(ucode -e '
 			import { readfile, stat } from "fs";
+			function trim(s) { return s ? replace(s, /^\s+|\s+$/g, "") : ""; }
 			let si = stat(ARGV[0]);
 			let now = +ARGV[2];
 			let fresh = !!(si && si.mtime && si.mtime <= (now + 5) && (now - si.mtime) <= 60);
 			let raw = fresh ? (readfile(ARGV[0]) || "{}") : "{}";
 			let st = {}; try { st = json(raw); } catch(e) {}
+			let up_raw = trim(readfile("/proc/uptime") || "");
+			let up_parts = split(up_raw, /\s+/);
+			let sample_ms = (length(up_parts) > 0 && +up_parts[0] >= 0) ? int(+up_parts[0] * 1000) : null;
 			let wans = [];
 			if (fresh && type(st.wans) == "array") {
 				for (let w in st.wans) {
 					if (type(w) != "object") continue;
+					let dev = "" + (w.dev || "");
+					let rxb = "" + (w.rx_bytes || "0");
+					let txb = "" + (w.tx_bytes || "0");
+					let ifidx = +(w.ifindex || 0);
+					if (match(dev, /^[A-Za-z0-9_.-]+$/)) {
+						let sr = trim(readfile(`/sys/class/net/${dev}/statistics/rx_bytes`) || "");
+						let sx = trim(readfile(`/sys/class/net/${dev}/statistics/tx_bytes`) || "");
+						let sx_i = trim(readfile(`/sys/class/net/${dev}/ifindex`) || "");
+						if (match(sr, /^[0-9]+$/)) rxb = sr;
+						if (match(sx, /^[0-9]+$/)) txb = sx;
+						if (match(sx_i, /^[0-9]+$/)) ifidx = +sx_i;
+					}
 					let dslot = 0;
 					let m = match(w.iface || "", /^mesh_donor_([0-9]+)$/);
 					if (m) dslot = +m[1];
 					push(wans, {
-						id: +(w.id || 0), iface: "" + (w.iface || ""), dev: "" + (w.dev || ""),
+						id: +(w.id || 0), iface: "" + (w.iface || ""), dev: dev,
+						ifindex: ifidx,
 						wan_kind: "" + (w.wan_kind || "ethernet"), state: "" + (w.state || "DOWN"),
 						role: "" + (w.role || ""), ubus_up: +(w.ubus_up || 0),
+						ip: "" + (w.ip || ""), mask: +(w.mask || 32), gw: "" + (w.gw || ""),
+						pub_ip: "" + (w.pub_ip || ""), proxy_exit_ip: "" + (w.proxy_exit_ip || ""),
+						tunnel_only: !!w.tunnel_only, proxy_suspected: !!w.proxy_suspected,
+						dup_standby: +(w.dup_standby || 0), mark: "" + (w.mark || ""),
 						target_share_pct: +(w.target_share_pct || 0), rtt_ms: "" + (w.rtt_ms || "-"),
 						weight: +(w.weight || 1), eff_weight: +(w.eff_weight || 1),
 						cap_mbps: +(w.cap_mbps || 0), weight_source: "" + (w.weight_source || "hw_prior"),
 						probe_score: +(w.probe_score || 0),
-						rx_bytes: "" + (w.rx_bytes || "0"), tx_bytes: "" + (w.tx_bytes || "0"),
+						rx_bytes: rxb, tx_bytes: txb,
 						donor_slot: dslot
 					});
 				}
 			}
 			let up = fresh ? +(st.up_wans || 0) : 0, bal = fresh ? +(st.bal_wans || 0) : 0;
-			print(sprintf("%J", {
+			let obj = {
 				running: fresh && !!st.running, mode: "" + (st.mode || "sticky"),
 				agg_state: fresh ? ("" + (st.agg_state || "stopped")) : "stopped", weight_mode: "" + (st.weight_mode || "auto"),
-				scheduler: "" + (st.scheduler || "sticky"), game_wan_slot: fresh ? (st.game_wan_slot || "") : "",
+				scheduler: "" + (st.scheduler || "sticky"),
+				instance_id: fresh ? ("" + (st.instance_id || "")) : "",
+				bank_wan_slot: fresh ? ("" + (st.bank_wan_slot || "")) : "",
+				game_wan_slot: fresh ? ("" + (st.game_wan_slot || "")) : "",
 				up_wans: up, bal_wans: bal, version: "" + (st.version || ""),
 				master_ip: ARGV[1], ts: now, wans: wans
-			}));
+			};
+			if (sample_ms !== null) obj.sample_ms = sample_ms;
+			print(sprintf("%J", obj));
 		' "$_mst" "$_m_ip" "$_m_now" 2>/dev/null | tr -d '\r\n')
 	elif command -v lua >/dev/null 2>&1; then
 		_payload=$(lua - "$_mst" "$_m_ip" "$_m_now" 2>/dev/null << 'EOF_MW' | tr -d '\r\n'
 local ok, cj = pcall(require, "cjson.safe")
 if not ok then return end
 local okfs, nfs = pcall(require, "nixio.fs")
+local function rf(p)
+	local f = io.open(p, "r"); if not f then return nil end
+	local s = f:read("*a"); f:close(); return s
+end
+local function trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 local now = tonumber(arg[3]) or 0
 local fresh = false
 if okfs and nfs and nfs.stat then
@@ -178,37 +209,59 @@ if okfs and nfs and nfs.stat then
 end
 local st = {}
 if fresh then
-	local f = io.open(arg[1], "r")
-	st = f and cj.decode(f:read("*a") or "{}") or {}
-	if f then f:close() end
+	st = cj.decode(rf(arg[1]) or "{}") or {}
 end
+local up_s = tonumber((rf("/proc/uptime") or ""):match("^(%d+%.?%d*)"))
+local sample_ms = up_s and math.floor(up_s * 1000) or nil
 local wans = {}
 if fresh and type(st.wans) == "table" then
 	for _, w in ipairs(st.wans) do
 		if type(w) == "table" then
+			local dev = tostring(w.dev or "")
+			local rxb = tostring(w.rx_bytes or "0")
+			local txb = tostring(w.tx_bytes or "0")
+			local ifidx = tonumber(w.ifindex) or 0
+			if dev:match("^[A-Za-z0-9_.-]+$") then
+				local sr = trim(rf("/sys/class/net/" .. dev .. "/statistics/rx_bytes"))
+				local sx = trim(rf("/sys/class/net/" .. dev .. "/statistics/tx_bytes"))
+				local sxi = trim(rf("/sys/class/net/" .. dev .. "/ifindex"))
+				if sr:match("^%d+$") then rxb = sr end
+				if sx:match("^%d+$") then txb = sx end
+				if sxi:match("^%d+$") then ifidx = tonumber(sxi) or ifidx end
+			end
 			local ds = tonumber(tostring(w.iface or ""):match("^mesh_donor_(%d+)$")) or 0
 			wans[#wans + 1] = {
-				id = tonumber(w.id) or 0, iface = tostring(w.iface or ""), dev = tostring(w.dev or ""),
+				id = tonumber(w.id) or 0, iface = tostring(w.iface or ""), dev = dev,
+				ifindex = ifidx,
 				wan_kind = tostring(w.wan_kind or "ethernet"), state = tostring(w.state or "DOWN"),
 				role = tostring(w.role or ""), ubus_up = tonumber(w.ubus_up) or 0,
+				ip = tostring(w.ip or ""), mask = tonumber(w.mask) or 32, gw = tostring(w.gw or ""),
+				pub_ip = tostring(w.pub_ip or ""), proxy_exit_ip = tostring(w.proxy_exit_ip or ""),
+				tunnel_only = (w.tunnel_only == true), proxy_suspected = (w.proxy_suspected == true),
+				dup_standby = tonumber(w.dup_standby) or 0, mark = tostring(w.mark or ""),
 				target_share_pct = tonumber(w.target_share_pct) or 0, rtt_ms = tostring(w.rtt_ms or "-"),
 				weight = tonumber(w.weight) or 1, eff_weight = tonumber(w.eff_weight) or 1,
 				cap_mbps = tonumber(w.cap_mbps) or 0, weight_source = tostring(w.weight_source or "hw_prior"),
 				probe_score = tonumber(w.probe_score) or 0,
-				rx_bytes = tostring(w.rx_bytes or "0"), tx_bytes = tostring(w.tx_bytes or "0"),
+				rx_bytes = rxb, tx_bytes = txb,
 				donor_slot = ds
 			}
 		end
 	end
 end
-io.write(cj.encode({
+local obj = {
 	running = (fresh and st.running == true), mode = tostring(st.mode or "sticky"),
 	agg_state = fresh and tostring(st.agg_state or "stopped") or "stopped", weight_mode = tostring(st.weight_mode or "auto"),
-	scheduler = tostring(st.scheduler or "sticky"), game_wan_slot = fresh and (st.game_wan_slot or "") or "",
+	scheduler = tostring(st.scheduler or "sticky"),
+	instance_id = fresh and tostring(st.instance_id or "") or "",
+	bank_wan_slot = fresh and tostring(st.bank_wan_slot or "") or "",
+	game_wan_slot = fresh and tostring(st.game_wan_slot or "") or "",
 	up_wans = fresh and (tonumber(st.up_wans) or 0) or 0, bal_wans = fresh and (tonumber(st.bal_wans) or 0) or 0,
 	version = tostring(st.version or ""), master_ip = arg[2], ts = now,
 	wans = wans
-}) or "")
+}
+if sample_ms ~= nil then obj.sample_ms = sample_ms end
+io.write(cj.encode(obj) or "")
 EOF_MW
 		)
 	fi

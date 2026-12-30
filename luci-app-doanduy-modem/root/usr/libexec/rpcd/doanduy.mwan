@@ -1214,14 +1214,18 @@ local function handle_status()
 	local donor_slot_id = tonumber(trim(read_file("/tmp/doanduy_mesh_donor_slot_active") or "")) or tonumber(uci_get("doanduy_mesh.mesh.donor_slot_id")) or 0
 	local cluster_mwan = nil
 	if mesh_svc_mode == "l2_node" then
-		local cm_raw = read_json_file("/tmp/doanduy_cluster_mwan.json")
+		local cm_path = "/tmp/doanduy_cluster_mwan.json"
+		local st_info = nixio_fs.stat(cm_path)
+		local cm_age = (st_info and st_info.mtime) and math.max(0, (os.time() or 0) - st_info.mtime) or 999
+		if cm_age >= 2 then
+			pcall(spawn_bg_argv, "/usr/bin/auto_mesh", { "pull_cluster_mwan" })
+		end
+		local cm_raw = read_json_file(cm_path)
 		if type(cm_raw) == "table" and type(cm_raw.wans) == "table" then
-			local st_info = nixio_fs.stat("/tmp/doanduy_cluster_mwan.json")
-			local age = (st_info and st_info.mtime) and math.max(0, (os.time() or 0) - st_info.mtime) or 999
 			local cm_mip = type(cm_raw.master_ip) == "string" and cm_raw.master_ip or ""
-			if age <= 180 and cm_mip ~= "" and cm_mip == mesh_master_ip then
-				cm_raw.age_sec = age
-				cm_raw.stale = (age > 60)
+			if cm_age <= 180 and cm_mip ~= "" and cm_mip == mesh_master_ip then
+				cm_raw.age_sec = cm_age
+				cm_raw.stale = (cm_age > 60)
 				cluster_mwan = cm_raw
 			end
 		end

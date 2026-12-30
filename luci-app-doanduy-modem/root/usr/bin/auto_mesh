@@ -15383,15 +15383,169 @@ EOF_GCH
 	printf '%s|[%s]\n' "$_ch_inc" "$out"
 }
 
+_mesh_nf_restore_one() {
+	local _dev="$1" _main_if="$2" _stf="$3" _orig_uci="" _old_pct="" _rest="" _rok=0
+	[ -n "$_dev" ] && [ -n "$_main_if" ] && [ -f "$_stf" ] || return 0
+	IFS='|' read -r _orig_uci _old_pct _rest < "$_stf" 2>/dev/null || true
+	if command -v iwpriv >/dev/null 2>&1; then
+		case "$_orig_uci" in
+			[1-9]|[1-9][0-9])
+				if iwpriv "$_main_if" set PercentageCtrl=1 >/dev/null 2>&1 && iwpriv "$_main_if" set PowerDropCtrl="$_orig_uci" >/dev/null 2>&1; then
+					_rok=1
+				fi
+				;;
+			*)
+				if iwpriv "$_main_if" set PowerDropCtrl=100 >/dev/null 2>&1 && iwpriv "$_main_if" set PercentageCtrl=0 >/dev/null 2>&1; then
+					_rok=1
+				fi
+				;;
+		esac
+	fi
+	if [ "$_rok" = "1" ]; then
+		rm -f "$_stf" 2>/dev/null || true
+		log_mesh "nearfield_txp_restored dev=${_dev} if=${_main_if} orig=${_orig_uci:-auto}"
+		return 0
+	fi
+	log_mesh "nearfield_txp_restore_retry dev=${_dev} if=${_main_if} orig=${_orig_uci:-auto}"
+	return 1
+}
+
+_mesh_restore_nearfield_txpower() {
+	local _sdir="/var/run/doanduy_mesh" _stf="" _dev="" _mif=""
+	for _stf in "$_sdir"/nf_txp_*.orig; do
+		[ -f "$_stf" ] || continue
+		_dev="${_stf##*/nf_txp_}"
+		_dev="${_dev%.orig}"
+		_mif=$(uci -q get "wireless.${_dev}.phy" 2>/dev/null | tr -cd 'A-Za-z0-9_.-')
+		[ -n "$_mif" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+	done
+}
+
+_mesh_tune_nearfield_txpower() {
+	local _topo_file="${1:-/tmp/master_topo_cache.json}" _cur_bss="${2:-}"
+	local _schema="${MTWIFI_DAT_DEFS:-/usr/share/schema/mtwifi/dat-defs.json}"
+	local _sdir="/var/run/doanduy_mesh" _dev="" _mif="" _stf="" _local_ip=""
+	local _m_ts="" _now_e="" _age=0 _rssi="" _weak_cli=0 _orig_uci="" _cur_pct=100 _last_step=0 _hot_cnt=0 _last_ts=0 _old_bss="" _now_m=0 _next_pct=""
+	[ -r "$_schema" ] && grep -q '"PowerDropCtrl"' "$_schema" 2>/dev/null || return 0
+	command -v iwpriv >/dev/null 2>&1 || return 0
+	command -v jsonfilter >/dev/null 2>&1 || return 0
+	_local_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 | tr -cd '0-9.')
+	[ -n "$_local_ip" ] || return 0
+	mkdir -p -m 0700 "$_sdir" 2>/dev/null || true
+
+	for _dev in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		[ "$(uci -q get "wireless.${_dev}.type" 2>/dev/null)" = "mtwifi" ] || continue
+		[ "$(uci -q get "wireless.${_dev}.band" 2>/dev/null)" = "5g" ] || continue
+		_mif=$(uci -q get "wireless.${_dev}.phy" 2>/dev/null | tr -cd 'A-Za-z0-9_.-')
+		[ -n "$_mif" ] || continue
+		_stf="${_sdir}/nf_txp_${_dev}.orig"
+
+		if [ ! -r "$_topo_file" ]; then
+			[ -f "$_stf" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+			continue
+		fi
+		_m_ts=$(jsonfilter -i "$_topo_file" -e '@.ts' 2>/dev/null | tr -cd '0-9')
+		_now_e=$(date +%s 2>/dev/null | tr -cd '0-9' || echo 0)
+		if [ -z "$_m_ts" ] || [ "${_m_ts:-0}" -lt 1700000000 ] || [ "${_now_e:-0}" -lt 1700000000 ]; then
+			[ -f "$_stf" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+			continue
+		fi
+		_age=$((_now_e - _m_ts))
+		[ "$_age" -lt 0 ] && _age=0
+		if [ "$_age" -gt 45 ]; then
+			[ -f "$_stf" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+			continue
+		fi
+
+		_iw_raw=""
+		if ! command -v iwinfo >/dev/null 2>&1 || ! _iw_raw=$(iwinfo "$_mif" assoclist 2>/dev/null); then
+			[ -f "$_stf" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+			continue
+		fi
+		_weak_cli=$(printf '%s\n' "$_iw_raw" | awk '
+			match($0, /-[0-9]+[[:space:]]+dBm/) {
+				s = substr($0, RSTART, RLENGTH)
+				sub(/[[:space:]]+dBm/, "", s)
+				if ((s + 0) < -58) { bad = 1; exit }
+			}
+			END { print (bad ? 1 : 0) }
+		')
+		if [ "${_weak_cli:-0}" = "1" ]; then
+			[ -f "$_stf" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+			continue
+		fi
+
+		_rssi=$(jsonfilter -i "$_topo_file" -e '@.peers[*]' 2>/dev/null | grep -F "\"ip\":\"${_local_ip}\"" | sed -n 's/.*"signal":"\([^"]*\)".*/\1/p' | sed -n 's/.*\(-[0-9][0-9]*\)[[:space:]]*dBm.*/\1/p' | head -n 1)
+		case "$_rssi" in
+			-[0-9]|-[0-9][0-9]|-[0-9][0-9][0-9]) ;;
+			*)
+				[ -f "$_stf" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+				continue
+				;;
+		esac
+
+		_now_m=$(_mesh_mono_uptime_int)
+		if [ -f "$_stf" ]; then
+			IFS='|' read -r _orig_uci _cur_pct _last_step _hot_cnt _last_ts _old_bss < "$_stf" 2>/dev/null || true
+			case "$_cur_pct" in ''|*[!0-9]*) _cur_pct=100 ;; esac
+			case "$_last_step" in ''|*[!0-9]*) _last_step=0 ;; esac
+			case "$_hot_cnt" in ''|*[!0-9]*) _hot_cnt=0 ;; esac
+			case "$_last_ts" in ''|*[!0-9]*) _last_ts=0 ;; esac
+			if [ -n "$_old_bss" ] && [ -n "$_cur_bss" ] && [ "$_old_bss" != "$_cur_bss" ]; then
+				_mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+				continue
+			fi
+		else
+			_orig_uci=$(uci -q get "wireless.${_dev}.txpower" 2>/dev/null | tr -cd '0-9')
+			_cur_pct="${_orig_uci:-100}"
+			case "$_cur_pct" in ''|*[!0-9]*) _cur_pct=100 ;; esac
+			[ "$_cur_pct" -gt 100 ] && _cur_pct=100
+			_last_step=0; _hot_cnt=0; _last_ts=0; _old_bss="$_cur_bss"
+		fi
+
+		if [ "$_m_ts" = "$_last_ts" ]; then
+			continue
+		fi
+
+		if [ "$_rssi" -le -38 ]; then
+			[ -f "$_stf" ] && _mesh_nf_restore_one "$_dev" "$_mif" "$_stf"
+			continue
+		fi
+
+		if [ "$_rssi" -ge -25 ]; then
+			_hot_cnt=$((_hot_cnt + 1))
+			if [ "$_hot_cnt" -ge 2 ] && { [ "$_last_step" -eq 0 ] || [ $((_now_m - _last_step)) -ge 30 ]; }; then
+				_next_pct="$_cur_pct"
+				if [ "$_cur_pct" -gt 50 ]; then _next_pct=50
+				elif [ "$_cur_pct" -gt 25 ]; then _next_pct=25
+				elif [ "$_cur_pct" -gt 12 ]; then _next_pct=12
+				fi
+				if [ "$_next_pct" -lt "$_cur_pct" ]; then
+					if iwpriv "$_mif" set PercentageCtrl=1 >/dev/null 2>&1 && iwpriv "$_mif" set PowerDropCtrl="$_next_pct" >/dev/null 2>&1; then
+						_cur_pct="$_next_pct"
+						_last_step="$_now_m"
+						_hot_cnt=0
+						log_mesh "nearfield_txp_backoff dev=${_dev} if=${_mif} rssi=${_rssi}dBm pct=${_cur_pct}"
+					fi
+				fi
+			fi
+			printf '%s|%s|%s|%s|%s|%s\n' "$_orig_uci" "$_cur_pct" "$_last_step" "$_hot_cnt" "$_m_ts" "${_cur_bss:-$_old_bss}" > "$_stf"
+		elif [ -f "$_stf" ]; then
+			_hot_cnt=0
+			printf '%s|%s|%s|%s|%s|%s\n' "$_orig_uci" "$_cur_pct" "$_last_step" "$_hot_cnt" "$_m_ts" "${_cur_bss:-$_old_bss}" > "$_stf"
+		fi
+	done
+}
+
 _mesh_fetch_cluster_mwan_cache() {
 	local _gw="$1" _cts="$2" _rnd="" _non="" _ts="" _ain="" _auth="" _resp="" _pdata="" _rnon="" _ra="" _exp_r="" _rin="" _tmp=""
-	[ -n "$_gw" ] && [ -n "$CFG_KEY" ] && [ "$CFG_KEY" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] || return 0
+	[ -n "$_gw" ] && [ -n "$CFG_KEY" ] && [ "$CFG_KEY" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] || return 1
 	[ -r /proc/sys/kernel/random/uuid ] && _rnd=$(tr -cd '0-9a-f' < /proc/sys/kernel/random/uuid 2>/dev/null | cut -c1-16 || true)
 	[ "${#_rnd}" -ge 8 ] || _rnd=$(dd if=/dev/urandom bs=8 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"' 2>/dev/null | tr -cd '0-9a-f' || true)
-	[ "${#_rnd}" -ge 8 ] || return 0
+	[ "${#_rnd}" -ge 8 ] || return 1
 	_ts=$(printf '%s' "$_cts" | tr -cd '0-9')
 	[ -n "$_ts" ] || _ts=$(date +%s 2>/dev/null | tr -cd '0-9' || true)
-	[ -n "$_ts" ] || return 0
+	[ -n "$_ts" ] || return 1
 	_non="mw_${_rnd}"
 	_ain=$(printf 'ddmesh-mwan-req-v2|%s|%s|%s' "$CFG_KEY" "$_non" "$_ts")
 	if command -v sha256sum >/dev/null 2>&1; then
@@ -15399,26 +15553,59 @@ _mesh_fetch_cluster_mwan_cache() {
 	else
 		_auth=$(printf '%s' "$_ain" | md5sum 2>/dev/null | awk '{print $1}')
 	fi
-	[ -n "$_auth" ] || return 0
+	[ -n "$_auth" ] || return 1
 	_resp=$(fetch_http_fast "http://${_gw}/cgi-bin/mesh_probe?action=mwan_status&nonce=${_non}&ts=${_ts}&auth=${_auth}" 2>/dev/null || true)
-	[ -n "$_resp" ] && command -v jsonfilter >/dev/null 2>&1 || return 0
+	[ -n "$_resp" ] && command -v jsonfilter >/dev/null 2>&1 || return 1
 	_rnon=$(printf '%s' "$_resp" | jsonfilter -e '@.nonce' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
-	[ "$_rnon" = "$_non" ] || return 0
+	[ "$_rnon" = "$_non" ] || return 1
 	_ra=$(printf '%s' "$_resp" | jsonfilter -e '@.resp_auth' 2>/dev/null | tr -cd '0-9a-f')
 	_pdata=$(printf '%s\n' "$_resp" | sed -n '2p' | tr -d '\r')
-	[ -n "$_ra" ] && [ -n "$_pdata" ] || return 0
+	[ -n "$_ra" ] && [ -n "$_pdata" ] || return 1
 	_rin=$(printf 'ddmesh-mwan-resp-v2|%s|%s|%s' "$CFG_KEY" "$_non" "$_pdata")
 	if command -v sha256sum >/dev/null 2>&1; then
 		_exp_r=$(printf '%s' "$_rin" | sha256sum 2>/dev/null | awk '{print $1}')
 	else
 		_exp_r=$(printf '%s' "$_rin" | md5sum 2>/dev/null | awk '{print $1}')
 	fi
-	[ "$_ra" = "$_exp_r" ] || return 0
-	printf '%s' "$_pdata" | jsonfilter -e '@.running' >/dev/null 2>&1 || return 0
-	_tmp=$(mktemp /tmp/.dd_cmwan.XXXXXX 2>/dev/null || true)
+	[ "$_ra" = "$_exp_r" ] || return 1
+	printf '%s' "$_pdata" | jsonfilter -e '@.running' >/dev/null 2>&1 || return 1
+	_tmp=$(umask 077 && mktemp /tmp/.dd_cmwan.XXXXXX 2>/dev/null || true)
 	if [ -n "$_tmp" ] && [ -f "$_tmp" ]; then
-		printf '%s\n' "$_pdata" > "$_tmp" && chmod 644 "$_tmp" 2>/dev/null && mv -f "$_tmp" /tmp/doanduy_cluster_mwan.json 2>/dev/null || rm -f "$_tmp" 2>/dev/null || true
+		if printf '%s\n' "$_pdata" > "$_tmp" && chmod 600 "$_tmp" 2>/dev/null && mv -f "$_tmp" /tmp/doanduy_cluster_mwan.json 2>/dev/null; then
+			return 0
+		fi
+		rm -f "$_tmp" 2>/dev/null || true
 	fi
+	return 1
+}
+
+_mesh_pull_cluster_mwan_locked() {
+	local _gw="$1" _cts="$2" _lk="/var/run/doanduy_cmwan_pull.lock" _ok_ts_f="/var/run/doanduy_cmwan_pull.ts" _fail_ts_f="/var/run/doanduy_cmwan_pull.fail_ts" _now_m=0 _last_ok=0 _last_fail=0 _rc=0
+	[ -n "$_gw" ] || return 1
+	mkdir -p /var/run 2>/dev/null || true
+	(
+		if command -v flock >/dev/null 2>&1; then
+			flock -n 7 || exit 0
+		fi
+		_now_m=$(_mesh_mono_uptime_int)
+		[ -r "$_ok_ts_f" ] && _last_ok=$(tr -cd '0-9' < "$_ok_ts_f" 2>/dev/null || echo 0)
+		[ -r "$_fail_ts_f" ] && _last_fail=$(tr -cd '0-9' < "$_fail_ts_f" 2>/dev/null || echo 0)
+		if [ "${_last_ok:-0}" -gt 0 ] && [ "$_now_m" -ge "$_last_ok" ] && [ $((_now_m - _last_ok)) -lt 2 ]; then
+			exit 0
+		fi
+		if [ "${_last_fail:-0}" -gt 0 ] && [ "$_now_m" -ge "$_last_fail" ] && [ $((_now_m - _last_fail)) -lt 5 ]; then
+			exit 1
+		fi
+		if _mesh_fetch_cluster_mwan_cache "$_gw" "$_cts"; then
+			printf '%s\n' "$_now_m" > "$_ok_ts_f" 2>/dev/null || true
+			rm -f "$_fail_ts_f" 2>/dev/null || true
+			exit 0
+		else
+			printf '%s\n' "$_now_m" > "$_fail_ts_f" 2>/dev/null || true
+			exit 1
+		fi
+	) 7>"$_lk" || _rc=$?
+	[ "${_rc:-0}" -eq 0 ] && return 0 || return 1
 }
 
 _mesh_hmac_sha256() {
@@ -15780,7 +15967,7 @@ get_mesh_peers_json() {
 	local role="$1" lip="$2" master_bssid="$3" peer_count=0 auth_peer_count=0 _routed_inc="false" peer_list="" up_gw
 	up_gw=$(get_upstream_gateway)
 	if [ "$role" = "node" ]; then
-		local _umtu_synced=0 _fetch_gw="$up_gw" _fetch_via_ugw=0 _f_up_ok=0
+		local _umtu_synced=0 _nf_tuned=0 _fetch_gw="$up_gw" _fetch_via_ugw=0 _f_up_ok=0
 		_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 		if ping -c 1 -W 1 "$up_gw" >/dev/null 2>&1; then
 			_f_up_ok=1
@@ -15817,7 +16004,7 @@ get_mesh_peers_json() {
 			[ -n "$_mt_pre_bss" ] && [ "$_mt_pre_bss" = "$_mt_post_bss" ] && _mt_stable_bss="$_mt_pre_bss"
 			local _mtopo_ts=""
 			[ -n "$mtopo" ] && command -v jsonfilter >/dev/null 2>&1 && _mtopo_ts=$(printf '%s' "$mtopo" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9' || true)
-			_mesh_fetch_cluster_mwan_cache "$up_gw" "$_mtopo_ts"
+			_mesh_pull_cluster_mwan_locked "$up_gw" "$_mtopo_ts" || true
 			if [ -n "$mtopo" ]; then
 				local _mt_tmp=""
 				_mt_tmp=$(mktemp /tmp/.dd_mtopo.XXXXXX 2>/dev/null || true)
@@ -16105,6 +16292,8 @@ get_mesh_peers_json() {
 					fi
 				fi
 				[ "$_umtu_synced" = "1" ] || _mesh_sync_node_ctrl_umtu "" "" "0"
+				_nf_tuned=1
+				_mesh_tune_nearfield_txpower /tmp/master_ctrl_topo.json "${_mt_stable_bss:-}" 2>/dev/null || true
 				mcnt=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.peer_count' 2>/dev/null | tr -cd '0-9')
 				macnt=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.authorized_peer_count' 2>/dev/null | tr -cd '0-9')
 				[ -n "$macnt" ] || macnt="${mcnt:-0}"
@@ -16115,6 +16304,7 @@ get_mesh_peers_json() {
 				fi
 			fi
 			[ "$_umtu_synced" = "1" ] || _mesh_sync_node_ctrl_umtu "" "" "0"
+			[ "${_nf_tuned:-0}" = "1" ] || _mesh_tune_nearfield_txpower /tmp/master_ctrl_topo.json "${_mt_stable_bss:-}" 2>/dev/null || true
 			local uinfo usig urate sig_txt
 			uinfo=$(get_local_uplink_info)
 			usig=$(printf '%s' "$uinfo" | cut -d'|' -f2)
@@ -16128,6 +16318,7 @@ get_mesh_peers_json() {
 			return 0
 		fi
 		[ "$_umtu_synced" = "1" ] || _mesh_sync_node_ctrl_umtu "" "" "0"
+		_mesh_restore_nearfield_txpower 2>/dev/null || true
 		echo "0|0|true|[]"
 		return 0
 	fi
@@ -19560,6 +19751,7 @@ handle_pair_cmd() {
 }
 
 handle_controller_cmd() {
+	_mesh_restore_nearfield_txpower 2>/dev/null || true
 	if is_r1_lan_tunnel_active; then
 		log_mesh "⚠️ Bỏ qua lệnh chuyển Router Chính vì Router đang chạy r1_lan_tunnel — hãy tắt r1_lan_tunnel trước nếu muốn đổi chế độ Mesh."
 		refresh_status_cache
@@ -19681,6 +19873,7 @@ handle_node_cmd() {
 }
 
 handle_unmesh_cmd() {
+	_mesh_restore_nearfield_txpower 2>/dev/null || true
 	if is_r1_lan_tunnel_active; then
 		log_mesh "⚠️ Bỏ qua lệnh gỡ Mesh vì Router đang chạy r1_lan_tunnel — hãy tắt r1_lan_tunnel trước nếu muốn đổi chế độ Mesh."
 		refresh_status_cache
@@ -20502,6 +20695,12 @@ case "$1" in
 			[ "$en_uci" = "1" ] && en_js=true || en_js=false
 			echo "{\"success\":true,\"enabled\":${en_js},\"busy\":true,\"searching\":false,\"cfg_mode\":\"$(json_esc "${md_uci:-auto}")\",\"role\":\"unknown\"}"
 		fi
+		;;
+	pull_cluster_mwan)
+		CFG_KEY=$(uci -q get "${MESH_UCI}.mesh.key" 2>/dev/null || true)
+		_cm_gw=$(uci -q get "${MESH_UCI}.mesh.master_lan_ip" 2>/dev/null | tr -cd '0-9.')
+		[ -n "$_cm_gw" ] || _cm_gw="192.168.1.1"
+		_mesh_pull_cluster_mwan_locked "$_cm_gw" "" >/dev/null 2>&1 || true
 		;;
 	refresh_cache)
 		run_locked_try refresh_status_cache || true

@@ -114,6 +114,7 @@ return baseclass.extend({
         var lowPingTarget = '';
         var lastStats = {};
         var lastSampleMs = null;
+        var lastRateSourceKey = '';
         var lastKnownTotal = { rx: null, tx: null };
         var currentWeights = {};
         var currentData = null;
@@ -788,8 +789,18 @@ return baseclass.extend({
                 });
             }
             var isPreview = !(en && st.running) && !(Array.isArray(st.wans) && st.wans.length) && wans.length > 0;
-            var hasSrvMs = (typeof res.sample_ms === 'number' && isFinite(res.sample_ms) && res.sample_ms >= 0);
-            var curSampleMs = hasSrvMs ? res.sample_ms : null;
+            var rateSourceKey = isClusterView
+                ? ('cluster:' + String(cm.master_ip || '') + ':' + String(cm.instance_id || ''))
+                : ('local:' + String(st.instance_id || ''));
+            if (rateSourceKey !== lastRateSourceKey) {
+                lastStats = {};
+                lastSampleMs = null;
+                lastKnownTotal = { rx: null, tx: null };
+                lastRateSourceKey = rateSourceKey;
+            }
+            var rawSampleMs = isClusterView ? cm.sample_ms : res.sample_ms;
+            var hasSrvMs = (typeof rawSampleMs === 'number' && isFinite(rawSampleMs) && rawSampleMs >= 0);
+            var curSampleMs = hasSrvMs ? rawSampleMs : null;
             var elapsedMs = (curSampleMs !== null && lastSampleMs !== null) ? (curSampleMs - lastSampleMs) : null;
             var shortBurst = (curSampleMs !== null && elapsedMs !== null && elapsedMs >= 0 && elapsedMs < 500);
             var acceptTick = (curSampleMs !== null) && !shortBurst;

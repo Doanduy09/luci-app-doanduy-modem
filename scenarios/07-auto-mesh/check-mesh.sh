@@ -5225,6 +5225,7 @@ printf '}\n' >> "$TDIR/gpj_node.sh"
 _mesh_sync_ctrl_marp() { :; }
 get_upstream_gateway() { echo 192.168.1.1; }
 _mesh_fetch_cluster_mwan_cache() { :; }
+_mesh_pull_cluster_mwan_locked() { :; }
 json_esc() { printf '%s' "$1"; }
 ping() { return "${FAKE_PING_RC:-1}"; }
 fetch_http_fast() { printf '%s' "${FAKE_HTTP:-}"; }
@@ -5372,6 +5373,7 @@ _mesh_mono_uptime_int() { echo "${FAKE_NM:-200}"; }
 _mesh_sync_ctrl_marp() { :; }
 _mesh_sync_node_ctrl_umtu() { :; }
 _mesh_fetch_cluster_mwan_cache() { :; }
+_mesh_pull_cluster_mwan_locked() { :; }
 get_upstream_gateway() { echo "192.168.1.1"; }
 get_node_ip() { echo "192.168.1.10"; }
 _mesh_uci_get_committed() { echo "${FAKE_STA_SSID:-DOANDUY_MESH_R}"; }
@@ -8257,3 +8259,90 @@ EOF
   )
   echo "mesh_icon_cache.lua security, quota & override tests passed."
 fi
+# r259 Part A/D checks: 0600 cluster_mwan cache, pull_cluster_mwan CLI, near-field mtwifi TX power backoff behavioral test
+grep -q 'chmod 600 "$_tmp"' luci-app-doanduy-modem/root/usr/bin/auto_mesh
+grep -q 'pull_cluster_mwan)' luci-app-doanduy-modem/root/usr/bin/auto_mesh
+grep -q 'PowerDropCtrl' luci-app-doanduy-modem/root/usr/bin/auto_mesh
+_nf_ln=$(grep -n '_nf_tuned=1' luci-app-doanduy-modem/root/usr/bin/auto_mesh | head -n1 | cut -d: -f1)
+_mp_ln=$(grep -n 'printf .*mcnt.*macnt.*_node_ri.*mpeers' luci-app-doanduy-modem/root/usr/bin/auto_mesh | head -n1 | cut -d: -f1)
+[ -n "$_nf_ln" ] && [ -n "$_mp_ln" ] && [ "$_nf_ln" -lt "$_mp_ln" ]
+grep -q 'sample_ms' luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
+grep -q 'pull_cluster_mwan' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan
+if command -v jsonfilter >/dev/null 2>&1; then
+  (
+    _nf_t=$(mktemp -d)
+    trap 'rm -rf "$_nf_t"' EXIT
+    mkdir -p "$_nf_t/bin" "$_nf_t/state"
+    printf '{"QUICK_DEVICE_CFGS":{"TxPower":{"option":"txpower","command":"PowerDropCtrl"}}}\n' > "$_nf_t/dat-defs.json"
+    cat > "$_nf_t/bin/uci" <<'MOCKUCI'
+#!/bin/sh
+case "$*" in
+  "show wireless") echo "wireless.MT7986_1_2=wifi-device" ;;
+  "-q get network.lan.ipaddr") echo "192.168.1.14" ;;
+  "-q get wireless.MT7986_1_2.type") echo "mtwifi" ;;
+  "-q get wireless.MT7986_1_2.band") echo "5g" ;;
+  "-q get wireless.MT7986_1_2.phy") echo "rax0" ;;
+  "-q get wireless.MT7986_1_2.txpower") echo "100" ;;
+esac
+MOCKUCI
+    cat > "$_nf_t/bin/iwpriv" <<MOCKIWP
+#!/bin/sh
+echo "IWPRIV:\$*" >> "$_nf_t/iwpriv.log"
+MOCKIWP
+    cat > "$_nf_t/bin/iwinfo" <<'MOCKIWI'
+#!/bin/sh
+echo "AA:BB:CC:DD:EE:FF  ${FAKE_CLI_RSSI:--45} dBm / -95 dBm"
+MOCKIWI
+    chmod +x "$_nf_t/bin/uci" "$_nf_t/bin/iwpriv" "$_nf_t/bin/iwinfo"
+    awk '/^_mesh_nf_restore_one\(\) \{/,/^_mesh_fetch_cluster_mwan_cache\(\) \{/' luci-app-doanduy-modem/root/usr/bin/auto_mesh | sed '$d' | sed "s|/var/run/doanduy_mesh|$_nf_t/state|g" > "$_nf_t/nf.sh"
+    echo '_mesh_mono_uptime_int() { echo "${FAKE_MONO:-100}"; }' >> "$_nf_t/nf.sh"
+    echo 'log_mesh() { echo "LOG:$*" >> "'"$_nf_t"'/log"; }' >> "$_nf_t/nf.sh"
+    _now=$(date +%s)
+    printf '{"ts":%d,"peers":[{"ip":"192.168.1.14","signal":"-16 dBm • 108 Mbps"}]}\n' "$_now" > "$_nf_t/topo.json"
+    PATH="$_nf_t/bin:$PATH" MTWIFI_DAT_DEFS="$_nf_t/dat-defs.json" FAKE_MONO=100 sh -c ". '$_nf_t/nf.sh'; _mesh_tune_nearfield_txpower '$_nf_t/topo.json' 'DE:D8:7C:54:8C:D8'"
+    [ ! -s "$_nf_t/iwpriv.log" ]
+    _now2=$((_now + 1))
+    printf '{"ts":%d,"peers":[{"ip":"192.168.1.14","signal":"-16 dBm • 108 Mbps"}]}\n' "$_now2" > "$_nf_t/topo.json"
+    PATH="$_nf_t/bin:$PATH" MTWIFI_DAT_DEFS="$_nf_t/dat-defs.json" FAKE_MONO=135 sh -c ". '$_nf_t/nf.sh'; _mesh_tune_nearfield_txpower '$_nf_t/topo.json' 'DE:D8:7C:54:8C:D8'"
+    grep -q 'IWPRIV:rax0 set PercentageCtrl=1' "$_nf_t/iwpriv.log"
+    grep -q 'IWPRIV:rax0 set PowerDropCtrl=50' "$_nf_t/iwpriv.log"
+    : > "$_nf_t/iwpriv.log"
+    _now3=$((_now + 2))
+    printf '{"ts":%d,"peers":[{"ip":"192.168.1.14","signal":"-16 dBm • 108 Mbps"}]}\n' "$_now3" > "$_nf_t/topo.json"
+    PATH="$_nf_t/bin:$PATH" MTWIFI_DAT_DEFS="$_nf_t/dat-defs.json" FAKE_CLI_RSSI=-62 FAKE_MONO=150 sh -c ". '$_nf_t/nf.sh'; _mesh_tune_nearfield_txpower '$_nf_t/topo.json' 'DE:D8:7C:54:8C:D8'"
+    grep -q 'IWPRIV:rax0 set PowerDropCtrl=100' "$_nf_t/iwpriv.log"
+    grep -q 'IWPRIV:rax0 set PercentageCtrl=0' "$_nf_t/iwpriv.log"
+    [ ! -f "$_nf_t/state/nf_txp_MT7986_1_2.orig" ]
+    # Re-engage backoff then test failed-restore keeps state file & missing-topology / missing-telemetry restore
+    : > "$_nf_t/iwpriv.log"
+    _now4=$((_now + 10)); _now5=$((_now + 11))
+    printf '{"ts":%d,"peers":[{"ip":"192.168.1.14","signal":"-16 dBm • 108 Mbps"}]}\n' "$_now4" > "$_nf_t/topo.json"
+    PATH="$_nf_t/bin:$PATH" MTWIFI_DAT_DEFS="$_nf_t/dat-defs.json" FAKE_MONO=200 sh -c ". '$_nf_t/nf.sh'; _mesh_tune_nearfield_txpower '$_nf_t/topo.json' 'DE:D8:7C:54:8C:D8'"
+    printf '{"ts":%d,"peers":[{"ip":"192.168.1.14","signal":"-16 dBm • 108 Mbps"}]}\n' "$_now5" > "$_nf_t/topo.json"
+    PATH="$_nf_t/bin:$PATH" MTWIFI_DAT_DEFS="$_nf_t/dat-defs.json" FAKE_MONO=240 sh -c ". '$_nf_t/nf.sh'; _mesh_tune_nearfield_txpower '$_nf_t/topo.json' 'DE:D8:7C:54:8C:D8'"
+    [ -f "$_nf_t/state/nf_txp_MT7986_1_2.orig" ]
+    # Failed restore MUST preserve state file
+    cat > "$_nf_t/bin/iwpriv" <<'MOCKIWPF'
+#!/bin/sh
+exit 1
+MOCKIWPF
+    chmod +x "$_nf_t/bin/iwpriv"
+    PATH="$_nf_t/bin:$PATH" MTWIFI_DAT_DEFS="$_nf_t/dat-defs.json" FAKE_MONO=250 sh -c ". '$_nf_t/nf.sh'; _mesh_tune_nearfield_txpower '$_nf_t/missing_topo.json' 'DE:D8:7C:54:8C:D8'"
+    [ -f "$_nf_t/state/nf_txp_MT7986_1_2.orig" ]
+    # Missing peer RSSI with working iwpriv MUST restore & delete state file
+    cat > "$_nf_t/bin/iwpriv" <<MOCKIWPO
+#!/bin/sh
+echo "IWPRIV:\$*" >> "$_nf_t/iwpriv.log"
+MOCKIWPO
+    chmod +x "$_nf_t/bin/iwpriv"
+    : > "$_nf_t/iwpriv.log"
+    _now6=$((_now + 12))
+    printf '{"ts":%d,"peers":[{"ip":"192.168.1.99","signal":"-40 dBm"}]}\n' "$_now6" > "$_nf_t/topo.json"
+    PATH="$_nf_t/bin:$PATH" MTWIFI_DAT_DEFS="$_nf_t/dat-defs.json" FAKE_MONO=260 sh -c ". '$_nf_t/nf.sh'; _mesh_tune_nearfield_txpower '$_nf_t/topo.json' 'DE:D8:7C:54:8C:D8'"
+    grep -q 'IWPRIV:rax0 set PowerDropCtrl=100' "$_nf_t/iwpriv.log"
+    [ ! -f "$_nf_t/state/nf_txp_MT7986_1_2.orig" ]
+  )
+else
+  echo "[SKIP] r259 near-field jsonfilter behavioral subtest skipped (jsonfilter absent on host)"
+fi
+echo "r259 Part A/D static & cache-security checks passed."
