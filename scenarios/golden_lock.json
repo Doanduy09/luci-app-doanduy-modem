@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T03:20:25.090Z",
-      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
+      "verified_at": "2026-12-31T23:29:47.506Z",
+      "verified_on": "debian busybox ash 17/17 PASS r273_r17_17of17_ash.log",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -94,7 +94,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
-          "sha256": "0ea80448af5be3f41c6d41dbb400508495c75658d12e682f1621ab5a8f281db5",
+          "sha256": "e5523b8e2d2805eaf2dbe357d74f2a7c0c07769f67a7d4998c32646df18f8be5",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
@@ -118,7 +118,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe": {
-          "sha256": "9fb56b22e3b279e80bdc15d9c9ccbae5e295c5f8cf45f8ba0add70ab0506a2d9",
+          "sha256": "1912c115269ed1a48d3d151e63ce362b8e0fd4328250248f569af93035c21624",
           "mode": "100755"
         },
         "scenarios/00-core-shared/README.md": {
@@ -284,8 +284,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T02:02:58.841Z",
-      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
+      "verified_at": "2026-12-31T15:13:04.241Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -296,7 +296,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
-          "sha256": "5cf1b6f584144f966ebe8c85a79f236249b9dd7fc616eb459bd7dbe199a73943",
+          "sha256": "016d0766c896654dbad9586412db4cbd1db95d1565ae9b6004cc597b2062f8fd",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
@@ -429,8 +429,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T03:20:25.249Z",
-      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
+      "verified_at": "2026-12-31T15:13:04.371Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -439,12 +439,16 @@
           "sha256": "35539a6ffd6053d8691804fb161ad82859927c1a8b61472c70f991634f5746b5",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/root/etc/hotplug.d/iface/96-doanduy-adshield": {
+          "sha256": "645ad924303dd4857686412d6956db3e514cf41a2b698e226ea8dfe89939e761",
+          "mode": "100755"
+        },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
           "sha256": "efd231f9aab240d03a37320968e1453a6a0ae06221776f563566277a7218d9f5",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
-          "sha256": "dd45c19533e50523d1ef76ad56f46f57b55a62aa4bcd274aa2f20f4d0a19f31c",
+          "sha256": "b45a69b196423992d131b35d5e7fd1deccc55060965d8cb4c10a7a1fce61534c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/clean_dns.sh": {
@@ -452,7 +456,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "6d1309dd22937fc1faecff26e996f14edb8d1ae2f2e3f65c32fe1690d8fe3c90",
+          "sha256": "eabc58c6f5d2ec6e7a3c5c62cbc09797e602f5865b64b040b15ee3357f4d5a2e",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh": {
@@ -488,7 +492,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/check-adshield-optimizer.sh": {
-          "sha256": "8c271c02b12eee7587dc061abe61ccad79cfbcb55887f859797093024538aec0",
+          "sha256": "6899fa5663a39b1072a0db4a9871a502ecfdcee6bf917f43d0b47d8262d2aa9f",
           "mode": "100755"
         },
         "scenarios/05-adshield-optimizer/check.ps1": {
@@ -500,7 +504,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/manifest.json": {
-          "sha256": "9dc5ca3873ce6bec143edace795d83088573ef356e9238b991164514a2c0df33",
+          "sha256": "1ee952bc4069ce81e301adb525b71d14fa63a0b011ab60d0f4a142af1de5c626",
           "mode": "100644"
         }
       }
@@ -581,8 +585,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T08:47:51.297Z",
-      "verified_on": "r272: 68 visually-audited Duydoan-IPQ-MDT router cutouts (540 total) + normalized collision gate + 16KiB cap + 749-device 0-regression + Codex GO",
+      "verified_at": "2027-01-01T01:03:31.158Z",
+      "verified_on": "debian-ash-17of17-r273-r21",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -2780,7 +2784,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "1366aec7cf282f73b910c0f6d29217d94bcf9e3e80209b3f435cf7396f51c2e1",
+          "sha256": "56941ccd0744657f370bbf0ab4fcb3de13e350b2806eb4df4e0ee1d2797ea013",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua": {
@@ -2800,7 +2804,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "1b8cf1c74cf6ae4e4f56d1d583c2c1569cb0480855cffe6322fdf16b0cdffce0",
+          "sha256": "62fad8cb61f279527716a1c327efbc3741e6f0e5054dc3d2a2dbea96d7d0e1c3",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -2813,8 +2817,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T03:20:25.677Z",
-      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
+      "verified_at": "2027-01-01T01:03:31.340Z",
+      "verified_on": "debian-ash-17of17-r273-r21",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -2840,15 +2844,15 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "1366aec7cf282f73b910c0f6d29217d94bcf9e3e80209b3f435cf7396f51c2e1",
+          "sha256": "56941ccd0744657f370bbf0ab4fcb3de13e350b2806eb4df4e0ee1d2797ea013",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "6d1309dd22937fc1faecff26e996f14edb8d1ae2f2e3f65c32fe1690d8fe3c90",
+          "sha256": "eabc58c6f5d2ec6e7a3c5c62cbc09797e602f5865b64b040b15ee3357f4d5a2e",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "b8a6b41beffe7b112f1fb8c104a4d676ae6a772ae6147bc35670756b7899f2db",
+          "sha256": "c9582192fec1f354ac2c17f3541f3a27f71111a78c59e37edede314657e92b2c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -2868,7 +2872,7 @@
           "mode": "100644"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "a3366b65b98f0675b32115e5e80c9cbb0f42d4704ff52d956b2f0006ad877720",
+          "sha256": "4e50c0d319075913ca0049b0afc973353a0334f74e0d0f204d3c080e26b74a23",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

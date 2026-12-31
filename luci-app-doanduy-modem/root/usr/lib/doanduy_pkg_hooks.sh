@@ -526,11 +526,15 @@ do_postinst() {
 
 	local _bak_dir="/etc/config/.doanduy_upgrade_backups" _owned_dispatch="" _tgt="" _apkn="" _safe_name=""
 	_dd_ensure_run_dir || true
-	: > "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true
+	local _inh_gen="" _inh_fail=0
+	if ! _inh_gen=$(_dd_write_upgrade_inhibit_token "postinst") || [ -z "$_inh_gen" ]; then
+		_inh_fail=1
+		logger -t luci-app-doanduy-modem -p daemon.err "postinst: failed to publish upgrade_inhibit token" 2>/dev/null || true
+	fi
 	printf '%s|%s\n' "$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || echo 0)" "$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)" > /etc/config/.duydoan_post_upgrade 2>/dev/null && chmod 600 /etc/config/.duydoan_post_upgrade 2>/dev/null || true
 	rm -f /tmp/doanduy-wd-state/nosim_streak_* /var/run/doanduy/wd-state/iface_* /tmp/doanduy_mesh_hygiene_done 2>/dev/null || true
 	mkdir -p "$_bak_dir" "$DD_LOCK_DIR" /var/run 2>/dev/null || true
-	_owned_dispatch="/etc/uci-defaults/99-luci-app-doanduy-modem /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/doanduy_auto /etc/init.d/doanduy_ota /etc/init.d/doanduy_vm_tunnel /etc/init.d/doanduy_ts_recover /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/tty/98-doanduy-modem-unpark /etc/hotplug.d/ntp/25-doanduy-access /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /etc/rc.button/BTN_0 /etc/rc.button/BTN_9 /usr/lib/doanduy_pkg_hooks.sh /usr/lib/doanduy_cgi_guard.sh"
+	_owned_dispatch="/etc/uci-defaults/99-luci-app-doanduy-modem /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/doanduy_auto /etc/init.d/doanduy_ota /etc/init.d/doanduy_vm_tunnel /etc/init.d/doanduy_ts_recover /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/96-doanduy-adshield /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/tty/98-doanduy-modem-unpark /etc/hotplug.d/ntp/25-doanduy-access /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /etc/rc.button/BTN_0 /etc/rc.button/BTN_9 /usr/lib/doanduy_pkg_hooks.sh /usr/lib/doanduy_cgi_guard.sh"
 	for _tgt in $_owned_dispatch; do
 		_apkn="${_tgt}.apk-new"
 		_safe_name=$(printf '%s' "$_tgt" | tr '/' '_')
@@ -628,9 +632,145 @@ do_postinst() {
 
 	do_enqueue_rpcd
 	_enq_rc=$?
-	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; sleep 20; rm -f "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
-	[ "$_defaults_fail" -ne 0 ] && return 1
+	if [ -n "$_inh_gen" ]; then
+		_dd_schedule_upgrade_inhibit_release "$_inh_gen" || _inh_fail=1
+	elif [ ! -f "${DD_RUN_DIR}/upgrade_inhibit" ] && [ ! -f /var/run/doanduy_auto.stopped ] && [ -x "${DOANDUY_ADSHIELD_BIN:-/usr/bin/adshield}" ]; then
+		logger -t luci-app-doanduy-modem -p daemon.warn "postinst: skipping inhibit unlink (empty gen); running direct AdShield reconcile" 2>/dev/null || true
+		"${DOANDUY_ADSHIELD_BIN:-/usr/bin/adshield}" refresh_firewall >/dev/null 2>&1 || true
+	fi
+	{ [ "$_defaults_fail" -ne 0 ] || [ "$_inh_fail" -ne 0 ]; } && return 1
 	return "$_enq_rc"
+}
+
+_dd_write_upgrade_inhibit_token() {
+	local _tag="${1:-pkg}" _lk="${DD_LOCK_DIR:-/var/lock}/doanduy_upgrade_inhibit.lock" _tok="" _seq=0 _sf="${DD_RUN_DIR}/.upgrade_inhibit_seq"
+	mkdir -p "${DD_LOCK_DIR:-/var/lock}" "$DD_RUN_DIR" 2>/dev/null || return 1
+	(
+		if command -v flock >/dev/null 2>&1; then
+			{ command exec 6>"$_lk"; } 2>/dev/null || exit 1
+			local _wi=0
+			while ! flock -x -n 6 2>/dev/null; do
+				_wi=$((_wi + 1))
+				[ "$_wi" -ge 50 ] && exit 1
+				usleep 100000 2>/dev/null || sleep 1
+			done
+		fi
+		[ -r "$_sf" ] && _seq=$(tr -dc '0-9' < "$_sf" 2>/dev/null || echo 0)
+		[ -n "$_seq" ] || _seq=0
+		_seq=$((_seq + 1))
+		( umask 077; printf '%s\n' "$_seq" > "${_sf}.tmp.$$" && mv -f "${_sf}.tmp.$$" "$_sf" ) 2>/dev/null || { rm -f "${_sf}.tmp.$$" 2>/dev/null || true; exit 1; }
+		_tok="${_tag}:$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || echo 0):$$:$(awk '{print $1}' /proc/uptime 2>/dev/null || echo 0):${_seq}"
+		( umask 077; printf '%s\n' "$_tok" > "${DD_RUN_DIR}/upgrade_inhibit.tmp.$$" && mv -f "${DD_RUN_DIR}/upgrade_inhibit.tmp.$$" "${DD_RUN_DIR}/upgrade_inhibit" ) 2>/dev/null || { rm -f "${DD_RUN_DIR}/upgrade_inhibit.tmp.$$" 2>/dev/null || true; exit 1; }
+		[ -s "${DD_RUN_DIR}/upgrade_inhibit" ] || exit 1
+		printf '%s\n' "$_tok"
+	)
+}
+
+_dd_pkg_tx_active() {
+	local _opkg_lk="${OPKG_LOCK_FILE:-/var/lock/opkg.lock}" _apk_lk="${APK_LOCK_FILE:-/lib/apk/db/lock}" _pf="" _pid="" _cmd="" _argv0=""
+	[ -f "$DD_TX_GATE" ] && return 0
+	if command -v flock >/dev/null 2>&1; then
+		if [ -f "$_opkg_lk" ]; then
+			( { command exec 4<"$_opkg_lk"; } 2>/dev/null && flock -s -n 4 2>/dev/null ) || return 0
+		fi
+		if [ -f "$_apk_lk" ]; then
+			( { command exec 4<"$_apk_lk"; } 2>/dev/null && flock -s -n 4 2>/dev/null ) || return 0
+		fi
+	fi
+	if [ "${DOANDUY_IGNORE_HOST_PKG_PROCS:-0}" != "1" ]; then
+		for _pf in /proc/[0-9]*/cmdline; do
+			[ -r "$_pf" ] || continue
+			_pid="${_pf#/proc/}"; _pid="${_pid%/cmdline}"
+			[ "$_pid" = "$$" ] && continue
+			_cmd=$(tr '\000' ' ' < "$_pf" 2>/dev/null || true)
+			_argv0="${_cmd%% *}"
+			case "$_argv0" in
+				*/apk|apk|*/opkg|opkg) return 0 ;;
+			esac
+		done
+	fi
+	return 1
+}
+
+_dd_schedule_upgrade_inhibit_release() {
+	local _gen="${1:-}" _ad_bin="${DOANDUY_ADSHIELD_BIN:-/usr/bin/adshield}" _msf="${DOANDUY_MESH_SAVED_SVC_FILE:-/etc/config/doanduy_mesh_saved_svc}" _wait_s="${DOANDUY_UPGRADE_INHIBIT_SEC:-20}" _lk="${DD_LOCK_DIR:-/var/lock}/doanduy_upgrade_inhibit.lock"
+	[ -n "$_gen" ] || return 1
+	_dd_inhibit_release_worker() {
+		local _rel_rc=0 _itry=0 _irc=0 _cur_tok="" _p=0 _max_p="${DOANDUY_PRERM_MAX_BUSY_POLLS:-18}"
+		[ "$_wait_s" -gt 0 ] 2>/dev/null && sleep "$_wait_s"
+		case "$_gen" in
+			prerm:*)
+				while _dd_pkg_tx_active; do
+					[ "$(cat "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true)" = "$_gen" ] || return 0
+					_p=$((_p + 1))
+					if [ "$_p" -ge "$_max_p" ]; then
+						command -v logger >/dev/null 2>&1 && logger -t luci-app-doanduy-modem -p daemon.warn "prerm: package transaction still active after ${_max_p} checks; keeping upgrade_inhibit" 2>/dev/null || true
+						return 75
+					fi
+					if [ "$_wait_s" -gt 0 ] 2>/dev/null; then
+						sleep "$_wait_s"
+					else
+						usleep 100000 2>/dev/null || sleep 1
+					fi
+				done
+				;;
+		esac
+		mkdir -p "${DD_LOCK_DIR:-/var/lock}" 2>/dev/null || true
+		(
+			if command -v flock >/dev/null 2>&1; then
+				{ command exec 6>"$_lk"; } 2>/dev/null || exit 1
+				local _wi=0
+				while ! flock -x -n 6 2>/dev/null; do
+					_wi=$((_wi + 1))
+					[ "$_wi" -ge 50 ] && exit 1
+					usleep 100000 2>/dev/null || sleep 1
+				done
+			fi
+			[ -n "$_gen" ] || exit 1
+			_cur_tok=$(cat "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true)
+			if [ -z "$_cur_tok" ] || [ "$_cur_tok" != "$_gen" ]; then
+				exit 2
+			fi
+			case "$_gen" in
+				prerm:*) _dd_pkg_tx_active && exit 75 ;;
+			esac
+			rm -f "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || exit 1
+			[ ! -e "${DD_RUN_DIR}/upgrade_inhibit" ] || exit 1
+			exit 0
+		) || _rel_rc=$?
+		if [ "$_rel_rc" -eq 2 ]; then
+			return 0
+		elif [ "$_rel_rc" -eq 75 ]; then
+			command -v logger >/dev/null 2>&1 && logger -t luci-app-doanduy-modem -p daemon.warn "prerm: transaction became active before unlink; keeping upgrade_inhibit" 2>/dev/null || true
+			return 75
+		elif [ "$_rel_rc" -ne 0 ]; then
+			command -v logger >/dev/null 2>&1 && logger -t luci-app-doanduy-modem -p daemon.warn "postinst: failed to clear upgrade_inhibit (rc=$_rel_rc)" 2>/dev/null || true
+			return 1
+		fi
+		# FD 6 lock is now released BEFORE invoking AdShield; run bounded logged reconcile.
+		if [ ! -f /var/run/doanduy_auto.stopped ] && [ -x "$_ad_bin" ]; then
+			_itry=0
+			while [ "$_itry" -lt 3 ]; do
+				_itry=$((_itry + 1))
+				[ ! -f "${DD_RUN_DIR}/upgrade_inhibit" ] && [ ! -f /var/run/doanduy_auto.stopped ] || return 0
+				_irc=0
+				if [ -f "${_msf}.adshield_restore" ]; then
+					"$_ad_bin" restore_if_pending >/dev/null 2>&1 || _irc=$?
+				else
+					"$_ad_bin" refresh_firewall >/dev/null 2>&1 || _irc=$?
+				fi
+				[ "$_irc" -eq 0 ] || [ "$_irc" -eq 2 ] && return 0
+				[ "$_itry" -lt 3 ] && sleep "${DOANDUY_UPGRADE_RECONCILE_SLEEP:-2}"
+			done
+			command -v logger >/dev/null 2>&1 && logger -t luci-app-doanduy-modem -p daemon.warn "postinst: AdShield reconcile failed after upgrade_inhibit release (rc=$_irc)" 2>/dev/null || true
+			return "$_irc"
+		fi
+	}
+	if [ "${DOANDUY_UPGRADE_INHIBIT_SYNC:-0}" = "1" ]; then
+		_dd_inhibit_release_worker
+	else
+		( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _dd_inhibit_release_worker ) </dev/null >/dev/null 2>&1 &
+	fi
 }
 
 _dd_stage_prerm_recovery() {
@@ -1285,7 +1425,13 @@ do_prerm() {
 
 	# On upgrade (opkg `prerm upgrade <ver>`, APK `PKG_UPGRADE=1`, or APK multi-arg upgrade `$# >= 2`), preserve live filtering across upgrade!
 	if [ "${1:-}" = "upgrade" ] || [ "${PKG_UPGRADE:-0}" = "1" ] || [ "$#" -ge 2 ]; then
-		: > "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true
+		local _prerm_gen=""
+		if ! _prerm_gen=$(_dd_write_upgrade_inhibit_token "prerm") || [ -z "$_prerm_gen" ]; then
+			logger -t luci-app-doanduy-modem -p daemon.err "prerm: failed to publish upgrade_inhibit token" 2>/dev/null || true
+			rm -f "$DD_TX_GATE" /tmp/dd_postinst_tx_gate 2>/dev/null || true
+			return 1
+		fi
+		_dd_schedule_upgrade_inhibit_release "$_prerm_gen" || true
 		/etc/init.d/doanduy_access stop >/dev/null 2>&1 || true
 		/etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
 		[ -x /usr/bin/remote_web_tunnel.sh ] && /usr/bin/remote_web_tunnel.sh stop silent >/dev/null 2>&1 || true

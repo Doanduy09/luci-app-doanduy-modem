@@ -1,0 +1,161 @@
+#!/bin/sh
+case "${script:-$0}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exit 0 ;; esac
+# Reconcile AdShield nftables DNAT after LAN IP/prefix/data changes (non-blocking, atomic claim, unified retry).
+[ "${INTERFACE:-}" = "lan" ] || exit 0
+case "${ACTION:-}" in
+	ifup|ifupdate|ifdown) ;;
+	*) exit 0 ;;
+esac
+
+ADSHIELD_BIN="${ADSHIELD_BIN:-/usr/bin/adshield}"
+STATUS_FILE="${ADSHIELD_STATUS_FILE:-/etc/config/adshield_status}"
+MESH_SAVED_SVC_FILE="${ADSHIELD_MESH_SAVED_SVC_FILE:-/etc/config/doanduy_mesh_saved_svc}"
+MESH_PAUSED_FILE="${ADSHIELD_MESH_PAUSED_FILE:-/tmp/doanduy_mesh_node_paused}"
+MESH_SVC_MODE_FILE="${ADSHIELD_MESH_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}"
+RUN_DIR="${ADSHIELD_RUN_DIR:-${DOANDUY_RUN_DIR:-/var/run/doanduy}}"
+MESH_EPOCH_FILE="${ADSHIELD_MESH_EPOCH_FILE:-${RUN_DIR}/auto_mesh_epoch}"
+PEND_F="${RUN_DIR}/adshield_hp.pending"
+RETRY_F="${RUN_DIR}/adshield_hp.retry"
+LOCK_F="${RUN_DIR}/adshield_hp.lock"
+
+[ -x "$ADSHIELD_BIN" ] || exit 0
+[ ! -f /var/run/doanduy_auto.stopped ] && [ ! -f "${RUN_DIR}/upgrade_inhibit" ] || exit 0
+
+_is_paused=0
+[ -f "$MESH_PAUSED_FILE" ] && _is_paused=1
+[ -f "$MESH_SAVED_SVC_FILE" ] && _is_paused=1
+case "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null | tr -d ' \r\n')" in
+	l2_node|l3_node) _is_paused=1 ;;
+esac
+
+_has_restore=0
+[ -f "${MESH_SAVED_SVC_FILE}.adshield_restore" ] && _has_restore=1
+_ad_en=0
+[ "$(cat "$STATUS_FILE" 2>/dev/null | tr -d ' \r\n')" = "1" ] && _ad_en=1
+
+if [ "$_is_paused" = "0" ] && [ "$_has_restore" = "0" ] && [ "$_ad_en" = "0" ] && [ "$ACTION" != "ifdown" ] && [ ! -s "${RUN_DIR}/adshield_ct_retry" ]; then
+	exit 0
+fi
+
+mkdir -p "$RUN_DIR" 2>/dev/null || exit 0
+if [ -e "$MESH_EPOCH_FILE" ]; then
+	_ep=$(tr -cd '0-9' < "$MESH_EPOCH_FILE" 2>/dev/null || true)
+	[ -n "$_ep" ] || _ep="invalid"
+else
+	_ep="none"
+fi
+( umask 077; printf '%s|%s|%s|%s|%s|0\n' "$ACTION" "$_ep" "${IFUPDATE_ADDRESSES:-0}" "${IFUPDATE_PREFIXES:-0}" "${IFUPDATE_DATA:-0}" > "${PEND_F}.tmp.$$" && mv -f "${PEND_F}.tmp.$$" "$PEND_F" ) 2>/dev/null || { rm -f "${PEND_F}.tmp.$$" 2>/dev/null || true; exit 0; }
+
+_run_worker() {
+	(
+		[ -n "${ADSHIELD_HP_SYNC:-}" ] || exec >/dev/null 2>&1 </dev/null
+		exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null || true
+		_ad_hp_is_paused_now() {
+			[ -f "$MESH_PAUSED_FILE" ] && return 0
+			[ -f "$MESH_SAVED_SVC_FILE" ] && return 0
+			case "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null | tr -d ' \r\n')" in
+				l2_node|l3_node) return 0 ;;
+			esac
+			return 1
+		}
+		_ad_hp_pass() {
+			local _claim="${PEND_F}.claim.$$" _src="" _act="" _ev_ep="" _u_addr="" _u_pfx="" _u_data="" _rgen="0" _cur_ep="" _try=0 _max_try=4 _rc=0 _lan_up="" _hj=""
+			while [ -f "$PEND_F" ] || [ -f "$RETRY_F" ]; do
+				if [ -f "$PEND_F" ]; then
+					_src="$PEND_F"
+				else
+					_src="$RETRY_F"
+				fi
+				if ! mv -f "$_src" "$_claim" 2>/dev/null; then
+					{ [ -f "$PEND_F" ] || [ -f "$RETRY_F" ]; } && continue || break
+				fi
+				[ "$_src" = "$PEND_F" ] && rm -f "$RETRY_F" 2>/dev/null || true
+				IFS='|' read -r _act _ev_ep _u_addr _u_pfx _u_data _rgen < "$_claim" 2>/dev/null || _act=""
+				rm -f "$_claim" 2>/dev/null || true
+				[ -n "$_act" ] || continue
+				[ -n "$_rgen" ] || _rgen=0
+				[ ! -f /var/run/doanduy_auto.stopped ] && [ ! -f "${RUN_DIR}/upgrade_inhibit" ] || return 0
+				if [ -e "$MESH_EPOCH_FILE" ]; then
+					_cur_ep=$(tr -cd '0-9' < "$MESH_EPOCH_FILE" 2>/dev/null || true)
+					[ -n "$_cur_ep" ] || _cur_ep="invalid"
+				else
+					_cur_ep="none"
+				fi
+				if [ "$_ev_ep" != "$_cur_ep" ]; then
+					_act="reconcile"
+				fi
+				if [ "$_act" = "ifupdate" ] && [ "$_u_addr" != "1" ] && [ "$_u_pfx" != "1" ] && [ "$_u_data" != "1" ] && [ ! -f "${MESH_SAVED_SVC_FILE}.adshield_restore" ] && [ ! -s "${RUN_DIR}/adshield_ct_retry" ] && ! _ad_hp_is_paused_now; then
+					_hj=$("$ADSHIELD_BIN" status 2>/dev/null 9>&- | jsonfilter -e '@.dns_hijack' 2>/dev/null | head -n 1 || echo 0)
+					[ "$_hj" = "1" ] && continue
+				fi
+				# Unified bounded retry loop covering paused cleanup, pending-restore ifdown cleanup, restore_if_pending, and refresh_firewall.
+				_try=0
+				_max_try="${ADSHIELD_HP_MAX_TRIES:-4}"
+				_rc=0
+				while [ "$_try" -lt "$_max_try" ]; do
+					_try=$((_try + 1))
+					[ ! -f /var/run/doanduy_auto.stopped ] && [ ! -f "${RUN_DIR}/upgrade_inhibit" ] || break
+					if [ -e "$MESH_EPOCH_FILE" ]; then
+						_cur_ep=$(tr -cd '0-9' < "$MESH_EPOCH_FILE" 2>/dev/null || true)
+						[ -n "$_cur_ep" ] || _cur_ep="invalid"
+					else
+						_cur_ep="none"
+					fi
+					local _arg_ep=""
+					[ "$_cur_ep" != "none" ] && _arg_ep="$_cur_ep"
+					_rc=0
+					if _ad_hp_is_paused_now; then
+						"$ADSHIELD_BIN" refresh_firewall >/dev/null 2>&1 9>&- || _rc=$?
+					elif [ -f "${MESH_SAVED_SVC_FILE}.adshield_restore" ]; then
+						if [ "$_act" = "ifdown" ]; then
+							_lan_up=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null | head -n 1 || true)
+							if [ "$_lan_up" = "false" ]; then
+								"$ADSHIELD_BIN" refresh_firewall ifdown >/dev/null 2>&1 9>&- || _rc=$?
+							else
+								"$ADSHIELD_BIN" restore_if_pending "" "$_arg_ep" >/dev/null 2>&1 9>&- || _rc=$?
+							fi
+						else
+							"$ADSHIELD_BIN" restore_if_pending "" "$_arg_ep" >/dev/null 2>&1 9>&- || _rc=$?
+						fi
+					else
+						if [ "$(cat "$STATUS_FILE" 2>/dev/null | tr -d ' \r\n')" != "1" ] && [ "$_act" != "ifdown" ]; then
+							"$ADSHIELD_BIN" refresh_firewall >/dev/null 2>&1 9>&- || _rc=$?
+						else
+							"$ADSHIELD_BIN" refresh_firewall "$_act" >/dev/null 2>&1 9>&- || _rc=$?
+						fi
+					fi
+					[ "$_rc" -eq 0 ] && break
+					[ "$_rc" -eq 75 ] && { [ -f "${RUN_DIR}/upgrade_inhibit" ] || [ -f /var/run/doanduy_auto.stopped ]; } && break
+					[ -f "$PEND_F" ] && break
+					[ "$_try" -lt "$_max_try" ] && sleep "${ADSHIELD_HP_RETRY_SLEEP:-$_try}"
+				done
+				if [ "$_rc" -ne 0 ] && [ ! -f "$PEND_F" ] && [ ! -f "${RUN_DIR}/upgrade_inhibit" ] && [ ! -f /var/run/doanduy_auto.stopped ]; then
+					command -v logger >/dev/null 2>&1 && logger -t adshield-hotplug -p daemon.warn "LAN AdShield sync failed after ${_max_try} tries (act=${_act}, rc=${_rc}, rgen=${_rgen})" 2>/dev/null || true
+					if [ "$_rgen" -lt 1 ] 2>/dev/null; then
+						# Write retries ONLY to RETRY_F so foreground producers writing PEND_F can NEVER be clobbered!
+						( umask 077; printf '%s|%s|%s|%s|%s|1\n' "$_act" "$_cur_ep" "$_u_addr" "$_u_pfx" "$_u_data" > "${RETRY_F}.tmp.$$" && mv -f "${RETRY_F}.tmp.$$" "$RETRY_F" ) 2>/dev/null || rm -f "${RETRY_F}.tmp.$$" 2>/dev/null || true
+					fi
+				fi
+			done
+		}
+		while :; do
+			if command -v flock >/dev/null 2>&1; then
+				exec 9>"$LOCK_F" || return 0
+				flock -n 9 2>/dev/null || return 0
+				_ad_hp_pass
+				flock -u 9 2>/dev/null || true
+				exec 9>&- 2>/dev/null || true
+			else
+				_ad_hp_pass
+			fi
+			[ -f "$PEND_F" ] || [ -f "$RETRY_F" ] || break
+		done
+	)
+}
+
+if [ "${ADSHIELD_HP_SYNC:-0}" = "1" ]; then
+	_run_worker
+else
+	_run_worker &
+fi
+exit 0

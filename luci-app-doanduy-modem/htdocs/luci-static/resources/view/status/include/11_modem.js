@@ -25,10 +25,37 @@ function renderHwAccelCell(opt) {
 	    badgeColor = isActive ? '#16a34a' : (isPaused ? '#d97706' : '#64748b'),
 	    parts = [];
 
-	if (o.hw_accel_ppe_num > 0)
-		parts.push('%d PPE: %d luồng BIND'.format(o.hw_accel_ppe_num, o.hw_accel_flows || 0));
-	else if (isActive)
-		parts.push('%d luồng phần cứng'.format(o.hw_accel_flows || 0));
+	if (o.hw_accel_ppe_num > 0) {
+		if (o.hw_accel_flows_known === false)
+			parts.push('%d PPE: bộ đếm không sẵn có'.format(o.hw_accel_ppe_num));
+		else
+			parts.push('%d PPE: %d luồng BIND'.format(o.hw_accel_ppe_num, o.hw_accel_flows || 0));
+	}
+	else if (o.nss_ecm || (o.ecm_loaded && isActive)) {
+		var v4Known = (typeof o.ecm_accelerated_ipv4 === 'number' && o.ecm_accelerated_ipv4 >= 0),
+		    v6Known = (typeof o.ecm_accelerated_ipv6 === 'number' && o.ecm_accelerated_ipv6 >= 0);
+		if (v4Known && v6Known)
+			parts.push('NSS tăng tốc: %d luồng (IPv4: %d, IPv6: %d)'.format(o.ecm_accelerated_ipv4 + o.ecm_accelerated_ipv6, o.ecm_accelerated_ipv4, o.ecm_accelerated_ipv6));
+		else if (v4Known)
+			parts.push('NSS tăng tốc: IPv4 %d luồng (IPv6: không sẵn có)'.format(o.ecm_accelerated_ipv4));
+		else if (v6Known)
+			parts.push('NSS tăng tốc: IPv6 %d luồng (IPv4: không sẵn có)'.format(o.ecm_accelerated_ipv6));
+		else
+			parts.push('Bộ đếm NSS: không sẵn có');
+		if (typeof o.ecm_connections === 'number' && o.ecm_connections >= 0)
+			parts.push('ECM theo dõi: %d'.format(o.ecm_connections));
+		if (o.wan_driver) {
+			var rpsStr = String(o.wan_rps_mask || '');
+			parts.push('WAN: %s%s'.format(String(o.wan_driver), /[1-9a-fA-F]/.test(rpsStr) ? ' (RPS 0x' + rpsStr + ')' : ''));
+		}
+	}
+	else if (isActive) {
+		var isSwOnly = (o.offload_mode === 'fw4_sw' || /Software Flow Offload/i.test(engine));
+		if (o.hw_accel_flows_known === false)
+			parts.push(isSwOnly ? 'Bộ đếm luồng: không sẵn có' : 'Bộ đếm phần cứng: không sẵn có');
+		else
+			parts.push((isSwOnly ? '%d luồng offload phần mềm' : '%d luồng phần cứng').format(o.hw_accel_flows || 0));
+	}
 
 	if (o.hw_accel_ext_devs)
 		parts.push('Giao diện: ' + String(o.hw_accel_ext_devs));

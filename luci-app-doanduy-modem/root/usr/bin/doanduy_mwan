@@ -1006,11 +1006,158 @@ classify_wan_kind() {
     echo "ethernet"
 }
 
+_mwan_read_donor_meta() {
+    local _iface="$1" _mf="" _line="" _rat="" _td="" _ts="" _now=""
+    _mf="${RUN_DIR}/donor_meta_${_iface}"
+    if [ ! -r "$_mf" ]; then
+        echo "unknown|1"
+        return 0
+    fi
+    IFS= read -r _line < "$_mf" 2>/dev/null || _line=""
+    IFS='|' read -r _rat _td _ts <<EOF_DMETA
+$_line
+EOF_DMETA
+    case "$_rat" in 5g|4g|wired|unknown) ;; *) rm -f "$_mf" 2>/dev/null || true; echo "unknown|1"; return 0 ;; esac
+    if ! is_uint "$_td" || [ "$_td" -lt 1 ]; then _td=1; fi
+    if ! is_uint "$_ts" || [ "$_ts" -lt 1000000000 ]; then
+        rm -f "$_mf" 2>/dev/null || true
+        echo "unknown|1"
+        return 0
+    fi
+    _now=$(date +%s 2>/dev/null || echo 0)
+    if is_uint "$_now" && [ "$_now" -ge 1000000000 ]; then
+        if [ $((_now - _ts)) -gt 600 ] || [ $((_ts - _now)) -gt 60 ]; then
+            rm -f "$_mf" 2>/dev/null || true
+            echo "unknown|1"
+            return 0
+        fi
+    fi
+    printf '%s|%s\n' "$_rat" "$_td"
+}
+
+_mwan_classify_wl_donor_phy() {
+    local _dev="$1" _sn="${MWAN_SYS_NET:-/sys/class/net}" _ul="" _is_wl=0 _is_sh=1 _phy="" _phys="" _p="" _bn="" _bp="" _other="" _op="" _ded=0
+    if [ -r "${_sn}/${_dev}/lower_dev" ]; then
+        _ul=$(tr -d ' \t\r\n' < "${_sn}/${_dev}/lower_dev" 2>/dev/null || true)
+    elif command -v ip >/dev/null 2>&1; then
+        _ul=$(ip -d link show "$_dev" 2>/dev/null | sed -n 's/.* dev \([A-Za-z0-9_.-]*\).*/\1/p' | head -n1)
+    fi
+    case "$_ul" in
+        br-meshbh|apcli*|phy*|wlan*|wl*|ra*|rax*|rai*|sta*|mesh*) _is_wl=1 ;;
+    esac
+    if [ "$_is_wl" = "0" ]; then
+        echo "0|0|wired"
+        return 0
+    fi
+    case " ${DOANDUY_MWAN_DEDICATED_WL_DONOR_DEVS:-} " in
+        *" ${_dev} "*)
+            echo "1|0|ded_${_dev}"
+            return 0
+            ;;
+    esac
+    if [ -d "${_sn}/${_ul}/brif" ]; then
+        for _bp in "${_sn}/${_ul}/brif"/*; do
+            [ -e "$_bp" ] || continue
+            _bn=$(basename "$_bp")
+            _p=""
+            if [ -r "${_sn}/${_bn}/phy80211/name" ]; then
+                _p=$(tr -d ' \t\r\n' < "${_sn}/${_bn}/phy80211/name" 2>/dev/null || true)
+            fi
+            if [ -z "$_p" ]; then
+                case "$_bn" in phy[0-9]*) _p="${_bn%%-*}" ;; esac
+            fi
+            [ -n "$_p" ] && case " $_phys " in *" $_p "*) ;; *) _phys="${_phys} ${_p}" ;; esac
+        done
+    else
+        _p=""
+        if [ -r "${_sn}/${_ul}/phy80211/name" ]; then
+            _p=$(tr -d ' \t\r\n' < "${_sn}/${_ul}/phy80211/name" 2>/dev/null || true)
+        fi
+        if [ -z "$_p" ]; then
+            case "$_ul" in phy[0-9]*) _p="${_ul%%-*}" ;; esac
+        fi
+        [ -n "$_p" ] && _phys=" $_p"
+    fi
+    _phys=$(printf '%s' "$_phys" | awk '{$1=$1; print}')
+    if [ -z "$_phys" ]; then
+        # Unknown PHY defaults conservatively to shared=1
+        echo "1|1|unknown"
+        return 0
+    fi
+    _is_sh=0
+    for _p in $_phys; do
+        [ -z "$_phy" ] && _phy="$_p"
+        for _other in "${_sn}"/*; do
+            [ -e "$_other" ] || continue
+            _bn=$(basename "$_other")
+            [ "$_bn" = "$_ul" ] && continue
+            [ "$_bn" = "$_dev" ] && continue
+            [ -e "${_sn}/${_ul}/brif/${_bn}" ] && continue
+            _op=""
+            if [ -r "${_other}/phy80211/name" ]; then
+                _op=$(tr -d ' \t\r\n' < "${_other}/phy80211/name" 2>/dev/null || true)
+            fi
+            if [ -z "$_op" ]; then
+                case "$_bn" in "${_p}-ap"*|"${_p}-sta"*|"${_p}-mesh"*) _op="$_p" ;; esac
+            fi
+            [ "$_op" = "$_p" ] || continue
+            if [ -r "${_other}/operstate" ]; then
+                _ost=$(tr -d ' \t\r\n' < "${_other}/operstate" 2>/dev/null || true)
+                [ "$_ost" = "down" ] && continue
+            fi
+            if [ -r "${_other}/flags" ]; then
+                _ofl=$(tr -d ' \t\r\n' < "${_other}/flags" 2>/dev/null || true)
+                case "$_ofl" in
+                    0x*) [ $(( _ofl & 1 )) -eq 0 ] && continue ;;
+                esac
+            fi
+            _omode=""
+            if [ -r "${_other}/wireless/mode" ]; then
+                _omode=$(tr -d ' \t\r\n' < "${_other}/wireless/mode" 2>/dev/null || true)
+            elif command -v iw >/dev/null 2>&1; then
+                _omode=$(iw dev "$_bn" info 2>/dev/null | awk '$1=="type"{print $2; exit}' || true)
+            fi
+            case "$_omode" in
+                AP|ap) _is_sh=1; break 2 ;;
+                managed|sta|STA|station|monitor|mesh|"mesh point"|wds|WDS) continue ;;
+            esac
+            case "$_bn" in
+                *-sta*|*apcli*|*wds*|*mon*) continue ;;
+                *-ap*|wlan*|ra*|rax*|ath*) _is_sh=1; break 2 ;;
+            esac
+        done
+    done
+    printf '1|%s|%s\n' "$_is_sh" "$_phy"
+}
+
 estimate_hw_prior_mbps() {
-    kind="$1"; dev="$2"
+    kind="$1"; dev="$2"; d_rat="${3:-}"; d_hop="${4:-1}"; d_is_sh="${5:-1}"
     case "$kind" in
-        5g_modem) echo "300" ;;
-        mesh_donor) echo "180" ;;
+        5g_modem)
+            if [ "$d_rat" = "4g" ]; then echo "125"; else echo "300"; fi
+            ;;
+        mesh_donor)
+            _base=180
+            case "$d_rat" in
+                5g) _base=300 ;;
+                4g) _base=125 ;;
+                wired)
+                    _spd=$(cat "/sys/class/net/${dev}/speed" 2>/dev/null || echo "")
+                    if is_uint "$_spd" && [ "$_spd" -ge 10 ] && [ "$_spd" -le 300 ]; then
+                        _base="$_spd"
+                    else
+                        _base=300
+                    fi
+                    ;;
+                *)
+                    if [ "$d_is_sh" = "0" ]; then _base=240; else _base=180; fi
+                    ;;
+            esac
+            if is_uint "$d_hop" && [ "$d_hop" -ge 2 ]; then
+                _base=$(awk -v b="$_base" 'BEGIN{v=int(b*0.65+0.5); if(v<20)v=20; print v}')
+            fi
+            echo "$_base"
+            ;;
         wifi_sta)
             br=""
             if command -v iwinfo >/dev/null 2>&1; then
@@ -5730,6 +5877,10 @@ update_passive_throughput_and_weights() {
         _tun_now=0
         [ -f "$RUN_DIR/wan_${idx}.tunnel_only" ] && _tun_now=1
         _rat_tier="na"
+        _d_hop="1"
+        _d_is_wl="0"
+        _d_is_sh="0"
+        _d_phy="wired"
         if [ "$wkind" = "5g_modem" ]; then
             _rf_txt=""
             _rat_val=""
@@ -5742,16 +5893,31 @@ update_passive_throughput_and_weights() {
                 *5G*|*NR5G*) _rat_tier="5g" ;;
                 *4G*|*LTE*) _rat_tier="4g" ;;
             esac
+        elif [ "$wkind" = "mesh_donor" ]; then
+            _dm_raw=$(_mwan_read_donor_meta "$iface")
+            _rat_tier="${_dm_raw%%|*}"
+            _d_hop="${_dm_raw#*|}"
+            _dp_raw=$(_mwan_classify_wl_donor_phy "$dev")
+            _d_is_wl="${_dp_raw%%|*}"
+            _dp_rest="${_dp_raw#*|}"
+            _d_is_sh="${_dp_rest%%|*}"
+            _d_phy="${_dp_rest#*|}"
         fi
+        printf '%s\n' "$_rat_tier" > "$RUN_DIR/wan_${idx}.rat_tier"
+        printf '%s\n' "$_d_hop" > "$RUN_DIR/wan_${idx}.donor_hop"
         _path_sig="${dev}|${gw4}|${_tun_now}"
-        [ "$_rat_tier" != "na" ] && _path_sig="${_path_sig}|${_rat_tier}"
+        if [ "$wkind" = "mesh_donor" ]; then
+            _path_sig="${_path_sig}|${_rat_tier}|${_d_hop}"
+        elif [ "$_rat_tier" != "na" ]; then
+            _path_sig="${_path_sig}|${_rat_tier}"
+        fi
         _prev_psig=$(cat "$RUN_DIR/wan_${idx}.path_sig" 2>/dev/null || true)
         if [ "$_prev_psig" != "$_path_sig" ]; then
             echo "$_path_sig" > "$RUN_DIR/wan_${idx}.path_sig"
-            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.peak_ms_v2" "$RUN_DIR/wan_${idx}.peak_ts" "$RUN_DIR/wan_${idx}.consec_loaded" "$RUN_DIR/wan_${idx}.last_loaded_mbps" "$RUN_DIR/wan_${idx}.prev_rx" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.base_rtt" "$RUN_DIR/wan_${idx}.donor_floor_active" "$RUN_DIR/wan_${idx}.donor_floor_cooldown_until" 2>/dev/null || true
+            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.peak_ms_v2" "$RUN_DIR/wan_${idx}.peak_ts" "$RUN_DIR/wan_${idx}.consec_loaded" "$RUN_DIR/wan_${idx}.last_loaded_mbps" "$RUN_DIR/wan_${idx}.prev_rx" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.cong_confirmed" "$RUN_DIR/wan_${idx}.base_rtt" "$RUN_DIR/wan_${idx}.donor_floor_active" "$RUN_DIR/wan_${idx}.donor_floor_cooldown_until" "$RUN_DIR/wan_${idx}.policed_hits" "$RUN_DIR/wan_${idx}.escape_until" "$RUN_DIR/wan_${idx}.policed_escape_until" "$RUN_DIR/wan_${idx}.policed_recovery_pend" "$RUN_DIR/wan_${idx}.escape_cap" "$RUN_DIR/wan_${idx}.cur_mbps" "$RUN_DIR/wan_${idx}.sample_valid" "$RUN_DIR/wan_${idx}.sample_gen" "$RUN_DIR/wan_${idx}.policed_sample_gen" 2>/dev/null || true
         fi
 
-        prior_mbps=$(estimate_hw_prior_mbps "$wkind" "$dev")
+        prior_mbps=$(estimate_hw_prior_mbps "$wkind" "$dev" "$_rat_tier" "$_d_hop" "$_d_is_sh")
 
         # 1) Millisecond-window throughput EWMA, legacy poison sanitization & bounded decay
         cur_rx=$(cat "/sys/class/net/${dev}/statistics/rx_bytes" 2>/dev/null || echo 0)
@@ -5778,9 +5944,11 @@ update_passive_throughput_and_weights() {
         peak_ts=$(cat "$RUN_DIR/wan_${idx}.peak_ts" 2>/dev/null || echo 0)
         is_uint "$peak_ts" || peak_ts=0
 
+        echo "0" > "$RUN_DIR/wan_${idx}.sample_valid"
         if [ "$win_mode" = "rebaseline" ]; then
             echo "$cur_rx" > "$RUN_DIR/wan_${idx}.prev_rx"
             echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
+            echo "0" > "$RUN_DIR/wan_${idx}.cur_mbps"
             consec_ld=0
         elif [ "$win_mode" = "hold" ]; then
             # Preserve both timestamp and existing prev_rx baseline; initialize only newly appearing WANs
@@ -5792,49 +5960,64 @@ update_passive_throughput_and_weights() {
                 cur_mbps=$(awk -v cur="$cur_rx" -v prev="$prev_rx" -v dt="$dt_ms" 'BEGIN{d=(cur+0)-(prev+0); printf "%.0f", (d>0 && dt>0) ? (d*8)/(dt*1000) : 0}')
                 if is_uint "$cur_mbps" && [ "$cur_mbps" -gt 2500 ]; then
                     echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
+                    echo "0" > "$RUN_DIR/wan_${idx}.cur_mbps"
                     consec_ld=0
-                elif is_uint "$cur_mbps" && [ "$cur_mbps" -ge 15 ]; then
-                    eff_cur="$cur_mbps"
-                    if [ "$peak_mbps" -eq 0 ] && [ "$last_ld" -eq 0 ] && [ "$prior_mbps" -gt 0 ] && [ "$cur_mbps" -gt $((prior_mbps * 2)) ]; then
-                        eff_cur=$((prior_mbps * 2))
-                    elif [ "$last_ld" -gt 0 ] && [ "$cur_mbps" -gt $((last_ld * 2)) ] && [ "$cur_mbps" -gt "$peak_mbps" ]; then
-                        eff_cur=$(((cur_mbps + last_ld) / 2))
-                    fi
-                    echo "$cur_mbps" > "$RUN_DIR/wan_${idx}.last_loaded_mbps"
-                    peak_hits=$((peak_hits + 1))
-                    echo "$peak_hits" > "$RUN_DIR/wan_${idx}.peak_hits"
-                    if [ "$peak_mbps" -eq 0 ] || [ "$eff_cur" -gt "$peak_mbps" ]; then
-                        peak_mbps=$(awk -v c="$eff_cur" -v p="$peak_mbps" 'BEGIN{if(p==0) printf "%d", c; else printf "%d", c*0.75 + p*0.25}')
-                        echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
-                        echo "$now_wt" > "$RUN_DIR/wan_${idx}.peak_ts"
-                        peak_ts="$now_wt"
-                    fi
-                    if [ "$cur_mbps" -ge 35 ]; then
-                        consec_ld=$((consec_ld + 1))
-                        echo "$consec_ld" > "$RUN_DIR/wan_${idx}.consec_loaded"
-                        if [ "$consec_ld" -ge 3 ] && [ "$peak_mbps" -gt 0 ] && [ $((cur_mbps * 100)) -lt $((peak_mbps * 65)) ]; then
-                            peak_mbps=$(awk -v p="$peak_mbps" -v c="$cur_mbps" 'BEGIN{printf "%d", p*0.80 + c*0.20}')
-                            if [ "$wkind" != "mesh_donor" ] && [ "$prior_mbps" -gt 0 ] && [ "$peak_mbps" -lt "$prior_mbps" ]; then
-                                peak_mbps="$prior_mbps"
-                            fi
-                            [ "$peak_mbps" -lt 20 ] && peak_mbps=20
+                elif is_uint "$cur_mbps"; then
+                    echo "$cur_mbps" > "$RUN_DIR/wan_${idx}.cur_mbps"
+                    echo "1" > "$RUN_DIR/wan_${idx}.sample_valid"
+                    _sgen=$(cat "$RUN_DIR/wan_${idx}.sample_gen" 2>/dev/null || echo 0)
+                    is_uint "$_sgen" || _sgen=0
+                    _sgen=$((_sgen + 1))
+                    echo "$_sgen" > "$RUN_DIR/wan_${idx}.sample_gen"
+                    if [ "$cur_mbps" -ge 15 ]; then
+                        eff_cur="$cur_mbps"
+                        if [ "$peak_mbps" -eq 0 ] && [ "$last_ld" -eq 0 ] && [ "$prior_mbps" -gt 0 ] && [ "$cur_mbps" -gt $((prior_mbps * 2)) ]; then
+                            eff_cur=$((prior_mbps * 2))
+                        elif [ "$last_ld" -gt 0 ] && [ "$cur_mbps" -gt $((last_ld * 2)) ] && [ "$cur_mbps" -gt "$peak_mbps" ]; then
+                            eff_cur=$(((cur_mbps + last_ld) / 2))
+                        fi
+                        echo "$cur_mbps" > "$RUN_DIR/wan_${idx}.last_loaded_mbps"
+                        peak_hits=$((peak_hits + 1))
+                        echo "$peak_hits" > "$RUN_DIR/wan_${idx}.peak_hits"
+                        if [ "$peak_mbps" -eq 0 ] || [ "$eff_cur" -gt "$peak_mbps" ]; then
+                            peak_mbps=$(awk -v c="$eff_cur" -v p="$peak_mbps" 'BEGIN{if(p==0) printf "%d", c; else printf "%d", c*0.75 + p*0.25}')
                             echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
                             echo "$now_wt" > "$RUN_DIR/wan_${idx}.peak_ts"
                             peak_ts="$now_wt"
                         fi
+                        if [ "$cur_mbps" -ge 35 ]; then
+                            consec_ld=$((consec_ld + 1))
+                            echo "$consec_ld" > "$RUN_DIR/wan_${idx}.consec_loaded"
+                            if [ "$consec_ld" -ge 3 ] && [ "$peak_mbps" -gt 0 ] && [ $((cur_mbps * 100)) -lt $((peak_mbps * 65)) ]; then
+                                peak_mbps=$(awk -v p="$peak_mbps" -v c="$cur_mbps" 'BEGIN{printf "%d", p*0.80 + c*0.20}')
+                                if [ "$prior_mbps" -gt 0 ] && [ "$peak_mbps" -lt "$prior_mbps" ]; then
+                                    peak_mbps="$prior_mbps"
+                                fi
+                                [ "$peak_mbps" -lt 20 ] && peak_mbps=20
+                                echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
+                                echo "$now_wt" > "$RUN_DIR/wan_${idx}.peak_ts"
+                                peak_ts="$now_wt"
+                            fi
+                        else
+                            echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
+                            consec_ld=0
+                        fi
                     else
                         echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
+                        echo "0" > "$RUN_DIR/wan_${idx}.last_loaded_mbps"
                         consec_ld=0
                     fi
                 else
                     echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
                     echo "0" > "$RUN_DIR/wan_${idx}.last_loaded_mbps"
+                    echo "0" > "$RUN_DIR/wan_${idx}.cur_mbps"
                     consec_ld=0
                 fi
             else
                 # Counter reset or interface recreated: rebaseline cleanly without producing a sample
                 echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
                 echo "0" > "$RUN_DIR/wan_${idx}.last_loaded_mbps"
+                echo "0" > "$RUN_DIR/wan_${idx}.cur_mbps"
                 consec_ld=0
             fi
         fi
@@ -5866,24 +6049,23 @@ update_passive_throughput_and_weights() {
         if [ "$is_cong_now" = "1" ]; then
             cs0=$(cat "$RUN_DIR/wan_${idx}.cong_since" 2>/dev/null || echo 0)
             is_uint "$cs0" && [ "$cs0" -gt 0 ] || { echo "$now_wt" > "$RUN_DIR/wan_${idx}.cong_since"; cs0="$now_wt"; }
-            [ $((now_wt - cs0)) -ge 20 ] && cong_flag=1
+            if [ $((now_wt - cs0)) -ge 20 ]; then
+                cong_flag=1
+                echo "1" > "$RUN_DIR/wan_${idx}.cong_confirmed"
+            else
+                rm -f "$RUN_DIR/wan_${idx}.cong_confirmed"
+            fi
         else
-            rm -f "$RUN_DIR/wan_${idx}.cong_since"
+            rm -f "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.cong_confirmed"
         fi
 
-        # 3) Effective capacity: Fresh Benchmark / Real Sustained Throughput (passive_peak) > Hardware Prior
-        prior_mbps=$(estimate_hw_prior_mbps "$wkind" "$dev")
+        # 3) Effective capacity: Fresh Benchmark / Passive Peak (raises above prior, never pulls below prior) > Hardware Prior
+        prior_mbps=$(estimate_hw_prior_mbps "$wkind" "$dev" "$_rat_tier" "$_d_hop" "$_d_is_sh")
         bench_mbps=$(get_wan_bench_mbps "$iface" "${dev}|${gw4}")
+        printf '%s\n' "${bench_mbps:-0}" > "$RUN_DIR/wan_${idx}.bench_mbps"
         cap_mbps="$prior_mbps"
         wsrc="hw_prior"
-        _df_f="$RUN_DIR/wan_${idx}.donor_floor_active"
-        _df_cd="$RUN_DIR/wan_${idx}.donor_floor_cooldown_until"
-        if [ "$wkind" != "mesh_donor" ] || [ "$bench_mbps" -gt 0 ]; then
-            rm -f "$_df_f" "$_df_cd" 2>/dev/null || true
-        elif [ -f "$_df_f" ] && { [ "$peak_mbps" -lt 15 ] || [ "$peak_hits" -lt 2 ]; }; then
-            rm -f "$_df_f" 2>/dev/null || true
-            echo $((now_wt + 300)) > "$_df_cd"
-        fi
+        rm -f "$RUN_DIR/wan_${idx}.donor_floor_active" "$RUN_DIR/wan_${idx}.donor_floor_cooldown_until" 2>/dev/null || true
         if [ "$bench_mbps" -gt 0 ]; then
             if [ "$peak_mbps" -ge 15 ] && [ $((peak_mbps * 100)) -gt $((bench_mbps * 120)) ]; then
                 cap_mbps="$peak_mbps"
@@ -5892,46 +6074,13 @@ update_passive_throughput_and_weights() {
                 cap_mbps="$bench_mbps"
                 wsrc="benchmark"
             fi
-        elif [ "$wkind" = "mesh_donor" ] && [ "$peak_mbps" -ge 15 ] && [ "$peak_hits" -ge 2 ]; then
+        elif [ "$peak_mbps" -gt "$prior_mbps" ]; then
             cap_mbps="$peak_mbps"
-            _floor_cap="$prior_mbps"
-            [ "$_floor_cap" -gt 150 ] && _floor_cap=150
-            [ "$_floor_cap" -lt 20 ] && _floor_cap=20
-            _df_cd_until=$(cat "$_df_cd" 2>/dev/null || echo 0)
-            is_uint "$_df_cd_until" || _df_cd_until=0
-            if [ "$cong_flag" = "1" ] || [ "$peak_mbps" -ge "$_floor_cap" ]; then
-                rm -f "$_df_f" 2>/dev/null || true
-                [ "$cong_flag" = "1" ] && echo $((now_wt + 300)) > "$_df_cd"
-            elif [ -f "$_df_f" ]; then
-                _df_meta=$(cat "$_df_f" 2>/dev/null || true)
-                _df_t0="${_df_meta%%|*}"
-                _df_h0="${_df_meta#*|}"
-                if is_uint "$_df_t0" && is_uint "$_df_h0" && [ "$now_wt" -ge "$_df_t0" ] && [ "$peak_hits" -ge "$_df_h0" ] && [ $((now_wt - _df_t0)) -lt 180 ] && [ $((peak_hits - _df_h0)) -lt 12 ] && [ "$peak_mbps" -ge 35 ]; then
-                    [ "$cap_mbps" -lt "$_floor_cap" ] && cap_mbps="$_floor_cap"
-                else
-                    rm -f "$_df_f" 2>/dev/null || true
-                    echo $((now_wt + 300)) > "$_df_cd"
-                fi
-            elif [ "$peak_mbps" -ge 35 ] && [ "$peak_mbps" -lt "$_floor_cap" ] && [ "$now_wt" -ge "$_df_cd_until" ]; then
-                cur_share=$(cat "$RUN_DIR/wan_${idx}.target_share_pct" 2>/dev/null || echo 100)
-                is_uint "$cur_share" || cur_share=100
-                if [ "$cur_share" -ge 5 ] && [ "$cur_share" -lt 35 ]; then
-                    printf '%s|%s\n' "$now_wt" "$peak_hits" > "$_df_f"
-                    [ "$cap_mbps" -lt "$_floor_cap" ] && cap_mbps="$_floor_cap"
-                fi
-            fi
-            [ "$cap_mbps" -lt 20 ] && cap_mbps=20
-            wsrc="passive_peak"
-        elif [ "$peak_mbps" -ge 40 ] || { [ "$peak_mbps" -ge 15 ] && { [ $((peak_mbps * 100)) -gt $((prior_mbps * 120)) ] || [ "$peak_hits" -ge 4 ]; }; }; then
-            cap_mbps="$peak_mbps"
-            if [ "$wkind" = "5g_modem" ] && [ "$peak_hits" -lt 12 ] && [ "$cap_mbps" -lt 150 ]; then
-                cap_mbps=150
-            fi
-            [ "$cap_mbps" -lt 20 ] && cap_mbps=20
             wsrc="passive_peak"
         fi
         if [ "$cong_flag" = "1" ] && [ "$cap_mbps" -gt 20 ]; then
             cap_mbps=$((cap_mbps / 2))
+            [ "$cap_mbps" -lt 20 ] && cap_mbps=20
             wsrc="${wsrc}+damped"
         fi
         echo "$cap_mbps" > "$RUN_DIR/wan_${idx}.cap_mbps"
@@ -6053,158 +6202,383 @@ EOF_ZS
         else
             cap_tmp="${RUN_DIR}/cap_eff_list"
             rm -f "$cap_tmp"
+            _now_esc=$(mono_s)
+            is_uint "$_now_esc" || _now_esc=0
             min_ewma=999
+            _tot_cur=0
+            _pre_cap_sum=0
+            _meta_file="${RUN_DIR}/wan_bal_meta"
+            : > "$_meta_file"
             while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
                 [ -z "$uidx" ] && continue
                 _rew=$(cat "$RUN_DIR/wan_${uidx}.rtt_ewma" 2>/dev/null || echo "$urtt")
                 min_ewma=$(awk -v r="$_rew" -v m="$min_ewma" 'BEGIN{rv=r+0; mv=m+0; if(rv>0 && rv<900 && rv<mv) printf "%.1f", rv; else printf "%.1f", mv}')
-            done < "$tmp_bal"
-            min_cap=999999; max_cap=0; sum_cap=0
-            while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
-                [ -z "$uidx" ] && continue
-                ucap=$(cat "$RUN_DIR/wan_${uidx}.cap_mbps" 2>/dev/null || echo 100)
-                is_uint "$ucap" && [ "$ucap" -ge 10 ] || ucap=100
-                _rew=$(cat "$RUN_DIR/wan_${uidx}.rtt_ewma" 2>/dev/null || echo "$urtt")
                 _rwk=$(cat "$RUN_DIR/wan_${uidx}.wan_kind" 2>/dev/null || true)
+                _ucap=$(cat "$RUN_DIR/wan_${uidx}.cap_mbps" 2>/dev/null || echo 100)
+                is_uint "$_ucap" && [ "$_ucap" -ge 10 ] || _ucap=100
+                _urat=$(cat "$RUN_DIR/wan_${uidx}.rat_tier" 2>/dev/null || echo "na")
+                _uhop="1"
+                _uis_wl=0; _uis_sh=0; _uphy="wired"
                 if [ "$_rwk" = "mesh_donor" ]; then
-                    _d_ul=""
-                    _d_is_wl=0
-                    if command -v ip >/dev/null 2>&1; then
-                        _d_ul=$(ip -d link show "$udev" 2>/dev/null | sed -n 's/.* dev \([A-Za-z0-9_.-]*\).*/\1/p' | head -n1)
-                    fi
-                    case "$_d_ul" in
-                        br-meshbh|apcli*|phy*|wlan*|wl*|ra*|rax*|sta*|mesh*) _d_is_wl=1 ;;
-                    esac
-                    _has_l2_sat=0
-                    if [ "$_d_is_wl" = "1" ]; then
-                        for _md in "${MWAN_SYS_NET:-/sys/class/net}"/dd_l2_*; do
-                            [ -e "$_md" ] && { _has_l2_sat=1; break; }
-                        done
-                    fi
-                    if [ "$_d_is_wl" = "1" ] && [ "$_has_l2_sat" = "1" ]; then
-                        ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=int(c*0.65+0.5); if(cv<20)cv=20; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=130 && rv>(mv*1.65)){nv=int((cv*mv/rv)+0.5); if(nv<20)nv=20; print nv} else print cv}')
-                    elif [ "$_d_is_wl" = "1" ]; then
-                        ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=int(c*0.80+0.5); if(cv<20)cv=20; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=130 && rv>(mv*1.65)){nv=int((cv*mv/rv)+0.5); if(nv<20)nv=20; print nv} else print cv}')
+                    _dm_c=$(_mwan_read_donor_meta "$uiface")
+                    _urat="${_dm_c%%|*}"
+                    _uhop="${_dm_c#*|}"
+                    _dp_c=$(_mwan_classify_wl_donor_phy "$udev")
+                    _uis_wl="${_dp_c%%|*}"
+                    _dp_cr="${_dp_c#*|}"
+                    _uis_sh="${_dp_cr%%|*}"
+                    _uphy="${_dp_cr#*|}"
+                fi
+                _is_5g=0
+                if [ "$_rwk" = "5g_modem" ] && [ "$_urat" != "4g" ]; then
+                    _is_5g=1
+                elif [ "$_rwk" = "mesh_donor" ] && [ "$_urat" = "5g" ]; then
+                    _is_5g=1
+                fi
+                _ucong=0
+                _uws=$(cat "$RUN_DIR/wan_${uidx}.weight_source" 2>/dev/null || true)
+                case "$_uws" in *+damped*) _ucong=1 ;; esac
+                if [ -f "$RUN_DIR/wan_${uidx}.cong_confirmed" ]; then
+                    _ucong=1
+                elif [ -r "$RUN_DIR/wan_${uidx}.cong_since" ]; then
+                    _ucs0=$(cat "$RUN_DIR/wan_${uidx}.cong_since" 2>/dev/null || echo 0)
+                    is_uint "$_ucs0" && [ "$_ucs0" -gt 0 ] && [ "$_now_esc" -ge "$_ucs0" ] && [ $((_now_esc - _ucs0)) -ge 20 ] && _ucong=1
+                fi
+                _utun=0
+                [ -f "$RUN_DIR/wan_${uidx}.tunnel_only" ] && _utun=1
+                _ubench=$(cat "$RUN_DIR/wan_${uidx}.bench_mbps" 2>/dev/null || echo 0)
+                if [ "$_ubench" = "0" ] && command -v get_wan_bench_mbps >/dev/null 2>&1; then
+                    _ugw=""
+                    if command -v read_meta >/dev/null 2>&1 && read_meta "$uiface" >/dev/null 2>&1; then _ugw="$M_GW"; fi
+                    _ubench=$(get_wan_bench_mbps "$uiface" "${udev}|${_ugw}" 2>/dev/null || echo 0)
+                fi
+                is_uint "$_ubench" || _ubench=0
+                _ucur=$(cat "$RUN_DIR/wan_${uidx}.cur_mbps" 2>/dev/null || echo 0)
+                is_uint "$_ucur" || _ucur=0
+                _usv=$(cat "$RUN_DIR/wan_${uidx}.sample_valid" 2>/dev/null || echo 0)
+                is_uint "$_usv" || _usv=0
+                _uesc_u=$(cat "$RUN_DIR/wan_${uidx}.escape_until" 2>/dev/null || echo 0)
+                is_uint "$_uesc_u" || _uesc_u=0
+                _upol_h=$(cat "$RUN_DIR/wan_${uidx}.policed_hits" 2>/dev/null || echo 0)
+                is_uint "$_upol_h" || _upol_h=0
+                _uprox=0
+                [ -f "$RUN_DIR/wan_${uidx}.proxy_suspected" ] && _uprox=1
+                _tot_cur=$((_tot_cur + _ucur))
+                _pre_cap_sum=$((_pre_cap_sum + _ucap))
+                printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+                    "$uidx" "$uiface" "$udev" "$umark" "$udup" "$_ucap" "$urtt" "$_rew" "$_rwk" "$_urat" "$_uhop" "$_uis_wl" "$_uis_sh" "$_uphy" "$_is_5g" "$_ucong" "$_utun" "$_ubench" "$_ucur" "$_usv" "$_uprox" >> "$_meta_file"
+            done < "$tmp_bal"
+
+            # Evaluate policed/cell-edge, severe RTT, congestion & pair-scoped benchmark >2x escapes (180s hysteresis)
+            _meta_esc="${RUN_DIR}/wan_bal_esc"
+            : > "$_meta_esc"
+            _max_5g_bench=$(awk -F'|' 'BEGIN{m=0}{if($15+0==1 && $18+0>m)m=$18+0}END{print m}' "$_meta_file")
+            _healthy_local_cnt=0
+            _esc_sig=""
+            while IFS='|' read -r _mi _mif _md _mm _mdp _mc _mrt _mrew _mwk _mrat _mhop _mwl _msh _mphy _m5g _mcong _mtun _mben _mcur _msv _mprx; do
+                [ -z "$_mi" ] && continue
+                _esc_u=$(cat "$RUN_DIR/wan_${_mi}.escape_until" 2>/dev/null || echo 0)
+                is_uint "$_esc_u" || _esc_u=0
+                _pol_esc_u=$(cat "$RUN_DIR/wan_${_mi}.policed_escape_until" 2>/dev/null || echo 0)
+                is_uint "$_pol_esc_u" || _pol_esc_u=0
+                _saved_ecap=$(cat "$RUN_DIR/wan_${_mi}.escape_cap" 2>/dev/null || echo 0)
+                is_uint "$_saved_ecap" || _saved_ecap=0
+                _pol_h=$(cat "$RUN_DIR/wan_${_mi}.policed_hits" 2>/dev/null || echo 0)
+                is_uint "$_pol_h" || _pol_h=0
+                _in_pol_hyst=0
+                if [ "$_saved_ecap" -gt 0 ]; then
+                    if [ "$_now_esc" -lt "$_pol_esc_u" ]; then
+                        _in_pol_hyst=1
                     else
-                        ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=c+0; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=140 && rv>(mv*2.0)){nv=int((cv*mv/rv)+0.5); if(nv<20) nv=20; print nv} else print cv}')
+                        # Policing hysteresis expired: clear reduced cap, mark recovery publication pending & restore full allocation
+                        rm -f "$RUN_DIR/wan_${_mi}.escape_cap" "$RUN_DIR/wan_${_mi}.policed_escape_until" "$RUN_DIR/wan_${_mi}.policed_hits" 2>/dev/null || true
+                        echo "1" > "$RUN_DIR/wan_${_mi}.policed_recovery_pend"
+                        _saved_ecap=0
+                        _pol_h=0
+                        _pol_esc_u=0
                     fi
                 fi
-                [ "$ucap" -lt "$min_cap" ] && min_cap="$ucap"
-                [ "$ucap" -gt "$max_cap" ] && max_cap="$ucap"
-                sum_cap=$((sum_cap + ucap))
-                printf '%s|%s|%s|%s|%s|%s|%s\n' "$uidx" "$uiface" "$udev" "$umark" "$udup" "$ucap" "$urtt" >> "$cap_tmp"
-            done < "$tmp_bal"
-            w_budget=24
-            [ "$BAL_COUNT" -le 2 ] && w_budget=20
-            awk -F'|' -v cnt="$BAL_COUNT" -v minc="$min_cap" -v maxc="$max_cap" -v sumc="$sum_cap" -v wb="$w_budget" '
-            function gcd(a, b, t) {
-                while (b != 0) { t = a % b; a = b; b = t }
-                return (a > 0 ? a : 1)
-            }
+                _sev_rtt=0
+                if [ "$(awk -v r="$_mrew" -v m="$min_ewma" 'BEGIN{rv=r+0; mv=m+0; print (mv>0 && mv<900 && rv>=180 && rv>mv*2.2)?1:0}')" = "1" ]; then
+                    _sev_rtt=1
+                fi
+                _b_esc=0
+                if [ "$_m5g" = "1" ] && [ "$_max_5g_bench" -gt 0 ] && [ "$_max_5g_bench" -gt $((_mc * 2)) ]; then
+                    _b_esc=1
+                fi
+                _sgen=$(cat "$RUN_DIR/wan_${_mi}.sample_gen" 2>/dev/null || echo 0)
+                is_uint "$_sgen" || _sgen=0
+                [ "$_msv" = "1" ] && [ "$_sgen" -eq 0 ] && _sgen=1
+                _cgen=$(cat "$RUN_DIR/wan_${_mi}.policed_sample_gen" 2>/dev/null || echo 0)
+                is_uint "$_cgen" || _cgen=0
+                _new_sample=0
+                if [ "$_msv" = "1" ] && [ "$_sgen" -gt 0 ] && [ "$_sgen" != "$_cgen" ]; then
+                    _new_sample=1
+                    printf '%s\n' "$_sgen" > "$RUN_DIR/wan_${_mi}.policed_sample_gen"
+                fi
+                _pre_sh=0
+                [ "$_pre_cap_sum" -gt 0 ] && _pre_sh=$((_mc * 100 / _pre_cap_sum))
+                _exp_mbps=0
+                [ "$_pre_cap_sum" -gt 0 ] && _exp_mbps=$((_tot_cur * _mc / _pre_cap_sum))
+                _pol_esc=0
+                if [ "$_in_pol_hyst" = "1" ]; then
+                    # Never renew policed_escape_until from self-throttled SWRR share; only tighten cap downward without extending timer
+                    _pol_h=0
+                    if [ "$_new_sample" = "1" ] && [ "$_tot_cur" -ge 120 ]; then
+                        _thr_sum=$((_pre_cap_sum - _mc + _saved_ecap))
+                        _thr_exp=0
+                        [ "$_thr_sum" -gt 0 ] && _thr_exp=$((_tot_cur * _saved_ecap / _thr_sum))
+                        _p_cap="$_mcur"; [ "$_p_cap" -lt 10 ] && _p_cap=10
+                        if [ "$_thr_exp" -gt 0 ] && [ $((_mcur * 100)) -lt $((_thr_exp * 45)) ] && [ "$_p_cap" -lt "$_saved_ecap" ]; then
+                            _saved_ecap="$_p_cap"
+                            printf '%s\n' "$_saved_ecap" > "$RUN_DIR/wan_${_mi}.escape_cap"
+                        fi
+                    fi
+                elif [ "$_new_sample" = "1" ]; then
+                    _pol_pub_blocked=0
+                    if [ -f "$RUN_DIR/wan_${_mi}.policed_recovery_pend" ]; then
+                        if [ -z "${LAST_WEIGHT_SIG:-}" ]; then
+                            rm -f "$RUN_DIR/wan_${_mi}.policed_recovery_pend" 2>/dev/null || true
+                        else
+                            case "${LAST_WEIGHT_SIG}" in
+                                *"|E:"*)
+                                    _last_esig="${LAST_WEIGHT_SIG##*|E:}"
+                                    if printf '%s\n' "$_last_esig" | tr ';' '\n' | grep -Eq "^${_mi}:[0-9]+:[1-9][0-9]*$"; then
+                                        _pol_pub_blocked=1
+                                    else
+                                        rm -f "$RUN_DIR/wan_${_mi}.policed_recovery_pend" 2>/dev/null || true
+                                    fi
+                                    ;;
+                                *)
+                                    _pol_pub_blocked=1
+                                    ;;
+                            esac
+                        fi
+                    fi
+                    if [ "$_pol_pub_blocked" = "1" ]; then
+                        _pol_h=0
+                        printf '0\n' > "$RUN_DIR/wan_${_mi}.policed_hits"
+                    else
+                        if [ "$_tot_cur" -ge 120 ] && [ "$_pre_sh" -ge 20 ] && [ "$_exp_mbps" -gt 0 ] && [ $((_mcur * 100)) -lt $((_exp_mbps * 45)) ]; then
+                            _pol_h=$((_pol_h + 1))
+                        else
+                            _pol_h=0
+                        fi
+                        printf '%s\n' "$_pol_h" > "$RUN_DIR/wan_${_mi}.policed_hits"
+                        [ "$_pol_h" -ge 3 ] && _pol_esc=1
+                    fi
+                fi
+                _esc=0
+                if [ "$_mcong" = "1" ] || [ "$_sev_rtt" = "1" ] || [ "$_pol_esc" = "1" ] || [ "$_b_esc" = "1" ]; then
+                    _esc=1
+                    _esc_u=$((_now_esc + 180))
+                    printf '%s\n' "$_esc_u" > "$RUN_DIR/wan_${_mi}.escape_until"
+                elif [ "$_now_esc" -lt "$_pol_esc_u" ] || [ "$_now_esc" -lt "$_esc_u" ]; then
+                    _esc=1
+                fi
+                _p_cap="$_mcur"
+                [ "$_p_cap" -lt 10 ] && _p_cap=10
+                if [ "$_pol_esc" = "1" ] && [ "$_p_cap" -lt "$_mc" ]; then
+                    _pol_esc_u=$((_now_esc + 180))
+                    printf '%s\n' "$_pol_esc_u" > "$RUN_DIR/wan_${_mi}.policed_escape_until"
+                    rm -f "$RUN_DIR/wan_${_mi}.policed_recovery_pend" 2>/dev/null || true
+                    if [ "$_saved_ecap" -eq 0 ] || [ "$_p_cap" -lt "$_saved_ecap" ]; then
+                        _saved_ecap="$_p_cap"
+                        printf '%s\n' "$_saved_ecap" > "$RUN_DIR/wan_${_mi}.escape_cap"
+                    fi
+                fi
+                _ecap="$_mc"
+                if [ "$_now_esc" -lt "$_pol_esc_u" ] && [ "$_saved_ecap" -gt 0 ] && [ "$_saved_ecap" -lt "$_ecap" ]; then
+                    _ecap="$_saved_ecap"
+                elif [ "$_now_esc" -ge "$_pol_esc_u" ] && [ "$_saved_ecap" -gt 0 ]; then
+                    rm -f "$RUN_DIR/wan_${_mi}.escape_cap" "$RUN_DIR/wan_${_mi}.policed_escape_until" 2>/dev/null || true
+                    _saved_ecap=0
+                fi
+                if [ "$_esc" = "0" ] && [ "$_now_esc" -ge "$_esc_u" ] && [ -f "$RUN_DIR/wan_${_mi}.escape_until" ]; then
+                    rm -f "$RUN_DIR/wan_${_mi}.escape_until" 2>/dev/null || true
+                fi
+                if [ "$_sev_rtt" = "1" ]; then
+                    _ecap=$(awk -v c="$_ecap" -v r="$_mrew" -v m="$min_ewma" 'BEGIN{v=int((c*m/r)+0.5); if(v<20)v=20; print v}')
+                fi
+                if [ "$_esc" = "1" ] || [ "$_saved_ecap" -gt 0 ]; then
+                    _esc_sig="${_esc_sig}${_mi}:${_esc}:${_saved_ecap};"
+                fi
+                if [ "$_mwl" = "0" ] && [ "$_mtun" = "0" ] && [ "$_mcong" = "0" ] && [ "$_mprx" = "0" ] && [ "$_sev_rtt" = "0" ]; then
+                    case "$_mwk" in
+                        5g_modem|wired_wan|ethernet|pppoe|usb_tether|lte_modem)
+                            _healthy_local_cnt=$((_healthy_local_cnt + 1))
+                            ;;
+                    esac
+                fi
+                printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+                    "$_mi" "$_mif" "$_md" "$_mm" "$_mdp" "$_ecap" "$_mrt" "$_m5g" "$_esc" "$_mwl" "$_msh" "$_mphy" "$_sev_rtt" "$_mcong" >> "$_meta_esc"
+            done < "$_meta_file"
+
+            # Healthy non-escaped 5G+5G pairwise clamp <= 1.5:1 (50/50 .. 60/40), then Radio Safety Caps (strict precedence):
+            #   1) Dedicated wireless PHY group cap: sum <= 600M
+            #   2) Shared wireless PHY aggregate cap: <= 9/20 (45%) when healthy local WAN exists
+            #   3) Severe RTT (>=180ms & >2.2x min_ewma): <= 10% when healthy WAN exists
+            _wb_use=24
+            [ "$BAL_COUNT" -le 2 ] && _wb_use=20
+            awk -F'|' -v wb="$_wb_use" -v hloc="$_healthy_local_cnt" '
             {
-                rows[NR] = $0
-                cap[NR] = $6 + 0
+                n++
+                rows[n]=$0; id[n]=$1; ifc[n]=$2; dev[n]=$3; mk[n]=$4; dp[n]=$5
+                cap[n]=$6+0; rtt[n]=$7; is5g[n]=$8+0; esc[n]=$9+0
+                iswl[n]=$10+0; issh[n]=$11+0; phy[n]=$12; sevrtt[n]=$13+0; cong[n]=$14+0
             }
             END {
-                if (NR == 0) exit
-                if (NR == 1 || (minc > 0 && maxc * 100 <= minc * 112)) {
-                    for (i = 1; i <= NR; i++) wt[i] = 1
+                if (n == 0) exit
+                # Step A: Healthy non-escaped 5G+5G pairwise clamp <= 1.5:1
+                min5 = 0
+                cnt5 = 0
+                for (i=1; i<=n; i++) {
+                    if (is5g[i]==1 && esc[i]==0) {
+                        cnt5++
+                        if (min5==0 || cap[i]<min5) min5=cap[i]
+                    }
+                }
+                if (cnt5 >= 2 && min5 > 0) {
+                    lim5 = int(min5 * 1.5 + 0.5)
+                    for (i=1; i<=n; i++) {
+                        if (is5g[i]==1 && esc[i]==0 && cap[i]>lim5) cap[i]=lim5
+                    }
+                }
+                # Step B: Dedicated wireless PHY group cap <= 600M
+                for (i=1; i<=n; i++) {
+                    if (iswl[i]==1 && issh[i]==0 && phy[i] != "") {
+                        pg_sum[phy[i]] += cap[i]
+                    }
+                }
+                for (p in pg_sum) {
+                    if (pg_sum[p] > 600) {
+                        for (i=1; i<=n; i++) {
+                            if (iswl[i]==1 && issh[i]==0 && phy[i]==p) {
+                                nv = int(cap[i] * 600 / pg_sum[p] + 0.5)
+                                if (nv < 20) nv = 20
+                                cap[i] = nv
+                            }
+                        }
+                    }
+                }
+                # Step C: Initial proportional weights in budget B
+                sh_n=0; loc_n=0; sum_all=0; sum_sh=0; sum_loc=0; sev_n=0; healthy_n=0
+                for (i=1; i<=n; i++) {
+                    if (cap[i] < 10) cap[i] = 10
+                    sum_all += cap[i]
+                    if (issh[i]==1) { sh_n++; sum_sh += cap[i] }
+                    else { loc_n++; sum_loc += cap[i] }
+                    if (sevrtt[i]==1) sev_n++
+                    else healthy_n++
+                }
+                B = wb
+                if (B < n) B = n
+                if (sh_n > 0 && hloc >= 1) {
+                    B = 20
+                    if (sh_n > 9) B = int((sh_n * 20 + 8) / 9)
+                    if (B < n) B = n
+                }
+                if (n == 1) {
+                    wt[1] = 1
                 } else {
-                    if (wb < NR) wb = NR
-                    rem = wb
-                    for (i = 1; i <= NR; i++) {
-                        exact = (sumc > 0) ? (cap[i] * wb / sumc) : 1
-                        w = int(exact)
-                        if (w < 1) w = 1
-                        if (w > 20) w = 20
-                        wt[i] = w
-                        frac[i] = exact - w
-                        rem -= w
-                    }
-                    while (rem > 0) {
-                        best = -1; bf = -1e9
-                        for (i = 1; i <= NR; i++) {
-                            if (wt[i] < 20 && frac[i] > bf) { bf = frac[i]; best = i }
+                    # Proportional allocation across B
+                    if (sh_n > 0 && hloc >= 1) {
+                        sh_max = int(B * 9 / 20)
+                        if (sh_max < sh_n) sh_max = sh_n
+                        sh_t = int(sum_sh * B / sum_all + 0.5)
+                        if (sh_t < sh_n) sh_t = sh_n
+                        if (sh_t > sh_max) sh_t = sh_max
+                        loc_t = B - sh_t
+                        if (loc_t < loc_n) { loc_t = loc_n; sh_t = B - loc_t }
+                        # Distribute sh_t across shared donors
+                        used=0
+                        for (i=1; i<=n; i++) if (issh[i]==1) {
+                            ex = (sum_sh>0) ? (cap[i]*sh_t/sum_sh) : (sh_t/sh_n)
+                            w = int(ex); if (w<1) w=1; if (w>20) w=20
+                            wt[i]=w; fr[i]=ex-w; used+=w
                         }
-                        if (best < 0) break
-                        wt[best]++
-                        frac[best] = -1e9
-                        rem--
+                        rem = sh_t - used
+                        while (rem > 0) {
+                            bi=-1; bf=-1e9
+                            for (i=1; i<=n; i++) if (issh[i]==1 && wt[i]<20 && fr[i]>bf) { bf=fr[i]; bi=i }
+                            if (bi<0) break; wt[bi]++; fr[bi]=-1e9; rem--
+                        }
+                        while (rem < 0) {
+                            bi=-1; bw=0
+                            for (i=1; i<=n; i++) if (issh[i]==1 && wt[i]>1 && wt[i]>bw) { bw=wt[i]; bi=i }
+                            if (bi<0) break; wt[bi]--; rem++
+                        }
+                        # Distribute loc_t across non-shared WANs
+                        used=0
+                        for (i=1; i<=n; i++) if (issh[i]!=1) {
+                            ex = (sum_loc>0) ? (cap[i]*loc_t/sum_loc) : (loc_t/loc_n)
+                            w = int(ex); if (w<1) w=1; if (w>20) w=20
+                            wt[i]=w; fr[i]=ex-w; used+=w
+                        }
+                        rem = loc_t - used
+                        while (rem > 0) {
+                            bi=-1; bf=-1e9
+                            for (i=1; i<=n; i++) if (issh[i]!=1 && wt[i]<20 && fr[i]>bf) { bf=fr[i]; bi=i }
+                            if (bi<0) break; wt[bi]++; fr[bi]=-1e9; rem--
+                        }
+                        while (rem < 0) {
+                            bi=-1; bw=0
+                            for (i=1; i<=n; i++) if (issh[i]!=1 && wt[i]>1 && wt[i]>bw) { bw=wt[i]; bi=i }
+                            if (bi<0) break; wt[bi]--; rem++
+                        }
+                    } else {
+                        # Check if all caps within 12%
+                        minc=cap[1]; maxc=cap[1]
+                        for (i=2; i<=n; i++) { if (cap[i]<minc) minc=cap[i]; if (cap[i]>maxc) maxc=cap[i] }
+                        if (minc>0 && maxc*100<=minc*112) {
+                            for (i=1; i<=n; i++) wt[i]=1
+                        } else {
+                            used=0
+                            for (i=1; i<=n; i++) {
+                                ex = (sum_all>0) ? (cap[i]*B/sum_all) : 1
+                                w = int(ex); if (w<1) w=1; if (w>20) w=20
+                                wt[i]=w; fr[i]=ex-w; used+=w
+                            }
+                            rem = B - used
+                            while (rem > 0) {
+                                bi=-1; bf=-1e9
+                                for (i=1; i<=n; i++) if (wt[i]<20 && fr[i]>bf) { bf=fr[i]; bi=i }
+                                if (bi<0) break; wt[bi]++; fr[bi]=-1e9; rem--
+                            }
+                            while (rem < 0) {
+                                bi=-1; bw=0
+                                for (i=1; i<=n; i++) if (wt[i]>1 && wt[i]>bw) { bw=wt[i]; bi=i }
+                                if (bi<0) break; wt[bi]--; rem++
+                            }
+                        }
                     }
-                    g = wt[1]
-                    for (i = 2; i <= NR; i++) g = gcd(g, wt[i])
-                    if (g > 1) {
-                        for (i = 1; i <= NR; i++) wt[i] = int(wt[i] / g)
+                    # Step D: Enforce severe RTT <= 10% when healthy WAN exists
+                    if (sev_n > 0 && healthy_n > 0) {
+                        tot_w=0
+                        for (i=1; i<=n; i++) tot_w += wt[i]
+                        for (i=1; i<=n; i++) {
+                            if (sevrtt[i]==1 && wt[i]*10 > tot_w) {
+                                max_s = int(tot_w / 10)
+                                if (max_s < 1) max_s = 1
+                                diff = wt[i] - max_s
+                                wt[i] = max_s
+                                if (diff > 0) {
+                                    for (j=1; j<=n && diff>0; j++) {
+                                        if (sevrtt[j]==0 && issh[j]==0 && wt[j]<20) {
+                                            add = (diff <= 20-wt[j]) ? diff : (20-wt[j])
+                                            wt[j] += add; diff -= add
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                for (i = 1; i <= NR; i++) {
-                    split(rows[i], f, "|")
-                    printf "%s|%s|%s|%s|%s|%d|%s\n", f[1], f[2], f[3], f[4], f[5], wt[i], f[7]
+                for (i=1; i<=n; i++) {
+                    printf "%s|%s|%s|%s|%s|%d|%s\n", id[i], ifc[i], dev[i], mk[i], dp[i], wt[i], rtt[i]
                 }
-            }' "$cap_tmp" > "$raw_wt_file"
-            rm -f "$cap_tmp"
-            if [ "$MODE" != "failover" ] && [ "$BAL_COUNT" -eq 2 ] && [ ! -f "${RUN_DIR}/pw_hybrid.flag" ]; then
-                _dc_meta=""
-                while IFS='|' read -r _di _dif _dd _dm _ddp _dw _drt; do
-                    [ -z "$_di" ] && continue
-                    _dwk=$(cat "$RUN_DIR/wan_${_di}.wan_kind" 2>/dev/null || true)
-                    _dqual=0
-                    _d_is_wl_q=0
-                    if [ "$_dwk" = "mesh_donor" ]; then
-                        _d_ul_q=""
-                        command -v ip >/dev/null 2>&1 && _d_ul_q=$(ip -d link show "$_dd" 2>/dev/null | sed -n 's/.* dev \([A-Za-z0-9_.-]*\).*/\1/p' | head -n1)
-                        case "$_d_ul_q" in
-                            br-meshbh|apcli*|phy*|wlan*|wl*|ra*|rax*|sta*|mesh*) _d_is_wl_q=1 ;;
-                        esac
-                        [ "$_d_is_wl_q" = "0" ] && [ -r "${MWAN_SYS_NET:-/sys/class/net}/${_dd}/lower_dev" ] && case "$(tr -d ' \t\r\n' < "${MWAN_SYS_NET:-/sys/class/net}/${_dd}/lower_dev" 2>/dev/null || true)" in
-                            br-meshbh|apcli*|phy*|wlan*|wl*|ra*|rax*|sta*|mesh*) _d_is_wl_q=1 ;;
-                        esac
-                    fi
-                    if [ "$_dwk" = "mesh_donor" ] && [ "$_d_is_wl_q" = "0" ] && [ ! -f "$RUN_DIR/wan_${_di}.proxy_suspected" ] && [ ! -f "$RUN_DIR/wan_${_di}.tunnel_only" ]; then
-                        _dpeak=$(cat "$RUN_DIR/wan_${_di}.peak_mbps" 2>/dev/null || echo 0)
-                        _dhits=$(cat "$RUN_DIR/wan_${_di}.peak_hits" 2>/dev/null || echo 0)
-                        _dgw=""
-                        if command -v read_meta >/dev/null 2>&1 && read_meta "$_dif" >/dev/null 2>&1; then
-                            _dgw="$M_GW"
-                        fi
-                        _dbench=0
-                        if command -v get_wan_bench_mbps >/dev/null 2>&1; then
-                            _dbench=$(get_wan_bench_mbps "$_dif" "${_dd}|${_dgw}" 2>/dev/null || echo 0)
-                        fi
-                        is_uint "$_dpeak" || _dpeak=0
-                        is_uint "$_dhits" || _dhits=0
-                        is_uint "$_dbench" || _dbench=0
-                        _drew=$(cat "$RUN_DIR/wan_${_di}.rtt_ewma" 2>/dev/null || echo "$_drt")
-                        if { [ "$_dbench" -ge 80 ] || { [ "$_dpeak" -ge 80 ] && [ "$_dhits" -ge 2 ]; }; } && \
-                           awk -v r="$_drew" 'BEGIN{rv=r+0; exit !(rv>0 && rv<320)}' 2>/dev/null; then
-                            _dqual=1
-                        fi
-                    fi
-                    _dc_meta="${_dc_meta}${_dc_meta:+ }${_di}:${_dqual}"
-                done < "$raw_wt_file"
-                if printf '%s' "$_dc_meta" | grep -q ':1'; then
-                    _dc_tmp="${raw_wt_file}.dc"
-                    awk -F'|' -v qlist="$_dc_meta" '
-                    BEGIN {
-                        split(qlist, qa, " ")
-                        for (k in qa) {
-                            split(qa[k], kv, ":")
-                            if (kv[1] != "") qual[kv[1]] = kv[2] + 0
-                        }
-                    }
-                    { rows[NR] = $0; id[NR] = $1; wt[NR] = $6 + 0 }
-                    END {
-                        if (NR == 2) {
-                            if (qual[id[1]] == 1 && qual[id[2]] == 0 && wt[2] > wt[1] * 3) { wt[1] = 1; wt[2] = 3 }
-                            else if (qual[id[2]] == 1 && qual[id[1]] == 0 && wt[1] > wt[2] * 3) { wt[2] = 1; wt[1] = 3 }
-                        }
-                        for (i = 1; i <= NR; i++) {
-                            split(rows[i], f, "|")
-                            printf "%s|%s|%s|%s|%s|%d|%s\n", f[1], f[2], f[3], f[4], f[5], wt[i], f[7]
-                        }
-                    }' "$raw_wt_file" > "$_dc_tmp" && mv "$_dc_tmp" "$raw_wt_file"
-                fi
-            fi
+            }' "$_meta_esc" > "$raw_wt_file"
+            rm -f "$_meta_file" "$_meta_esc"
             if [ -f "${RUN_DIR}/pw_hybrid.flag" ]; then
                 local _hb_bdev="" _hb_tmp="${raw_wt_file}.hb" _hb_tonly=""
                 [ -r "${RUN_DIR}/pw_bind_dev" ] && _hb_bdev=$(tr -cd 'A-Za-z0-9_.-' < "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true)
@@ -6248,232 +6622,6 @@ EOF_ZS
                         }
                     }' "$raw_wt_file" > "$_hb_tmp" && mv "$_hb_tmp" "$raw_wt_file"
                 fi
-            fi
-        fi
-        if [ "$WEIGHT_MODE" != "manual" ] && [ "$MODE" != "failover" ] && [ "$BAL_COUNT" -ge 2 ]; then
-            _wl_meta=""
-            _wl_min_local_rtt=999
-            _wl_healthy_local=0
-            while IFS='|' read -r _wi _wif _wd _wm _wdp _wwt _wrtt; do
-                [ -z "$_wi" ] && continue
-                _wwk=$(cat "$RUN_DIR/wan_${_wi}.wan_kind" 2>/dev/null || true)
-                _wrew=$(cat "$RUN_DIR/wan_${_wi}.rtt_ewma" 2>/dev/null || echo "$_wrtt")
-                _wcap=$(cat "$RUN_DIR/wan_${_wi}.cap_mbps" 2>/dev/null || echo 100)
-                is_uint "$_wcap" || _wcap=100
-                _wcong=0
-                [ -f "$RUN_DIR/wan_${_wi}.cong_since" ] && _wcong=1
-                _wtun=0
-                [ -f "$RUN_DIR/wan_${_wi}.tunnel_only" ] && _wtun=1
-                _wis_wl=0
-                _wis_sh=0
-                if [ "$_wwk" = "mesh_donor" ]; then
-                    _wul=""
-                    if [ -r "${MWAN_SYS_NET:-/sys/class/net}/${_wd}/lower_dev" ]; then
-                        _wul=$(tr -d ' \t\r\n' < "${MWAN_SYS_NET:-/sys/class/net}/${_wd}/lower_dev" 2>/dev/null || true)
-                    elif command -v ip >/dev/null 2>&1; then
-                        _wul=$(ip -d link show "$_wd" 2>/dev/null | sed -n 's/.* dev \([A-Za-z0-9_.-]*\).*/\1/p' | head -n1)
-                    fi
-                    case "$_wul" in
-                        br-meshbh|apcli*|phy*|wlan*|wl*|ra*|rax*|rai*|sta*|mesh*) _wis_wl=1 ;;
-                    esac
-                    if [ "$_wis_wl" = "1" ]; then
-                        _wis_sh=1
-                        case " ${DOANDUY_MWAN_DEDICATED_WL_DONOR_DEVS:-} " in
-                            *" ${_wd} "*) _wis_sh=0 ;;
-                        esac
-                    fi
-                else
-                    case "$_wwk" in
-                        5g_modem|wired_wan|usb_tether|lte_modem)
-                            if [ "$_wtun" = "0" ] && [ "$_wcong" = "0" ] && [ "$_wcap" -ge 150 ] && [ ! -f "$RUN_DIR/wan_${_wi}.proxy_suspected" ]; then
-                                _wl_healthy_local=$((_wl_healthy_local + 1))
-                                _wl_min_local_rtt=$(awk -v r="$_wrew" -v m="$_wl_min_local_rtt" 'BEGIN{rv=r+0; mv=m+0; if(rv>0 && rv<900 && rv<mv) printf "%.1f", rv; else printf "%.1f", mv}')
-                            fi
-                            ;;
-                    esac
-                fi
-                _wl_meta="${_wl_meta}${_wl_meta:+ }${_wi}:${_wis_wl}:${_wis_sh}:${_wrew:-0}:${_wcap}:${_wcong}:${_wtun}"
-            done < "$raw_wt_file"
-            if [ "$_wl_healthy_local" -ge 1 ]; then
-                _wl_drop="${raw_wt_file}.wldrop"
-                _wl_out="${raw_wt_file}.wlcap"
-                rm -f "$_wl_drop" "$_wl_out"
-                awk -F'|' -v mlist="$_wl_meta" -v minlr="$_wl_min_local_rtt" -v dropf="$_wl_drop" '
-                BEGIN {
-                    split(mlist, ma, " ")
-                    for (k in ma) {
-                        if (ma[k] == "") continue
-                        split(ma[k], kv, ":")
-                        id = kv[1]
-                        is_wl[id] = kv[2] + 0
-                        is_sh[id] = kv[3] + 0
-                        rew[id]   = kv[4] + 0
-                        cap[id]   = kv[5] + 0
-                        cong[id]  = kv[6] + 0
-                        tun[id]   = kv[7] + 0
-                    }
-                }
-                {
-                    n++
-                    rows[n] = $0
-                    ids[n] = $1
-                    owt[n] = $6 + 0
-                    if (is_sh[$1] == 1) {
-                        sh_n++
-                        sh_idx[sh_n] = n
-                        if (rew[$1] >= 110 && (minlr + 0) > 0 && (minlr + 0) < 900 && rew[$1] > (minlr + 0) * 1.5) {
-                            hi_rtt[$1] = 1
-                        } else {
-                            hi_rtt[$1] = 0
-                        }
-                    } else {
-                        loc_n++
-                        loc_idx[loc_n] = n
-                        loc_sum += (owt[n] > 0 ? owt[n] : 1)
-                    }
-                }
-                END {
-                    if (sh_n == 0 || loc_n == 0) {
-                        for (i = 1; i <= n; i++) print rows[i]
-                        exit
-                    }
-                    # Sort shared-radio wireless donors deterministically: non-high-RTT first, higher cap, lower rtt, lower uidx
-                    for (i = 1; i <= sh_n; i++) {
-                        for (j = i + 1; j <= sh_n; j++) {
-                            ai = ids[sh_idx[i]]; bi = ids[sh_idx[j]]
-                            swap = 0
-                            if (hi_rtt[bi] < hi_rtt[ai]) swap = 1
-                            else if (hi_rtt[bi] == hi_rtt[ai]) {
-                                if (cap[bi] > cap[ai]) swap = 1
-                                else if (cap[bi] == cap[ai]) {
-                                    if (rew[bi] < rew[ai]) swap = 1
-                                    else if (rew[bi] == rew[ai] && (bi + 0) < (ai + 0)) swap = 1
-                                }
-                            }
-                            if (swap) { tmp = sh_idx[i]; sh_idx[i] = sh_idx[j]; sh_idx[j] = tmp }
-                        }
-                    }
-                    keep_sh = sh_n
-                    if (keep_sh > 4) {
-                        for (i = 5; i <= sh_n; i++) {
-                            drop_row[sh_idx[i]] = 1
-                            print ids[sh_idx[i]] >> dropf
-                        }
-                        keep_sh = 4
-                    }
-                    hi_cnt = 0; norm_cnt = 0; norm_cap_sum = 0; raw_sh_sum = 0
-                    for (i = 1; i <= keep_sh; i++) {
-                        ri = sh_idx[i]; id = ids[ri]
-                        raw_sh_sum += (owt[ri] > 0 ? owt[ri] : 1)
-                        if (hi_rtt[id] == 1) hi_cnt++
-                        else { norm_cnt++; norm_cap_sum += (cap[id] > 0 ? cap[id] : 100) }
-                    }
-                    B = 20
-                    if (norm_cnt == 0) {
-                        # All active shared-radio donors are high-RTT: exactly 1 slot each (19:1, 18:1:1)
-                        sh_target = hi_cnt
-                        for (i = 1; i <= keep_sh; i++) nwt[sh_idx[i]] = 1
-                    } else {
-                        # M2: strict aggregate ceiling <= 4/20 (never boost above proportional raw share!)
-                        sh_budget = 4
-                        prop_sh = int((raw_sh_sum * B) / (raw_sh_sum + loc_sum) + 0.5)
-                        if (prop_sh < keep_sh) prop_sh = keep_sh
-                        if (prop_sh > sh_budget) prop_sh = sh_budget
-                        sh_target = prop_sh
-                        for (i = 1; i <= keep_sh; i++) {
-                            ri = sh_idx[i]; id = ids[ri]
-                            if (hi_rtt[id] == 1) nwt[ri] = 1
-                        }
-                        rem_norm = sh_target - hi_cnt
-                        if (rem_norm < norm_cnt) rem_norm = norm_cnt
-                        used_norm = 0
-                        for (i = 1; i <= keep_sh; i++) {
-                            ri = sh_idx[i]; id = ids[ri]
-                            if (hi_rtt[id] == 1) continue
-                            ex = (norm_cap_sum > 0) ? (cap[id] * rem_norm / norm_cap_sum) : (rem_norm / norm_cnt)
-                            w = int(ex)
-                            if (w < 1) w = 1
-                            nwt[ri] = w
-                            frac[ri] = ex - w
-                            used_norm += w
-                        }
-                        left_n = rem_norm - used_norm
-                        while (left_n > 0) {
-                            best = -1; bf = -1e9
-                            for (i = 1; i <= keep_sh; i++) {
-                                ri = sh_idx[i]; id = ids[ri]
-                                if (hi_rtt[id] == 1) continue
-                                if (frac[ri] > bf) { bf = frac[ri]; best = ri }
-                            }
-                            if (best < 0) break
-                            nwt[best]++
-                            frac[best] = -1e9
-                            left_n--
-                        }
-                        while (left_n < 0) {
-                            best = -1; bw = 0
-                            for (i = 1; i <= keep_sh; i++) {
-                                ri = sh_idx[i]; id = ids[ri]
-                                if (hi_rtt[id] == 1) continue
-                                if (nwt[ri] > 1 && nwt[ri] > bw) { bw = nwt[ri]; best = ri }
-                            }
-                            if (best < 0) break
-                            nwt[best]--
-                            left_n++
-                        }
-                        actual_sh = 0
-                        for (i = 1; i <= keep_sh; i++) actual_sh += nwt[sh_idx[i]]
-                        sh_target = actual_sh
-                    }
-                    loc_budget = B - sh_target
-                    if (loc_budget < loc_n) loc_budget = loc_n
-                    loc_used = 0
-                    for (i = 1; i <= loc_n; i++) {
-                        ri = loc_idx[i]
-                        ex = (loc_sum > 0) ? ((owt[ri] > 0 ? owt[ri] : 1) * loc_budget / loc_sum) : (loc_budget / loc_n)
-                        w = int(ex)
-                        if (w < 1) w = 1
-                        if (w > 20) w = 20
-                        nwt[ri] = w
-                        lfrac[ri] = ex - w
-                        loc_used += w
-                    }
-                    left_l = loc_budget - loc_used
-                    while (left_l > 0) {
-                        best = -1; bf = -1e9
-                        for (i = 1; i <= loc_n; i++) {
-                            ri = loc_idx[i]
-                            if (nwt[ri] < 20 && lfrac[ri] > bf) { bf = lfrac[ri]; best = ri }
-                        }
-                        if (best < 0) break
-                        nwt[best]++
-                        lfrac[best] = -1e9
-                        left_l--
-                    }
-                    while (left_l < 0) {
-                        best = -1; bw = 0
-                        for (i = 1; i <= loc_n; i++) {
-                            ri = loc_idx[i]
-                            if (nwt[ri] > 1 && nwt[ri] > bw) { bw = nwt[ri]; best = ri }
-                        }
-                        if (best < 0) break
-                        nwt[best]--
-                        left_l++
-                    }
-                    for (i = 1; i <= n; i++) {
-                        if (drop_row[i]) continue
-                        split(rows[i], f, "|")
-                        printf "%s|%s|%s|%s|%s|%d|%s\n", f[1], f[2], f[3], f[4], f[5], nwt[i], f[7]
-                    }
-                }' "$raw_wt_file" > "$_wl_out" && mv "$_wl_out" "$raw_wt_file"
-                if [ -s "$_wl_drop" ]; then
-                    while read -r _did; do
-                        [ -n "$_did" ] && echo "0" > "$RUN_DIR/wan_${_did}.eff_weight"
-                    done < "$_wl_drop"
-                    BAL_COUNT=$(wc -l < "$raw_wt_file" | tr -cd '0-9')
-                    is_uint "$BAL_COUNT" || BAL_COUNT=0
-                fi
-                rm -f "$_wl_drop" "$_wl_out"
             fi
         fi
         sum_raw=$(awk -F'|' '{s+=$6} END{print s+0}' "$raw_wt_file")
@@ -6686,7 +6834,7 @@ EOF_ZS
             _pw_sm=$(cat "${RUN_DIR}/pw_socks_ms" 2>/dev/null | tr -cd '0-9')
             [ "${_pw_sm:-0}" = "0" ] && _pw_socks_ok=0
         fi
-        NEW_WEIGHT_SIG="${NEW_WEIGHT_SIG}|B:${BEST_BANK_IDX:-0}|G:${BEST_GAME_IDX:-0}|D:${BAL_DIRECT_COUNT:-0}|P:${_pw_socks_ok}|Q:${_quota_sig:-none}"
+        NEW_WEIGHT_SIG="${NEW_WEIGHT_SIG}|B:${BEST_BANK_IDX:-0}|G:${BEST_GAME_IDX:-0}|D:${BAL_DIRECT_COUNT:-0}|P:${_pw_socks_ok}|Q:${_quota_sig:-none}|E:${_esc_sig:-none}"
     fi
     return 0
 }
@@ -6753,6 +6901,35 @@ _restore_applied_weights_from_sig() {
     IFS="$_old_ifs"
 }
 # [/VERIFIED-GOLDEN]
+
+_mwan_on_weights_published() {
+    local _pf="" _ps="" _psg=""
+    for _pf in "$RUN_DIR"/wan_*.policed_recovery_pend; do
+        [ -f "$_pf" ] || continue
+        _ps="${_pf##*/wan_}"; _ps="${_ps%.policed_recovery_pend}"
+        if [ ! -f "$RUN_DIR/wan_${_ps}.escape_cap" ]; then
+            _psg=$(cat "$RUN_DIR/wan_${_ps}.sample_gen" 2>/dev/null || echo 0)
+            is_uint "$_psg" && [ "$_psg" -gt 0 ] && printf '%s\n' "$_psg" > "$RUN_DIR/wan_${_ps}.policed_sample_gen"
+            rm -f "$_pf" 2>/dev/null || true
+        fi
+    done
+}
+
+_mwan_extract_esc_sig() {
+    case "${1:-}" in
+        *"|E:"*) printf '%s\n' "${1##*|E:}" ;;
+        *) printf 'none\n' ;;
+    esac
+}
+
+_mwan_escape_sig_changed_urgent() {
+    local _now="${1:-0}" _nsig="${2:-}" _osig="${3:-}" _ne="" _oe=""
+    [ -n "$_nsig" ] && [ -n "$_osig" ] || return 1
+    [ $((_now - ${LAST_ESC_URGENT_TS:-0})) -ge 5 ] || return 1
+    _ne=$(_mwan_extract_esc_sig "$_nsig")
+    _oe=$(_mwan_extract_esc_sig "$_osig")
+    [ "$_ne" != "$_oe" ]
+}
 
 emit_balanced_rule_expr() {
     local src_list="${1:-$RUN_DIR/bal_list}" force_select="${2:-0}"
@@ -8060,6 +8237,7 @@ EOF_CTD
             [ "$_bank_purged_once" = "1" ] && rm -f "$RUN_DIR/banking_domains_purged" 2>/dev/null || true
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            _mwan_on_weights_published
             _commit_game_latch
             _commit_bank_latch
             if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
@@ -8266,6 +8444,7 @@ EOF_CTD
             [ "$_bank_purged_once" = "1" ] && rm -f "$RUN_DIR/banking_domains_purged" 2>/dev/null || true
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            _mwan_on_weights_published
             _commit_game_latch
             _commit_bank_latch
             if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
@@ -9214,9 +9393,14 @@ EOF_KICK
         fi
     done
 
-    # Auto-weight & dynamic lowest-RTT policy commit (only when passive weights/RTT refreshed AND >=30s eval throttle + share-pct deadband)
-    if { [ "$status_dirty" = "1" ] || [ "$_weights_refreshed" = "1" ]; } && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && [ $((now - ${LAST_WEIGHT_EVAL_TS:-0})) -ge 30 ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 30 ]; then
+    # Auto-weight & dynamic lowest-RTT policy commit (only when passive weights/RTT refreshed AND >=30s eval throttle + share-pct deadband, or urgent |E: transition after compute_active_picks)
+    _esc_sig_urg=0
+    if _mwan_escape_sig_changed_urgent "$now" "$NEW_WEIGHT_SIG" "$LAST_WEIGHT_SIG"; then
+        _esc_sig_urg=1
+    fi
+    if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && { { { [ "$status_dirty" = "1" ] || [ "$_weights_refreshed" = "1" ]; } && [ $((now - ${LAST_WEIGHT_EVAL_TS:-0})) -ge 30 ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 30 ]; } || [ "$_esc_sig_urg" = "1" ]; }; then
         LAST_WEIGHT_EVAL_TS="$now"
+        [ "$_esc_sig_urg" = "1" ] && LAST_ESC_URGENT_TS="$now"
         compute_active_picks
         if mwan_weight_rebalance_needed "$NEW_WEIGHT_SIG" "$LAST_WEIGHT_SIG" "$now" "${LAST_WEIGHT_UPDATE_TS:-0}"; then
             update_policy_atomic "auto_weight_rebalance" "0" "" || true
