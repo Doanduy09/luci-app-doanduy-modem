@@ -7534,11 +7534,11 @@ const routersDir = path.join(resDir, 'routers');
 const manifestPath = path.join(routersDir, 'manifest.json');
 const manifestRaw = fs.readFileSync(manifestPath);
 assert.equal(manifestRaw.includes(0x0d), false, 'CR byte found in manifest.json');
-assert.ok(manifestRaw.length <= 260 * 1024, 'manifest.json must stay well below 524288B Lua cap: ' + manifestRaw.length);
+assert.ok(manifestRaw.length <= 240 * 1024, 'manifest.json must stay well below 524288B Lua cap: ' + manifestRaw.length);
 const manifest = JSON.parse(manifestRaw.toString('utf8'));
 
-// 4.1 Verify all 450..500 WebP ASCII LF JSON assets + unique SHA256 + budgets
-assert.ok(manifest.devices.length >= 450 && manifest.devices.length <= 500, 'Expected 450..500 devices in manifest.json, got ' + manifest.devices.length);
+// 4.1 Verify all 450..620 WebP ASCII LF JSON assets + unique SHA256 + budgets
+assert.ok(manifest.devices.length >= 450 && manifest.devices.length <= 620, 'Expected 450..620 devices in manifest.json, got ' + manifest.devices.length);
 assert.equal(manifest.count, manifest.devices.length, 'manifest.count must match manifest.devices.length');
 let totalBytes = 0;
 let rawWebpBytes = 0;
@@ -7560,6 +7560,7 @@ for (const dev of manifest.devices) {
   assert.ok(!shaSet.has(sh), 'Duplicate WebP SHA256 in ' + dev.asset);
   shaSet.add(sh);
   rawWebpBytes += bin.length;
+  assert.ok(bin.length <= 16 * 1024, 'WebP asset exceeds 16 KiB cap in ' + dev.asset + ': ' + bin.length);
   assert.ok(doc.w >= 16 && doc.w <= 384 && doc.h >= 16 && doc.h <= 384, 'Bad dims in ' + dev.asset);
   assert.equal(dev.accel, undefined, 'Fabricated static accel field must be absent in ' + dev.id);
   assert.equal(dev.antennas, undefined, 'Unverified static antennas field must be absent in ' + dev.id);
@@ -7574,8 +7575,8 @@ for (const dev of manifest.devices) {
     kwMap.set(kl, dev.id);
   }
 }
-assert.ok(rawWebpBytes <= 3200 * 1024, 'Raw WebP total too large: ' + rawWebpBytes);
-assert.ok(totalBytes <= 4400 * 1024, 'ASCII JSON total too large: ' + totalBytes);
+assert.ok(rawWebpBytes <= 3350 * 1024, 'Raw WebP total too large: ' + rawWebpBytes);
+assert.ok(totalBytes <= 4600 * 1024, 'ASCII JSON total too large: ' + totalBytes);
 
 // Helper to load LuCI baseclass module in Node VM
 function loadLuciMod(relPath, deps) {
@@ -7628,6 +7629,36 @@ assert.equal(matcher.resolveRouter({ model: 'ASUS TUF-AX4200' }, manifest, {}).i
 assert.equal(matcher.resolveRouter({ model: 'ASUS TUF-AX6000' }, manifest, {}).id, 'asus_tuf_ax6000');
 assert.equal(matcher.resolveRouter({ model: 'Unknown XYZ-9999', mac: '02:11:22:33:44:55' }, manifest, {}).matchedBy, 'fallback', 'LA/random MAC must be skipped');
 assert.equal(matcher.resolveRouter({ model: 'Unknown XYZ-9999' }, manifest, {}).chipset, '', 'Fallback must never invent chipset');
+// r272: Cross-device normalized title + match_keywords collision gate
+const normMap = new Map();
+for (const dev of manifest.devices) {
+  for (const raw of [dev.title, ...(dev.match_keywords || [])]) {
+    const n = matcher.normalizeText(raw);
+    if (!n) continue;
+    const prev = normMap.get(n);
+    assert.ok(!prev || prev === dev.id, 'Normalized alias collision: "' + n + '" in ' + prev + ' and ' + dev.id);
+    normMap.set(n, dev.id);
+  }
+}
+// r272: Duydoan-IPQ-MDT new device matches, Cudy & EAP650 splits, and generic RFB negative checks
+assert.equal(matcher.resolveRouter({ board_name: 'cudy,tr3000-v1-256mb', model: 'Cudy TR3000 v1 256MB' }, manifest, {}).id, 'cudy_tr3000');
+assert.equal(matcher.resolveRouter({ board_name: 'cudy,wr3000-v1', model: 'Cudy WR3000' }, manifest, {}).id, 'cudy_wr3000');
+assert.equal(matcher.resolveRouter({ board_name: 'cudy,ap3000-v1', model: 'Cudy AP3000' }, manifest, {}).id, 'cudy_ap3000');
+assert.equal(matcher.resolveRouter({ model: 'Cudy AP3000 Outdoor' }, manifest, {}).id, 'cudy_ap3000_outdoor');
+assert.equal(matcher.resolveRouter({ model: 'Cudy AP3000 v1 Outdoor' }, manifest, {}).id, 'cudy_ap3000_outdoor');
+assert.equal(matcher.resolveRouter({ board_name: 'cudy,ap3000-v1-outdoor' }, manifest, {}).id, 'cudy_ap3000_outdoor');
+assert.equal(matcher.resolveRouter({ model: 'AP3000' }, manifest, {}).matchedBy, 'fallback');
+assert.equal(matcher.resolveRouter({ board_name: 'tplink,eap650-wall-v1', model: 'TP-Link EAP650-Wall v1' }, manifest, {}).id, 'tplink_eap650_wall');
+assert.equal(matcher.resolveRouter({ board_name: 'tplink,eap650-outdoor-v1', model: 'TP-Link EAP650-Outdoor v1' }, manifest, {}).id, 'tplink_eap650_outdoor');
+assert.equal(matcher.resolveRouter({ model: 'TP-Link EAP650' }, manifest, {}).id, 'tplink_eap650');
+assert.equal(matcher.resolveRouter({ board_name: 'ruijie,rg-ma2820t', model: 'Ruijie RG-MA2820(T)' }, manifest, {}).id, 'ruijie_rg_ma2820t');
+assert.equal(matcher.resolveRouter({ board_name: 'zlt,x28', model: 'Tozed / ZLT X28 & X28 PRO 5G CPE' }, manifest, {}).id, 'zlt_x28');
+assert.equal(matcher.resolveRouter({ board_name: 'vsol,v2902a-s', model: 'VSOL V2902A-S' }, manifest, {}).id, 'vsol_v2902a_s');
+assert.equal(matcher.resolveRouter({ board_name: 'bananapi,bpi-rv2-nand', model: 'Banana Pi BPi-RV2' }, manifest, {}).id, 'bananapi_bpi_rv2');
+assert.equal(matcher.resolveRouter({ board_name: 'mediatek,mt7981-spim-snand-rfb' }, manifest, {}).matchedBy, 'fallback');
+assert.equal(matcher.resolveRouter({ board_name: 'mediatek,mt7981' }, manifest, {}).matchedBy, 'fallback');
+assert.equal(matcher.resolveRouter({ board_name: 'R103' }, manifest, {}).matchedBy, 'fallback');
+assert.ok(!byId.ruijie_rg_ma2820t.chipset && !byId.zlt_x28.chipset && !byId.vsol_v2902a_s.chipset, 'Unverified/ARM64 chipset must stay empty');
 // Duydoan-IPQ-MDT DTS ground-truth & cross-model negative checks
 assert.equal(matcher.resolveRouter({ board_name: 'viettel,nr3053' }, manifest, {}).id, 'sdmc_nr3053');
 assert.equal(matcher.resolveRouter({ board_name: 'wirelesstag,zx7981pd' }, manifest, {}).id, 'wt_zx7981pd');

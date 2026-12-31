@@ -581,8 +581,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T03:20:25.495Z",
-      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
+      "verified_at": "2026-12-31T08:47:51.297Z",
+      "verified_on": "r272: 68 visually-audited Duydoan-IPQ-MDT router cutouts (540 total) + normalized collision gate + 16KiB cap + 749-device 0-regression + Codex GO",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -651,6 +651,10 @@
           "sha256": "8d11aaece0cfd8d8f079f6affcbe724fea2ee469d80534780b4225a00816163d",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/adtran_sdg_8733a.json": {
+          "sha256": "9e4c53423927a6ca0e9ca49512cc411f192f3613ab0aede772135f2559d65044",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aigo_ags21.json": {
           "sha256": "cb741796564bce53ddaeaacb7df1807d9d15df268ed5835ca0722628f4f05bf0",
           "mode": "100644"
@@ -703,12 +707,20 @@
           "sha256": "2e66627a097739da575c5a1aa58ce00c080e55958e67bef3f5e3eb91f70c5d35",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/arris_tr4400.json": {
+          "sha256": "89f2dcdfa6aacb3f989002eb249468a4afd205a005dcdf5d3ed9ea09ebce40c5",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aruba_ap_303.json": {
           "sha256": "4076f7f7389c5028587c55ecb050e1f4b1ce40fc146d36cc5a13b6c4ae59b425",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aruba_ap_303h.json": {
           "sha256": "c94b68e23b9326b47ce8d655e11541e746150b825dc3007b63306800008b733f",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aruba_ap_325.json": {
+          "sha256": "7cf244202b6e7abb2047456dd2507c15588831eebdf9ee9353a8d8d0d8291706",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aruba_ap_365.json": {
@@ -719,8 +731,16 @@
           "sha256": "eda24f32d7e12e33517f0298350f553630caea149518f99a51824727b680e4bf",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asrock_g10.json": {
+          "sha256": "ba1059bad95583bb5bfbba6fb08fca9664fac97b9ed9d7202b2329d663645dc1",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_4g_ax56.json": {
           "sha256": "5ed6320e563c84455d6d5962f90d48d184095ce46c4af90b1da5e8102d40bf07",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_gt_ac5300.json": {
+          "sha256": "88ade55a1a1c12b09a6631dae4e8c3d5e019a3e87a31245e4c09631fae758feb",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_gt_ax11000.json": {
@@ -769,6 +789,10 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ac85p.json": {
           "sha256": "7c231179edde1d80e95f30c9b8deacd3109f9f58da093501483082a895cae712",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ac85u.json": {
+          "sha256": "8740870d38f99d9ced8ab42e2907fa96fe1847f284515bbe0289e85dfd8b7f73",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ac86u.json": {
@@ -923,8 +947,32 @@
           "sha256": "e2d17ed52d07460b8868a16b6ebe9c3bd50236f2693923f96aa774b01bc00950",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/avm_fritzrepeater_1200.json": {
+          "sha256": "b4dcb5a4eb349ed7adbcef47b1b03295a63d1fc1d5ef4c545a10a72568ffa5ba",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/banana_pi_bpi_r4_lite.json": {
           "sha256": "0a7af4f158072c8fb64b062fef8bde9c1434391c8f6271baf02c0e44176a317b",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bananapi_bpi_r2_pro.json": {
+          "sha256": "74f2818df8e5a9d15dd9e893ae48cd41385156fbbd4c6fc69af9a13f89fcc0fc",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bananapi_bpi_r3_mini.json": {
+          "sha256": "e5c18ba82bcf1aeae2f259a2ba59385ce7b82953bc92ed2be1537a4112d16683",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bananapi_bpi_r4_pro.json": {
+          "sha256": "cd32c25c462bcb271095c5ec76c9d4c98c03a57ebd445387de0937f3fc0e2cb9",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bananapi_bpi_r64.json": {
+          "sha256": "3862af44baaa7a00b6cb7456c0722d45300b303e9c1f8c6fc70784b33cabc5f6",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bananapi_bpi_rv2.json": {
+          "sha256": "2c2ee85fafaca58e924a0f875176638b8f4201b1797aeac0ec8e2ab390227723",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bananapi_bpir3.json": {
@@ -963,6 +1011,14 @@
           "sha256": "6f11a185423c8b5b59dbc867eca27c5ebf36f0fec8ab8c55f8c7c6b8934ba67f",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bt_r320.json": {
+          "sha256": "b19085e49f9a560284ece522c0c285f842909bdc66241a0c2781b351ef58ff46",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bt_rb300.json": {
+          "sha256": "736bfcfbc2f8105c382c08e0a024ab4125793951383e1573612bf565d78f6c92",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wsr_2533dhp2.json": {
           "sha256": "e7859eaaf24c5c1d52db23751c1002e2192a97c1a9de880c1838c53884f98653",
           "mode": "100644"
@@ -987,6 +1043,10 @@
           "sha256": "0b4808c04b8e06f8612181982a8f356bd3e1cf1ad0edee3d4cf1812799b6bdb1",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wxr_2533dhp.json": {
+          "sha256": "c05200b411e00a04666e3c9b777ed5000d4ff437f51425494420df6fa875fc63",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wxr_5950ax12.json": {
           "sha256": "fe726f302d61b6cce5619ae27cc3c3a80eecef0d3ed3021a96dcc814879c2b21",
           "mode": "100644"
@@ -1009,6 +1069,10 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cisco_meraki_mr33.json": {
           "sha256": "9b33fbaee96486a220ecbf136b64f333f003e962a6dcea60ff1d43b068943936",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cisco_meraki_mr42.json": {
+          "sha256": "b5cf66a7464dddece75d07a492a3d3b269110bc6fb4e4d67e2b8cb2e57eadc8d",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cisco_meraki_mr70.json": {
@@ -1067,6 +1131,10 @@
           "sha256": "85384d1056c6641ba917a8d5f963ebcc6a780a37ef4fecd59290b3fc163e3a03",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_ap3000.json": {
+          "sha256": "60c7db8b7aa9a3d94d9c24fb91c6d5cb826cfc27118cc88f23d3e8eccf26cf58",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_ap3000_outdoor.json": {
           "sha256": "4c0f1a080b4a899717d4ed48798be79d80b738f5aa00c101b128f98592ece5c2",
           "mode": "100644"
@@ -1093,6 +1161,10 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_re3000.json": {
           "sha256": "3f8df0cf96c7e1a0a177196406a4bbf25a9c3d9d0ffd672c012c5c071f018b4f",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_tr3000.json": {
+          "sha256": "9cc4c8fd2430a7ee9bde2556e6fdca95151adc3cbfb2f67a66850aa7d1dc2f29",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_wbr3000uax.json": {
@@ -1167,6 +1239,10 @@
           "sha256": "7fa5a630ea416477e35396685ca9efa481a9b1819a7861c64f6cc575bdc2bacb",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/edgecore_ecw5410.json": {
+          "sha256": "ef08fa09b4076e493517131741cdccab6a7a8aef262b06a7e207b0d6e9713450",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/edimax_cax1800.json": {
           "sha256": "c63b2992b869301d085a42050dfa6b4760e752ea6dc8272c4d5e940d4a59df51",
           "mode": "100644"
@@ -1203,8 +1279,16 @@
           "sha256": "3d6cefaed22d8653405e0eb4f13c4fb58497be3a16b8481e6de404bf04a6eb8b",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/extreme_ap3935.json": {
+          "sha256": "37290adea48471be85e5638e39c940746b3b5d355182f8705e5e6cbf2de8458f",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/firefly_station_p2.json": {
           "sha256": "0d47e39a1924022802fd055547f06e2be703fd857609f4c0031135f48117f53e",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/fortinet_fap_421e.json": {
+          "sha256": "e890784fa35ed3b9cea0b35ea27e5157c23ba83e2fda29e69d3cd6d7bac5d91e",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/fpt_ax3000.json": {
@@ -1423,6 +1507,10 @@
           "sha256": "0b83e447eafc6e4db317231ee182f21e9f0bb83a79ff019f7b5beaa348fde6b7",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ignitenet_sunspot_ac.json": {
+          "sha256": "285dac9a393eb13a5cb06a2f83e029445d8c0aa0b64844f716749e946edf7d0c",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/inseego_fg2000.json": {
           "sha256": "3971f8994d59ed55622c0d3e3b2f9a0814f988d27a7743881b3e6a9f9d969af6",
           "mode": "100644"
@@ -1483,8 +1571,16 @@
           "sha256": "cefa73abf8a69733d4278843eba7050313411bf8e13943827e81fad9c488c3d6",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_e8350.json": {
+          "sha256": "24f795d764efd084bb64ecf980f00154c6b2d535560a48771df92859c5c30465",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_e8450.json": {
           "sha256": "efa6a5ad298cca7166b15d0285318051fcc0aa9c5e3b5f95aad991bfa2f21bd0",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_ea7500.json": {
+          "sha256": "3e02de1b033317cbdb544014b663a4e0213cdbb01c0c16e877c28af8ce72544f",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_ea8500.json": {
@@ -1592,7 +1688,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/manifest.json": {
-          "sha256": "4d4b2a96a27ac3019dfc1cb2efd21d43d5210b300b864068e514c5a6b1f97ebd",
+          "sha256": "23ac4c7b3f5f4b1824e85eec308add84d198f8e42eea2c5781927dded89547f3",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/mercusys_mr47be.json": {
@@ -1655,6 +1751,22 @@
           "sha256": "054e6e6f1fe749f9c964aad6d740de3866974dab55013ca6b2e9208fa0bac4ea",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/nec_wg2600hp.json": {
+          "sha256": "1d9b0c088c772efffc670cbb99ff4d7dc809be59852030bb9d3fee01fb7071b6",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/nec_wg2600hp3.json": {
+          "sha256": "1a2a08269d293db865be879c8c8e39281481645a56cbf53da57cff1e0740c760",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netcore_n30_pro.json": {
+          "sha256": "ea70d0e8ac705cd5aa97503d9696d8b89d2b4ff46e30bf1a58bbf17a652ca745",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_d7800.json": {
+          "sha256": "72c8cdffa35a45da5e02355bc9a50f0b5839d19ad7fb075be15d1dcafc7ff54b",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_m1_mr1100.json": {
           "sha256": "6ba6ec2781a96aee16833b08541d9c7a0d9ebc79e8558c36d6d036302cb03756",
           "mode": "100644"
@@ -1695,8 +1807,16 @@
           "sha256": "c1f7502ab30999914bd5b96bd4a10554ffb34a52e89ec22285cf66a70487acf7",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_r7500.json": {
+          "sha256": "915752f1aae051731db93acce8d0dfba610690fc0f6b3555bc558c6ccd486aff",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_r7800.json": {
           "sha256": "e1712be3d17431bf00a51bebcddcf1ca7817b62593606e52dadf109dd0032adb",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_r8000p.json": {
+          "sha256": "a5f4abbdd9dd56c491180132d622ca79301d805d25802f43eadb8d41ddcfab3c",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_rax120.json": {
@@ -1721,6 +1841,10 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_rax80.json": {
           "sha256": "4038a72600c64ae5241f8e411cf158fe24a3f4d8c7f6815d56afcf8f751891d1",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_raxe500.json": {
+          "sha256": "342c7311e4865f7f8247594955064367ee997cf4bb6a1c7ede05ff1e1c948991",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_rbr350.json": {
@@ -1761,6 +1885,18 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_wax630.json": {
           "sha256": "f0f86d8ce5a7ad9de7a429b1c255d68541bf66849cce7a42999dbfaa330675d7",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_wax630e.json": {
+          "sha256": "af3e0d2d4f9df6228d70af27e1ba4961efa58062a67dfeea9100b9c2522e8da4",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_xr500.json": {
+          "sha256": "ee31c3139b8fba9ee9aaa06259b6e25775096cfbccf0cf08d0523192858e4ef2",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/nokia_ac400i.json": {
+          "sha256": "a72f56113d32a57560375cb22cc1cfa2864c2105db9ca27dc23785e28808b348",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/nokia_fastmile_5g.json": {
@@ -1835,8 +1971,20 @@
           "sha256": "7f8bfab6f27cd8a5a07b24caecc9e77284f5d90a385f489bb7dabe8f14c44cc3",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ruijie_ew6000gx_pro.json": {
+          "sha256": "79d4b55d6f62eb0a48ef958beee58e55bd2c0aadf34edaa14ac9617a37e2ab4d",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ruijie_reyee_rg_rap2260.json": {
           "sha256": "ab19999083f96c62bf66d9c226edcdd1ea0b2943f1605a6d4ce68b931aff7fd6",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ruijie_rg_ma2820t.json": {
+          "sha256": "b3c29d685688062a7358a68a7730266edb90feb866f4da098ff2fcea352e91c3",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ruijie_rg_mtfi_m520.json": {
+          "sha256": "d98b1e81211a34d7a6e7b2120e601ac5e5c27ac2c5f5fe533a629c6267657e2c",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ruijie_x32_pro.json": {
@@ -2011,8 +2159,16 @@
           "sha256": "c3adb50f6e98347e782faaf408c63c137951c543481e5b1e2af054626b4ba6f8",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_ad7200.json": {
+          "sha256": "73e3f7ec9208bd07174337ed504b3cf0e2af8226a89a3f4816a0c376dd3fb0ec",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_a7.json": {
           "sha256": "1919b07dcc87381a2306828628f3f37c1f86817cddcc62f03fe32ec50e0288c5",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_air_r5.json": {
+          "sha256": "d8bba519ffc760357796220b80169d5ef8826b787de5d198e5e97f736420e421",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_ax10.json": {
@@ -2029,6 +2185,10 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_ax53.json": {
           "sha256": "10325b7b9d3f941181dd524f938729f2da9a11a598fd420666c74b3917d3cf8b",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_ax53_v2.json": {
+          "sha256": "ce66d4bc810bc604f349180c0f20a258c38bcf7f1dc107d3c2480641c720e58f",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_ax6000.json": {
@@ -2071,12 +2231,24 @@
           "sha256": "71556b2615b8ec6320135a56d4ec988e8c6c163e8ec8c0a3a4b30b42a5920188",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_c2300.json": {
+          "sha256": "c8ddbd701091b1721f83da3417c61f901043d909a2c166bad0f79d184daa59ec",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_c2600.json": {
+          "sha256": "5bef505a6539716168dde247a7dc6c7daaff600b016c204266e6a65c8a0d9aa7",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_c6.json": {
           "sha256": "f03a31313bd78528625ce98ac6d819aac740df7c0dc4e847c3fb877345dc3c03",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_c7.json": {
           "sha256": "a037eed1ad2f411dd06a1da7e8c25edbe3981a0f30365dbdb871e38929c5c05e",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_archer_vr2600v.json": {
+          "sha256": "065057a6cbaacdb721980d3e3c2f9617f84f9cac3680281eb69e5d0ac027bab0",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_ax73.json": {
@@ -2119,6 +2291,14 @@
           "sha256": "0443de0143de45bab3059a2c6f9beeee0c2ecca1a4ef478e9f1ce92213a5a3d5",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_eap650_outdoor.json": {
+          "sha256": "0fd2fe5a169a254804909ffe616eeeaa11c17b58ed3f988938da119bc7a1425a",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_eap650_wall.json": {
+          "sha256": "7b38027d23425ca59a51ec8c17c9fd6b1951993791e4cf472890023e7699cb06",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_ec220_g5.json": {
           "sha256": "d4109bb6916058e4cb1e3861a210c7c427dd1c358edbf2a13981d0f46a8b1d48",
           "mode": "100644"
@@ -2131,12 +2311,28 @@
           "sha256": "b6ed6fb04727e51e8731809bd391699f3a670f5bfe18c4c3a0e9897731936c12",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_ex511.json": {
+          "sha256": "80db2f06ac95a5c36dec9bbd818caa6b2a9acfb909ad51aa95f373ce660e386c",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_hx220.json": {
           "sha256": "925d72a6aba4f9f9005229f256ab43c8eaf36473cbe5c3472216653008a96c40",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_mx515v.json": {
+          "sha256": "3bf9271571e69cbf58204e692ba6f2a74e4958034a62066717e9174088a7e938",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_re700x.json": {
+          "sha256": "18b0f4ff6f545c3768724538e88b41921d79db54abc1047e41e361f83c91d679",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_wdr4300.json": {
           "sha256": "b15943da1af70d2818f4d7d51b4f3be89fd6615694a8ec0d771a8b5e00f99702",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_wma301.json": {
+          "sha256": "19c26bf2d58c07a4b774219f55ded891e16ff6208967810185a847eb9c0fc9e1",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/tplink_wr1043nd.json": {
@@ -2199,6 +2395,14 @@
           "sha256": "465dd501b3bebd6553df2977c811fc4502094b5e31491e75b996bc123da86a63",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ubnt_unifi_6_pro.json": {
+          "sha256": "4816cd0765ca172afbe67b6397137dcaa8526469ebbc36263b17b4223e40605f",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ubnt_unifi_ac_hd.json": {
+          "sha256": "f90d45f1d83393bfd6d710ca3ba836899c68811a2d53f8e38eba49cd5b46e954",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/unicom_vn007.json": {
           "sha256": "e03b7bd09b594105c54718a5b27df92b3663d2fbf6684a2d4e2edb50ec0fb91f",
           "mode": "100644"
@@ -2241,6 +2445,10 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/vnpt_gw040h.json": {
           "sha256": "b51ce8784ccefe4df972410592dd8b4ffc54cdf15549a311cc2c14841adb9a0f",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/vsol_v2902a_s.json": {
+          "sha256": "58a85fc29b24d70d3ad0606d19e32a7ec854bc9acf60558b2799d71df1ed058f",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/wavlink_wl_wn536ax6.json": {
@@ -2347,6 +2555,10 @@
           "sha256": "baffb7e66742be90a389408459175beb100815f7f69735ea7b47b0c07a5cd0dc",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_mi_router_hd.json": {
+          "sha256": "d7968c213cc7583f430ac18958e671695f5e9ededa5083a23f68bf97ef15e398",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_redmi_ax3000_m81.json": {
           "sha256": "f6cb2697b75e41db8d59128433f68daba60dd2f5e40de393a9fb2afb7d993e55",
           "mode": "100644"
@@ -2375,6 +2587,10 @@
           "sha256": "7f5b2cc2e87eacf4c08890027e949afddbc4ef55845f732925b3e74e4282e983",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zlt_x28.json": {
+          "sha256": "f31d5aefa465c6657c25f753fbf1c1637e444a93d3cfb55a22ff669a70879226",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_ax3000_pro.json": {
           "sha256": "4a66a895c3ebd82310a6191418be9864f2ccb77c8c29de7def4114aefde415ce",
           "mode": "100644"
@@ -2395,6 +2611,14 @@
           "sha256": "b24a6ff36d27d230db4cfbc9ba77517348704452c5b517dcd3ee1717e5d04f28",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_f7005tv3.json": {
+          "sha256": "1ea7e7aa5556b36fc8e97e7dc7515acb35f122c39d9c6eefea1608534acc8cf4",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_g7611v2.json": {
+          "sha256": "01333d33ead3886e12d21fda20c21b3e380e915264de421921c9051a81e737b0",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_h196a.json": {
           "sha256": "b028f96f3d39ede23648e1d35d3177d8d2a24e02e2c6d9f7e39baee4320d7ee5",
           "mode": "100644"
@@ -2411,8 +2635,16 @@
           "sha256": "f00755eb46f1b35c6bc05567f79d035e6022031bcba950e21e1f46a947cdfa38",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_mf269.json": {
+          "sha256": "581da537c512819de088eac6cfb06dc3773127404d4640ac5efc2cbb1541379a",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_mf286d.json": {
           "sha256": "52c3d9f87953243cb6f0dc0c2d6f77cf19f0da99bf21b2ce1f0d8c162631d5a6",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_mf287.json": {
+          "sha256": "78eb7b9d36c5687395e3244f42d45e260835a354929a5bd9c6e2d7f592365bc5",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_mu5001.json": {
@@ -2455,6 +2687,26 @@
           "sha256": "b9cdc37102dc50d2ddf37ad90a388fe9ac3de428483a63264cb35e7b79836f9b",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_lte3301_plus.json": {
+          "sha256": "cdd967b44f8e4c3d46315fa80124c8349e8342f7efe1006015ce50d97d54f84f",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_lte5398_m904.json": {
+          "sha256": "e1fc3f054d847565e5e284376a7df54b02c219a061401044ba1902709bba4a4c",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_lte7490_m904.json": {
+          "sha256": "2084a0047eac63e6aa9cfb61a86a1e4d4ab70a88401b5f2db4dfca8f9e70c794",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nbg6617.json": {
+          "sha256": "ce3c8cce84585bdf189532963e60657bc18d78f11ccfb19935ca017d74e75277",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nbg6817.json": {
+          "sha256": "c264354ac8c1394a73ec9d2d67e3f8479cce88a4343ea192de372d2356125b00",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nbg7815.json": {
           "sha256": "0635648a772501529cf616b945740d5cf535ef0a70ab85e8b1ec3a7eb3082fb1",
           "mode": "100644"
@@ -2467,8 +2719,16 @@
           "sha256": "af50263404746938b26fed89bbfe331d87fb65b05b00c9843abde08f511061e1",
           "mode": "100644"
         },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa110ax.json": {
+          "sha256": "8e89b7ea7a1e346a3065c90a2cd21fa60f35429d60acc4ca5a2755f0347e6e89",
+          "mode": "100644"
+        },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa130be.json": {
           "sha256": "d30650888dd94a99b439de88dd9b9f0747c565381ba0398e2d3cf67c675341b0",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa210ax.json": {
+          "sha256": "b2c1565a7f42a152bf2e316cd6b237b1c78e6ebc0d1c33ad2a4c848134a2afcd",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa50ax.json": {
@@ -2477,6 +2737,10 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa50ax_pro.json": {
           "sha256": "de2698e956d004945235ad3274114c0a5d507497a8fd6bb778feaed693398bd7",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa55ax_pro.json": {
+          "sha256": "ed25446d4dfcfeb0ee62ca0395b3bb4a99763d0ad3960ca12b4514b2e26b8587",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa55axe.json": {
@@ -2489,6 +2753,14 @@
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_t_56.json": {
           "sha256": "18b1f25ccf4f16082fd378530030a9f6c1f043cac0821d5b178836d2cd3c0c1d",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_wax300h.json": {
+          "sha256": "24f2653e2e27c7878e7108849c5a9f4d16a49fcc2bbcaa53bbf42b1ba176e3f7",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_wsm20.json": {
+          "sha256": "227ff70b063e19c4fb8b570f41b54ac18d4a6938401b4ab3943598f86feabc1d",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_wx5600_t0.json": {
@@ -2528,11 +2800,11 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "d9f35a6279c4a45cb432a969c9eb7ccbc38b55868c8a4a03cebb6f2093b9f41a",
+          "sha256": "1b8cf1c74cf6ae4e4f56d1d583c2c1569cb0480855cffe6322fdf16b0cdffce0",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
-          "sha256": "879e42d8c57578aeeae3ba499473f91fb0f80c9043351f3e98a6f5d17b5e5352",
+          "sha256": "bc19846eb34709ad550b1508011f78a884314cbb49c60b060d90ef37b5929dc2",
           "mode": "100644"
         }
       }
