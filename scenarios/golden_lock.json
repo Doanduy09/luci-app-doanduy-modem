@@ -139,8 +139,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T02:02:58.576Z",
-      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
+      "verified_at": "2026-12-31T02:11:53.298Z",
+      "verified_on": "non-root nobody check-wwan.sh with /var/run/doanduy absent on debian + gpt-6.3-astra GO",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -198,7 +198,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-wwan.sh": {
-          "sha256": "792756620dc3ade0fffc501a4833c2b9cabf6261627e8372607aa61bc9c21973",
+          "sha256": "79c2cdede4f3f2c94799c89e792241f32e4b3ed827c8dd076a4e889a52705293",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check.ps1": {

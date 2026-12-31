@@ -457,11 +457,12 @@ echo "\$@" > "$ls_fix/udhcpc.args"
 exit 0
 EOF_UD
     chmod 755 "$ls_fix/fake_udhcpc"
-    mkdir -p "$ls_sys/class/net/usb0"
+    mkdir -p "$ls_sys/class/net/usb0" "$ls_fix/run" "$ls_fix/lock"
     (
         . "$ls_fix/dhcp_mon.sh"
         STOP_REQ=0; MODE="at_dhcp"; LSUSB_HOSTLESS_DHCP=1; AT_PORT=""; IFNAME="usb0"; interface="duydoan_5g"
         mtu=1460; pdptype="ipv4"; MODEM_PDP_IDX=1; MODEM_VENDOR="zte"; MODEM_PLATFORM="lte"
+        WWAN_RUN_DIR="$ls_fix/run"; WWAN_LOCK_DIR="$ls_fix/lock"
         DIALING_FLAG="$ls_fix/dialing"; UDHCPC_PID=""; UDHCPC_START=""; ODHCP6C_PID=""; ODHCP6C_START=""; UDHCPC_PID_FILE="$ls_fix/ud.pid"
         uci() { echo "interface"; }
         wait_for_sim_if_missing() { echo "BUG_CALLED_SIM_WAIT" > "$ls_fix/bug"; }
@@ -486,6 +487,7 @@ EOF_UD
         . "$ls_fix/dhcp_mon.sh"
         STOP_REQ=0; MODE="at_dhcp"; LSUSB_HOSTLESS_DHCP=0; AT_PORT=""; IFNAME="usb0"; interface="duydoan_5g"
         mtu=1460; pdptype="ipv4"; MODEM_PDP_IDX=1; MODEM_VENDOR="quectel"; MODEM_PLATFORM="qualcomm"
+        WWAN_RUN_DIR="$ls_fix/run"; WWAN_LOCK_DIR="$ls_fix/lock"
         DIALING_FLAG="$ls_fix/dialing"; UDHCPC_PID=""; UDHCPC_START=""; ODHCP6C_PID=""; ODHCP6C_START=""; UDHCPC_PID_FILE="$ls_fix/ud.pid"
         _calls=0
         uci() { echo "interface"; }
