@@ -313,11 +313,26 @@ detect_hw() {
 	elif [ "$FLOW_HW" = "1" ]; then
 		OFFLOAD_MODE="fw4_hw"
 	fi
+	_opt_read_uint() {
+		[ -r "$1" ] || return 1
+		awk 'match($0, /[0-9]+/){print substr($0, RSTART, RLENGTH); exit}' "$1" 2>/dev/null
+	}
 	HW_ACCEL_ACTIVE=0
 	HW_ACCEL_PPE_NUM=0
 	HW_ACCEL_FLOWS=0
+	HW_ACCEL_FLOWS_KNOWN=0
 	HW_ACCEL_EXT_DEVS=""
 	HW_ACCEL_ENGINE="CPU Software Path"
+	ECM_IPV4_EN=0
+	ECM_IPV6_EN=0
+	ECM_IPV4_STATE="unknown"
+	ECM_IPV6_STATE="unknown"
+	ECM_ACCEL_V4=-1
+	ECM_ACCEL_V6=-1
+	ECM_CONN_CNT=-1
+	WAN_DRIVER=""
+	WAN_RPS_MASK=""
+	WAN_ACCEL_STATE="unavailable"
 	local _wed_ver="" _wed_on=0 _wo_alive=0 _f4=0 _f6=0 _e1=""
 	if [ "$MTK_HNAT_ON" = "1" ]; then
 		HW_ACCEL_ACTIVE=1
@@ -336,36 +351,64 @@ detect_hw() {
 		fi
 		if [ -r "${_r}/sys/kernel/debug/hnat/hnat_stats" ]; then
 			HW_ACCEL_PPE_NUM=$(sed -n 's/.*PPE num=\([0-9][0-9]*\).*/\1/p' "${_r}/sys/kernel/debug/hnat/hnat_stats" 2>/dev/null | head -n 1)
-			HW_ACCEL_FLOWS=$(awk '{ if (match($0, /BIND state num=[0-9]+/)) { s=substr($0, RSTART+15, RLENGTH-15); sum += s+0 } } END { print sum+0 }' "${_r}/sys/kernel/debug/hnat/hnat_stats" 2>/dev/null || echo 0)
+			if grep -qE 'BIND state num=[0-9]+' "${_r}/sys/kernel/debug/hnat/hnat_stats" 2>/dev/null; then
+				HW_ACCEL_FLOWS_KNOWN=1
+				HW_ACCEL_FLOWS=$(awk '{ if (match($0, /BIND state num=[0-9]+/)) { s=substr($0, RSTART+15, RLENGTH-15); sum += s+0 } } END { print sum+0 }' "${_r}/sys/kernel/debug/hnat/hnat_stats" 2>/dev/null || echo 0)
+			fi
 		fi
 		if [ -r "${_r}/sys/kernel/debug/hnat/external_interface" ]; then
 			HW_ACCEL_EXT_DEVS=$(awk -F'= ' '/ext devices/{split($2,a," "); if (a[1]!="") out=(out==""?a[1]:out ", " a[1])} END{print out}' "${_r}/sys/kernel/debug/hnat/external_interface" 2>/dev/null || true)
 		fi
 	elif [ -f "${_r}/tmp/run/doanduy_mtk_hnat/inhibited" ]; then
 		HW_ACCEL_ENGINE="MediaTek HNAT (Tạm nhường Multi-WAN / Mesh Tunnel)"
-	elif [ "$NSS_ECM_ON" = "1" ]; then
-		HW_ACCEL_ACTIVE=1
-		HW_ACCEL_ENGINE="Qualcomm NSS + ECM"
-		if [ "$ATH11K_NSS_ON" = "1" ]; then
-			HW_ACCEL_ENGINE="${HW_ACCEL_ENGINE} (Wi-Fi NSS)"
+	elif [ "$NSS_ECM_LOADED" = "1" ]; then
+		local _fe4="" _fe6="" _cc_raw=""
+		if [ -r "${_r}/sys/kernel/debug/ecm/front_end_ipv4_stop" ]; then
+			_fe4=$(_opt_read_uint "${_r}/sys/kernel/debug/ecm/front_end_ipv4_stop" || true)
+			case "$_fe4" in 0) ECM_IPV4_EN=1; ECM_IPV4_STATE="enabled" ;; 1) ECM_IPV4_EN=0; ECM_IPV4_STATE="stopped" ;; esac
 		fi
-		if [ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" ] || [ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" ]; then
-			[ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" ] && _f4=$(tr -cd '0-9' < "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" 2>/dev/null || echo 0)
-			[ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" ] && _f6=$(tr -cd '0-9' < "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" 2>/dev/null || echo 0)
-			HW_ACCEL_FLOWS=$(( ${_f4:-0} + ${_f6:-0} ))
+		if [ -r "${_r}/sys/kernel/debug/ecm/front_end_ipv6_stop" ]; then
+			_fe6=$(_opt_read_uint "${_r}/sys/kernel/debug/ecm/front_end_ipv6_stop" || true)
+			case "$_fe6" in 0) ECM_IPV6_EN=1; ECM_IPV6_STATE="enabled" ;; 1) ECM_IPV6_EN=0; ECM_IPV6_STATE="stopped" ;; esac
+		fi
+		_f4=$(_opt_read_uint "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" || true)
+		[ -n "$_f4" ] && ECM_ACCEL_V4="$_f4"
+		_f6=$(_opt_read_uint "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" || true)
+		[ -n "$_f6" ] && ECM_ACCEL_V6="$_f6"
+		if [ -r "${_r}/sys/kernel/debug/ecm/ecm_db/connection_count" ]; then
+			_cc_raw=$(_opt_read_uint "${_r}/sys/kernel/debug/ecm/ecm_db/connection_count" || true)
+			[ -n "$_cc_raw" ] && ECM_CONN_CNT="$_cc_raw"
 		elif [ -r "${_r}/sys/kernel/debug/ecm/ecm_db/connection_count_simple" ]; then
-			HW_ACCEL_FLOWS=$(tr -cd '0-9' < "${_r}/sys/kernel/debug/ecm/ecm_db/connection_count_simple" 2>/dev/null || echo 0)
+			_cc_raw=$(awk '{for(i=1;i<=NF;i++) if($i=="total" && (i+1)<=NF && $(i+1) ~ /^[0-9]+$/){print $(i+1); exit}}' "${_r}/sys/kernel/debug/ecm/ecm_db/connection_count_simple" 2>/dev/null || true)
+			[ -n "$_cc_raw" ] && ECM_CONN_CNT="$_cc_raw"
 		fi
-		if [ -z "$_r" ] && [ -x /sbin/cpuusage ]; then
+		if [ "$NSS_ECM_ON" = "1" ]; then
+			HW_ACCEL_ACTIVE=1
+			HW_ACCEL_ENGINE="Qualcomm NSS + ECM"
+			[ "$ATH11K_NSS_ON" = "1" ] && HW_ACCEL_ENGINE="${HW_ACCEL_ENGINE} (Wi-Fi NSS)"
+			if [ "$ECM_ACCEL_V4" -ge 0 ] || [ "$ECM_ACCEL_V6" -ge 0 ]; then
+				HW_ACCEL_FLOWS_KNOWN=1
+				HW_ACCEL_FLOWS=$(( $([ "$ECM_ACCEL_V4" -ge 0 ] && echo "$ECM_ACCEL_V4" || echo 0) + $([ "$ECM_ACCEL_V6" -ge 0 ] && echo "$ECM_ACCEL_V6" || echo 0) ))
+			fi
+		elif [ "$ECM_IPV6_STATE" = "enabled" ]; then
+			HW_ACCEL_ACTIVE=1
+			HW_ACCEL_ENGINE="Qualcomm NSS + ECM (IPv6 Bật • IPv4 Tạm nhường)"
+			if [ "$ECM_ACCEL_V4" -ge 0 ] || [ "$ECM_ACCEL_V6" -ge 0 ]; then
+				HW_ACCEL_FLOWS_KNOWN=1
+				HW_ACCEL_FLOWS=$(( $([ "$ECM_ACCEL_V4" -ge 0 ] && echo "$ECM_ACCEL_V4" || echo 0) + $([ "$ECM_ACCEL_V6" -ge 0 ] && echo "$ECM_ACCEL_V6" || echo 0) ))
+			fi
+		else
+			HW_ACCEL_ACTIVE=0
+			WAN_ACCEL_STATE="paused"
+			if [ "$ATH11K_NSS_ON" = "1" ] && [ "$NSS_REDIRECT_ON" = "1" ]; then
+				HW_ACCEL_ENGINE="Qualcomm NSS (Wi-Fi NSS Bật • ECM Tạm nhường Multi-WAN)"
+			else
+				HW_ACCEL_ENGINE="Qualcomm NSS + ECM (Tạm nhường Multi-WAN)"
+			fi
+		fi
+		if [ "$HW_ACCEL_ACTIVE" = "1" ] && [ -z "$_r" ] && [ -x /sbin/cpuusage ]; then
 			_e1=$(/sbin/cpuusage 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9% :,./_-')
 			[ -n "$_e1" ] && HW_ACCEL_EXT_DEVS="$_e1"
-		fi
-	elif [ "$NSS_ECM_LOADED" = "1" ]; then
-		HW_ACCEL_ACTIVE=0
-		if [ "$ATH11K_NSS_ON" = "1" ] && [ "$NSS_REDIRECT_ON" = "1" ]; then
-			HW_ACCEL_ENGINE="Qualcomm NSS (Wi-Fi NSS Bật • ECM Tạm nhường Multi-WAN)"
-		else
-			HW_ACCEL_ENGINE="Qualcomm NSS + ECM (Tạm nhường Multi-WAN)"
 		fi
 	elif [ "$FLOW_HW" = "1" ] || [ "$FLOW_SW" = "1" ]; then
 		HW_ACCEL_ACTIVE=1
@@ -379,11 +422,65 @@ detect_hw() {
 		else
 			HW_ACCEL_ENGINE="Software Flow Offload (fw4)"
 		fi
-		if [ -r "${_r}/sys/kernel/debug/mtk_ppe/bind" ]; then
+		if [ "$FLOW_HW" = "1" ] && [ -r "${_r}/sys/kernel/debug/mtk_ppe/bind" ]; then
+			HW_ACCEL_FLOWS_KNOWN=1
 			HW_ACCEL_FLOWS=$(awk '/BND/{c++} END{print c+0}' "${_r}/sys/kernel/debug/mtk_ppe/bind" 2>/dev/null || echo 0)
 		elif [ -r "${_r}/proc/net/nf_conntrack" ]; then
+			HW_ACCEL_FLOWS_KNOWN=1
 			HW_ACCEL_FLOWS=$(awk '/\[OFFLOAD\]/{c++} END{print c+0}' "${_r}/proc/net/nf_conntrack" 2>/dev/null || echo 0)
 		fi
+	fi
+	# Global ECM/PPE counts never prove WAN-specific acceleration when >0; report "zero" ONLY when all readable/active families read 0.
+	if [ "$NSS_ECM_ON" = "1" ] || { [ "$NSS_ECM_LOADED" = "1" ] && [ "$ECM_IPV6_STATE" = "enabled" ]; }; then
+		local _v4_zero=0 _v6_zero=0
+		{ [ "$ECM_ACCEL_V4" -eq 0 ] || { [ "$ECM_IPV4_STATE" = "stopped" ] && [ "$ECM_ACCEL_V4" -lt 0 ]; }; } && _v4_zero=1
+		{ [ "$ECM_ACCEL_V6" -eq 0 ] || { [ "$ECM_IPV6_STATE" = "stopped" ] && [ "$ECM_ACCEL_V6" -lt 0 ]; }; } && _v6_zero=1
+		if [ "$_v4_zero" = "1" ] && [ "$_v6_zero" = "1" ] && [ "$HW_ACCEL_FLOWS_KNOWN" = "1" ] && [ "$HW_ACCEL_FLOWS" -eq 0 ]; then
+			WAN_ACCEL_STATE="zero"
+		else
+			WAN_ACCEL_STATE="unknown"
+		fi
+	elif [ "$MTK_HNAT_ON" = "1" ]; then
+		if [ "$HW_ACCEL_FLOWS_KNOWN" = "1" ] && [ "$HW_ACCEL_FLOWS" -eq 0 ]; then
+			WAN_ACCEL_STATE="zero"
+		else
+			WAN_ACCEL_STATE="unknown"
+		fi
+	elif [ -f "${_r}/tmp/run/doanduy_mtk_hnat/inhibited" ]; then
+		WAN_ACCEL_STATE="paused"
+	fi
+	local _wdev_opt="" _w_if="" _w_st="" _w_up="" _qf="" _rm="" _rps_list=""
+	if [ -n "$_r" ] && [ -r "${_r}/tmp/opt_wan_dev" ]; then
+		_wdev_opt=$(tr -d ' \t\r\n' < "${_r}/tmp/opt_wan_dev" 2>/dev/null || true)
+	elif [ -z "$_r" ]; then
+		_wdev_opt=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)
+		[ -n "$_wdev_opt" ] || _wdev_opt=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)
+		if [ -z "$_wdev_opt" ] || [ ! -d "/sys/class/net/${_wdev_opt}" ]; then
+			_wdev_opt=""
+			for _w_if in duydoan_5g wan; do
+				_w_st=$(ifstatus "$_w_if" 2>/dev/null || true)
+				_w_up=$(printf '%s' "$_w_st" | jsonfilter -e '@.up' 2>/dev/null | head -n 1 || true)
+				[ "$_w_up" = "true" ] || continue
+				_wdev_opt=$(printf '%s' "$_w_st" | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1 || true)
+				[ -n "$_wdev_opt" ] && [ -d "/sys/class/net/${_wdev_opt}" ] && break
+				_wdev_opt=""
+			done
+		fi
+	fi
+	if [ -n "$_wdev_opt" ]; then
+		if [ -r "${_r}/sys/class/net/${_wdev_opt}/device/uevent" ]; then
+			WAN_DRIVER=$(sed -n 's/^DRIVER=//p' "${_r}/sys/class/net/${_wdev_opt}/device/uevent" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9_-')
+		fi
+		for _qf in "${_r}/sys/class/net/${_wdev_opt}/queues"/rx-*/rps_cpus; do
+			[ -r "$_qf" ] || continue
+			_rm=$(tr -d ' \t\r\n' < "$_qf" 2>/dev/null | tr -cd '0-9a-fA-F,')
+			case "$_rm" in
+				*[1-9a-fA-F]*)
+					case ",${_rps_list}," in *,"$_rm",*) ;; *) _rps_list="${_rps_list:+${_rps_list},}${_rm}" ;; esac
+					;;
+			esac
+		done
+		WAN_RPS_MASK="$_rps_list"
 	fi
 	case "${HW_ACCEL_PPE_NUM:-0}" in ''|*[!0-9]*) HW_ACCEL_PPE_NUM=0 ;; esac
 	case "${HW_ACCEL_FLOWS:-0}" in ''|*[!0-9]*) HW_ACCEL_FLOWS=0 ;; esac
@@ -431,7 +528,20 @@ cmd_status() {
 	json_add_string "hw_accel_engine" "$HW_ACCEL_ENGINE"
 	json_add_int "hw_accel_flows" "$HW_ACCEL_FLOWS"
 	json_add_int "hw_accel_ppe_num" "$HW_ACCEL_PPE_NUM"
+	json_add_boolean "hw_accel_flows_known" "$HW_ACCEL_FLOWS_KNOWN"
 	json_add_string "hw_accel_ext_devs" "$HW_ACCEL_EXT_DEVS"
+	json_add_boolean "ecm_loaded" "$NSS_ECM_LOADED"
+	json_add_boolean "ecm_ipv4_enabled" "$ECM_IPV4_EN"
+	json_add_boolean "ecm_ipv6_enabled" "$ECM_IPV6_EN"
+	json_add_string "ecm_ipv4_state" "$ECM_IPV4_STATE"
+	json_add_string "ecm_ipv6_state" "$ECM_IPV6_STATE"
+	json_add_int "ecm_accelerated_ipv4" "$ECM_ACCEL_V4"
+	json_add_int "ecm_accelerated_ipv6" "$ECM_ACCEL_V6"
+	json_add_int "ecm_connections" "$ECM_CONN_CNT"
+	json_add_boolean "wifi_nss_enabled" "$ATH11K_NSS_ON"
+	json_add_string "wan_driver" "$WAN_DRIVER"
+	json_add_string "wan_rps_mask" "$WAN_RPS_MASK"
+	json_add_string "wan_acceleration" "$WAN_ACCEL_STATE"
 	json_add_int "zram_mb" "${ZRAM_MB:-0}"
 	json_add_boolean "optimized" "$OPT_APPLIED"
 	json_dump

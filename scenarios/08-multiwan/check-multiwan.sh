@@ -663,15 +663,22 @@ rm -f "$RUN_DIR/wan_1.cap_mbps" "$RUN_DIR/wan_2.cap_mbps" "$RUN_DIR/wan_1.cong_s
 get_wan_bench_mbps() { echo "0"; }
 estimate_hw_prior_mbps() { [ "$1" = "5g_modem" ] && echo "300" || echo "1000"; }
 update_passive_throughput_and_weights
+# r273 upward-only passive_peak: below-prior peaks (220<300, 760<1000) MUST NOT pull cap below hw_prior!
+[ "$(cat "$RUN_DIR/wan_1.cap_mbps")" = "300" ]
+[ "$(cat "$RUN_DIR/wan_2.cap_mbps")" = "1000" ]
+[ "$(cat "$RUN_DIR/wan_2.weight_source")" = "hw_prior" ]
+# Above-prior peak (1200>1000) DOES raise cap via passive_peak
+echo "1200" > "$RUN_DIR/wan_2.peak_mbps"
+update_passive_throughput_and_weights
 unset -f get_wan_bench_mbps estimate_hw_prior_mbps
-[ "$(cat "$RUN_DIR/wan_1.cap_mbps")" = "220" ]
-[ "$(cat "$RUN_DIR/wan_2.cap_mbps")" = "760" ]
+[ "$(cat "$RUN_DIR/wan_2.cap_mbps")" = "1200" ]
 [ "$(cat "$RUN_DIR/wan_2.weight_source")" = "passive_peak" ]
 MODE="balance"; WEIGHT_MODE="auto"; GAME_WAN=""; BANK_WAN=""
 compute_active_picks
 [ "$BEST_GAME_IDX" = "1" ]
 [ "$BEST_BANK_IDX" = "1" ]
-[ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -gt "$(cat "$RUN_DIR/wan_1.target_share_pct")" ]
+[ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 10 ]
+[ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 90 ]
 rm -f "$RUN_DIR/wan_2.proxy_suspected" "$RUN_DIR/wan_1.peak_mbps" "$RUN_DIR/wan_2.peak_mbps"
 # Verify VoIP/WebRTC/Social/DSCP & auto-rearm keywords
 grep -q '19302-19309' "$MWAN_BIN"
@@ -686,13 +693,14 @@ grep -q 'ip saddr . ip daddr != @first_dst_v4' "$MWAN_BIN"
 { _ng_rc=0; grep -q 'youtubei\.googleapis\.com' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: youtubei still in banking_domains" >&2; exit 1; }; }
 grep -q 'iifname \\"\${_m_dev}\\" tcp flags syn / syn,rst tcp option maxseg size > \${_m_mss} tcp option maxseg size set \${_m_mss}' "$MWAN_BIN"
 grep -q 'dd_dw_\*)' "$MWAN_BIN"
-grep -q '0\.65+0\.5' "$MWAN_BIN"
+grep -q '_mwan_read_donor_meta' "$MWAN_BIN"
+grep -q '_mwan_classify_wl_donor_phy' "$MWAN_BIN"
 grep -q 'ct state established,related ct mark & 0x0f000000 == \${mark_hex}' "$MWAN_BIN"
 # Behavioral: DSCP rules MUST precede ct state established,related return
 _ln_dscp=$(grep -n 'ip daddr @banking_v4 ip dscp set af41' "$MWAN_BIN" | head -n1 | cut -d: -f1)
 _ln_fast=$(grep -n 'ct state established,related ct mark & 0x0f000000 ==' "$MWAN_BIN" | head -n1 | cut -d: -f1)
 [ -n "$_ln_dscp" ] && [ -n "$_ln_fast" ] && [ "$_ln_dscp" -lt "$_ln_fast" ]
-# Behavioral: wireless donor (br-meshbh + dd_l2_*) gets 0.45x airtime penalty; wired donor (eth0) stays 1.0x
+# Behavioral: shared-radio wireless donor (unknown PHY defaults shared -> <=45%) vs wired donor (50%)
 (
     _dw_box=$(mktemp -d)
     trap 'rm -rf "$_dw_box"' EXIT
@@ -714,7 +722,7 @@ MOCKIP
     chmod +x "$_dw_box/bin/ip"
     PATH="$_dw_box/bin:$PATH" MOCK_UL=br-meshbh compute_active_picks
     _pct_wl=$(cat "$RUN_DIR/wan_2.target_share_pct")
-    [ "$_pct_wl" -le 42 ]
+    [ "$_pct_wl" -le 45 ]
     PATH="$_dw_box/bin:$PATH" MOCK_UL=eth0 compute_active_picks
     _pct_wire=$(cat "$RUN_DIR/wan_2.target_share_pct")
     [ "$_pct_wire" -ge 45 ]
@@ -758,17 +766,22 @@ EOF_SW
 MOCKIP2
     chmod +x "$_sw_box/bin/ip"
     PATH="$_sw_box/bin:$PATH" compute_active_picks
-    # r260: high-RTT (140ms) shared-radio wireless donor over br-meshbh MUST stay <=5% (19:1) when healthy 600M local 5G is up!
-    [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 95 ]
-    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 5 ]
-    # Wired donor over eth1 keeps legacy 1:3 floor (>=25%)
+    # r273: 140ms (below severe 180ms/>2.2x) shared-radio donor stays capped <=45%; severe 220ms MUST stay <=10%
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 45 ]
+    echo "220.0" > "$RUN_DIR/wan_2.rtt"; echo "220.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    PATH="$_sw_box/bin:$PATH" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 90 ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 10 ]
+    # Wired donor over eth1 with normal RTT gets proportional share (not suppressed below 15%)
+    echo "70.0" > "$RUN_DIR/wan_2.rtt"; echo "70.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    rm -f "$RUN_DIR/wan_2.escape_until"
     cat > "$_sw_box/bin/ip" <<'MOCKIP2W'
 #!/bin/sh
 [ "$1" = "-d" ] && echo "    gre remote 172.31.253.14 local 172.31.253.1 dev eth1"
 MOCKIP2W
     chmod +x "$_sw_box/bin/ip"
     PATH="$_sw_box/bin:$PATH" compute_active_picks
-    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 25 ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 15 ]
 )
 # Explicit Failover priority must route primary through BEST_GAME_IDX (not blind row #1)
 MODE="failover"; GAME_WAN="wan"; rm -f "$RUN_DIR/pw_bind_dev"
@@ -1647,21 +1660,22 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     [ "$(cat "$RUN_DIR/last_rx_sample_ts")" = "ms:50000" ]
     unset -f classify_wan_kind estimate_hw_prior_mbps get_wan_bench_mbps
 
-    # T2: 1 local 600M + 1 normal shared-radio WL donor => local >=16/20 (80%), donor <=4/20 (20%)
+    # T2: 1 local 600M + 1 normal shared-radio WL donor => donor <=9/20 (45%)
     echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
     echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "500" > "$RUN_DIR/wan_2.cap_mbps"
     echo "500" > "$RUN_DIR/wan_2.peak_mbps"; echo "3" > "$RUN_DIR/wan_2.peak_hits"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
-    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 16 ]
-    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" -le 4 ]
+    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 11 ]
+    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" -le 9 ]
 
-    # T3: 1 local 600M + 1 high-RTT (140ms) WL donor => 19:1
-    echo "140.0" > "$RUN_DIR/wan_2.rtt"; echo "140.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    # T3: 1 local 600M + 1 severe high-RTT (220ms) WL donor => <=10%
+    echo "220.0" > "$RUN_DIR/wan_2.rtt"; echo "220.0" > "$RUN_DIR/wan_2.rtt_ewma"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
-    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" = "19" ]
-    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" = "1" ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 10 ]
+    [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 90 ]
+    rm -f "$RUN_DIR/wan_2.escape_until"
 
-    # T4: 1 local 600M + 2 normal shared-radio WL donors => 16:2:2 (aggregate WL <=4/20)
+    # T4: 1 local 600M + 2 normal shared-radio WL donors => aggregate WL <=9/20 (45%)
     WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
 2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
 3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1"
@@ -1670,21 +1684,21 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     echo "300" > "$RUN_DIR/wan_2.cap_mbps"; echo "300" > "$RUN_DIR/wan_3.cap_mbps"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
     _w1=$(cat "$RUN_DIR/wan_1.eff_weight"); _w2=$(cat "$RUN_DIR/wan_2.eff_weight"); _w3=$(cat "$RUN_DIR/wan_3.eff_weight")
-    [ "$_w1" = "16" ] && [ "$_w2" = "2" ] && [ "$_w3" = "2" ]
+    [ $((_w2 + _w3)) -le 9 ] && [ "$_w1" -ge 11 ]
 
-    # T5: 1 local 600M + 2 high-RTT WL donors => 18:1:1
-    echo "140.0" > "$RUN_DIR/wan_2.rtt_ewma"; echo "150.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    # T5: 1 local 600M + 2 severe high-RTT WL donors => each <=10%
+    echo "220.0" > "$RUN_DIR/wan_2.rtt_ewma"; echo "230.0" > "$RUN_DIR/wan_3.rtt_ewma"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
-    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" = "18" ]
-    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" = "1" ]
-    [ "$(cat "$RUN_DIR/wan_3.eff_weight")" = "1" ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 10 ]
+    [ "$(cat "$RUN_DIR/wan_3.target_share_pct")" -le 10 ]
+    rm -f "$RUN_DIR/wan_2.escape_until" "$RUN_DIR/wan_3.escape_until"
 
-    # T6: 1 local 600M + 1 normal + 1 high-RTT WL donor => 16:3:1
-    echo "70.0" > "$RUN_DIR/wan_2.rtt_ewma"; echo "150.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    # T6: 1 local 600M + 1 normal + 1 severe high-RTT WL donor => normal > high-RTT, aggregate <=45%
+    echo "70.0" > "$RUN_DIR/wan_2.rtt_ewma"; echo "230.0" > "$RUN_DIR/wan_3.rtt_ewma"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
-    [ "$(cat "$RUN_DIR/wan_1.eff_weight")" = "16" ]
-    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" = "3" ]
-    [ "$(cat "$RUN_DIR/wan_3.eff_weight")" = "1" ]
+    [ "$(cat "$RUN_DIR/wan_2.eff_weight")" -gt "$(cat "$RUN_DIR/wan_3.eff_weight")" ]
+    [ $(( $(cat "$RUN_DIR/wan_2.eff_weight") + $(cat "$RUN_DIR/wan_3.eff_weight") )) -le 9 ]
+    rm -f "$RUN_DIR/wan_3.escape_until"
 
     # T7: Failed local WAN => unrestricted donor fallback (50:50 on equal donors)
     echo "DOWN" > "$RUN_DIR/wan_1.state"
@@ -1873,15 +1887,19 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
         echo "UP" > "$RUN_DIR/wan_${_i}.state"; echo "0" > "$RUN_DIR/wan_${_i}.dup_standby"; echo "0" > "$RUN_DIR/wan_${_i}.self_loop"
         echo "3" > "$RUN_DIR/wan_${_i}.score"; echo "50.0" > "$RUN_DIR/wan_${_i}.rtt"; echo "50.0" > "$RUN_DIR/wan_${_i}.rtt_ewma"
     done
-    # M1: 30M local + 300M donor => healthy-local cap inactive (donor gets >50%)
+    # M1 (r273 Round-18 P1 #6): healthy 30M local + 300M shared-PHY donor stays capped <=45%; congested local lifts cap >50%
     WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
 2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
     echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
     echo "30" > "$RUN_DIR/wan_1.cap_mbps"; echo "300" > "$RUN_DIR/wan_2.cap_mbps"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 45 ]
+    echo "1" > "$RUN_DIR/wan_1.cong_confirmed"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
     [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -gt 50 ]
+    rm -f "$RUN_DIR/wan_1.cong_confirmed" "$RUN_DIR/wan_1.escape_until"
 
-    # M2a: 600M local + 900:50:50 WL donors => sum(donors) <= 4, local >= 16
+    # M2a: 600M local + 900:50:50 WL donors => sum(donors) <= 9, local >= 11
     WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
 2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
 3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1
@@ -1890,23 +1908,113 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "900" > "$RUN_DIR/wan_2.cap_mbps"; echo "50" > "$RUN_DIR/wan_3.cap_mbps"; echo "50" > "$RUN_DIR/wan_4.cap_mbps"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
     _s=$(( $(cat "$RUN_DIR/wan_2.eff_weight") + $(cat "$RUN_DIR/wan_3.eff_weight") + $(cat "$RUN_DIR/wan_4.eff_weight") ))
-    [ "$_s" -le 4 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 16 ]
+    [ "$_s" -le 9 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 11 ]
 
-    # M2b: 600M local + 900:30:30 WL donors => sum <= 4
+    # M2b: 600M local + 900:30:30 WL donors => sum <= 9
     echo "30" > "$RUN_DIR/wan_3.cap_mbps"; echo "30" > "$RUN_DIR/wan_4.cap_mbps"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
     _s=$(( $(cat "$RUN_DIR/wan_2.eff_weight") + $(cat "$RUN_DIR/wan_3.eff_weight") + $(cat "$RUN_DIR/wan_4.eff_weight") ))
-    [ "$_s" -le 4 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 16 ]
+    [ "$_s" -le 9 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 11 ]
 
-    # M2c: mixed high-RTT already <20% NOT inflated to 4
+    # M2c: mixed high-RTT already <15% NOT inflated to 9
     WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
 2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
 3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1"
     echo "900" > "$RUN_DIR/wan_1.cap_mbps"; echo "60" > "$RUN_DIR/wan_2.cap_mbps"; echo "30" > "$RUN_DIR/wan_3.cap_mbps"
-    echo "140.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    echo "220.0" > "$RUN_DIR/wan_3.rtt_ewma"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
     _s=$(( $(cat "$RUN_DIR/wan_2.eff_weight") + $(cat "$RUN_DIR/wan_3.eff_weight") ))
-    [ "$_s" -le 2 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 18 ]
+    [ "$_s" -le 3 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 17 ]
+    rm -f "$RUN_DIR/wan_3.escape_until"
+
+    # r273 Multi-WAN 5G/5G (50/50..60/40), 5G/4G (~70/30), dedicated 600M PHY cap, benchmark >2x, policed escape + 180s hysteresis, expired donor_meta
+    _r273m="$_t/r273_mwan"; _r273n="$_t/r273_net"
+    mkdir -p "$_r273m" "$_r273n/br-meshbh/brif" "$_r273n/phy2-ap1/phy80211" "$_r273n/phy1-ap0/phy80211" "$_r273n/dd_dw_1" "$_r273n/dd_dw_2" "$_r273n/dd_dw_3" "$_r273n/dd_dw_4"
+    echo "phy2" > "$_r273n/phy2-ap1/phy80211/name"
+    echo "phy1" > "$_r273n/phy1-ap0/phy80211/name"
+    ln -sf "$_r273n/phy2-ap1" "$_r273n/br-meshbh/brif/phy2-ap1"
+    for _d in dd_dw_1 dd_dw_2 dd_dw_3 dd_dw_4; do echo "br-meshbh" > "$_r273n/${_d}/lower_dev"; done
+    _now_ep=$(date +%s)
+    (
+        RUN_DIR="$_r273m"; MWAN_SYS_NET="$_r273n"; WEIGHT_MODE="auto"; MODE="balance"; BANK_WAN=""; GAME_WAN=""
+        for _i in 1 2 3 4 5; do
+            echo "UP" > "$RUN_DIR/wan_${_i}.state"; echo "0" > "$RUN_DIR/wan_${_i}.dup_standby"; echo "0" > "$RUN_DIR/wan_${_i}.self_loop"
+            echo "3" > "$RUN_DIR/wan_${_i}.score"; echo "50.0" > "$RUN_DIR/wan_${_i}.rtt"; echo "50.0" > "$RUN_DIR/wan_${_i}.rtt_ewma"
+            echo "0" > "$RUN_DIR/wan_${_i}.bench_mbps"; echo "0" > "$RUN_DIR/wan_${_i}.cur_mbps"; echo "0" > "$RUN_DIR/wan_${_i}.sample_valid"
+        done
+        # 1) Dedicated PHY 5G+5G => 50/50
+        WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+        echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "5g" > "$RUN_DIR/wan_1.rat_tier"; echo "300" > "$RUN_DIR/wan_1.cap_mbps"
+        echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"; echo "300" > "$RUN_DIR/wan_2.cap_mbps"
+        printf '5g|1|%s\n' "$_now_ep" > "$RUN_DIR/donor_meta_mesh_donor_1"
+        compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" = "50" ] && [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" = "50" ]
+        # 2) Dedicated PHY 5G+5G with 500M vs 300M => clamped <=60/40
+        echo "500" > "$RUN_DIR/wan_2.cap_mbps"
+        compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 60 ] && [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 40 ]
+        # 3) Explicit benchmark >2x escapes clamp (600M vs 200M => >=70%)
+        echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "600" > "$RUN_DIR/wan_1.bench_mbps"
+        echo "200" > "$RUN_DIR/wan_2.cap_mbps"; echo "200" > "$RUN_DIR/wan_2.bench_mbps"
+        compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 70 ]
+        echo "0" > "$RUN_DIR/wan_1.bench_mbps"; echo "0" > "$RUN_DIR/wan_2.bench_mbps"
+        # 4) 5G+4G => ~70/30
+        echo "300" > "$RUN_DIR/wan_1.cap_mbps"; echo "125" > "$RUN_DIR/wan_2.cap_mbps"
+        printf '4g|1|%s\n' "$_now_ep" > "$RUN_DIR/donor_meta_mesh_donor_1"
+        compute_active_picks
+        _p5=$(cat "$RUN_DIR/wan_1.target_share_pct"); _p4=$(cat "$RUN_DIR/wan_2.target_share_pct")
+        [ "$_p5" -ge 65 ] && [ "$_p5" -le 75 ] && [ "$_p4" -ge 25 ] && [ "$_p4" -le 35 ]
+        # 5) 3x 5G dedicated => balanced (~33/33/33)
+        WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
+3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1"
+        echo "mesh_donor" > "$RUN_DIR/wan_3.wan_kind"; echo "300" > "$RUN_DIR/wan_2.cap_mbps"; echo "300" > "$RUN_DIR/wan_3.cap_mbps"
+        printf '5g|1|%s\n' "$_now_ep" > "$RUN_DIR/donor_meta_mesh_donor_1"
+        printf '5g|1|%s\n' "$_now_ep" > "$RUN_DIR/donor_meta_mesh_donor_2"
+        compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 30 ] && [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 30 ] && [ "$(cat "$RUN_DIR/wan_3.target_share_pct")" -ge 30 ]
+        # 6) 4 dedicated donors on phy2 => 600M group cap (each scaled to 150 vs 300 local => local >=30%)
+        WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
+3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1
+4|mesh_donor_3|dd_dw_3|172.31.250.9|30|172.31.250.10|172.31.250.8/30|0|104|204|0x04000000|5264|5284|1|1
+5|mesh_donor_4|dd_dw_4|172.31.250.13|30|172.31.250.14|172.31.250.12/30|0|105|205|0x05000000|5265|5285|1|1"
+        for _i in 2 3 4 5; do echo "mesh_donor" > "$RUN_DIR/wan_${_i}.wan_kind"; echo "300" > "$RUN_DIR/wan_${_i}.cap_mbps"; printf '5g|1|%s\n' "$_now_ep" > "$RUN_DIR/donor_meta_mesh_donor_$((_i - 1))"; done
+        compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 30 ]
+        # 7) Shared PHY 5G+5G => <=45% donor, 3 shared donors => aggregate <=45%
+        mkdir -p "$_r273n/phy2-ap2/phy80211"; echo "phy2" > "$_r273n/phy2-ap2/phy80211/name"
+        WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+        compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 55 ] && [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 45 ]
+        # 8) Expired donor_meta (>600s) removed & falls back to unknown|1
+        printf '5g|2|%s\n' "$((_now_ep - 900))" > "$RUN_DIR/donor_meta_mesh_donor_1"
+        [ "$(_mwan_read_donor_meta "mesh_donor_1")" = "unknown|1" ]
+        [ ! -e "$RUN_DIR/donor_meta_mesh_donor_1" ]
+        # 9) Policed escape (3 DISTINCT sample_gen values) + duplicate immunity + 180s hysteresis
+        rm -rf "$_r273n/phy2-ap2"
+        printf '5g|1|%s\n' "$_now_ep" > "$RUN_DIR/donor_meta_mesh_donor_1"
+        echo "300" > "$RUN_DIR/wan_1.cap_mbps"; echo "300" > "$RUN_DIR/wan_2.cap_mbps"
+        echo "1" > "$RUN_DIR/wan_1.sample_valid"; echo "1" > "$RUN_DIR/wan_2.sample_valid"
+        echo "220" > "$RUN_DIR/wan_1.cur_mbps"; echo "20" > "$RUN_DIR/wan_2.cur_mbps"
+        echo "0" > "$RUN_DIR/wan_2.policed_hits"; rm -f "$RUN_DIR/wan_2.escape_until" "$RUN_DIR/wan_2.escape_cap" "$RUN_DIR/wan_2.policed_sample_gen"
+        mono_s() { echo 2000; }
+        echo "1" > "$RUN_DIR/wan_2.sample_gen"
+        compute_active_picks; compute_active_picks; compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_2.policed_hits")" = "1" ] && [ ! -f "$RUN_DIR/wan_2.escape_until" ]
+        echo "2" > "$RUN_DIR/wan_2.sample_gen"; compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_2.policed_hits")" = "2" ] && [ ! -f "$RUN_DIR/wan_2.escape_until" ]
+        echo "3" > "$RUN_DIR/wan_2.sample_gen"; compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_2.escape_until")" = "2180" ]
+        [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 15 ]
+        mono_s() { echo 2100; }
+        echo "0" > "$RUN_DIR/wan_1.sample_valid"; echo "0" > "$RUN_DIR/wan_2.sample_valid"
+        compute_active_picks
+        [ "$(cat "$RUN_DIR/wan_2.escape_until")" = "2180" ]
+    )
 
     # L1: stale decay formula 500 -> 480 with 300 prior
     _dval=$(awk -v p=500 -v pr=300 'BEGIN{v=int(pr+(p-pr)*0.90+0.5); if(v<pr) v=pr; print v}')
@@ -2075,4 +2183,142 @@ EOF_R271_TD2
     busybox ash "$_r271/td.sh" "$_r271"
     grep -q 'c\*0\.75 + p\*0\.25' "$MWAN_BIN"
     echo "[PASS] r271 ECM soft-pause/soft-resume + nss_redirect + backoff + steering clamp + teardown saved_ecm + 0.75/0.25 EWMA tests"
+)
+
+# r273 Round-18 Codex P1/P2 regressions:
+# (a) healthy 125M 4G local modem + 300M shared-PHY 5G donor -> donor capped <= 45% (9/20)
+# (b) 10 Mbps policed donor -> escape_cap=10 persisted through 180s hysteresis across idle sample
+# (c) unconfirmed cong_since (age 5s < 20s) does NOT trigger escape; age 25s >= 20s DOES
+# (d) down or STA same-PHY interface does NOT mark donor PHY as shared user AP
+(
+    set -eu
+    _r18=$(mktemp -d)
+    trap 'rm -rf "$_r18"' EXIT
+    mkdir -p "$_r18/run" "$_r18/snet/phy1-sta0/phy80211" "$_r18/snet/phy1-ap0/phy80211" "$_r18/snet/phy1-sta1/phy80211" "$_r18/bin"
+    printf 'phy1\n' > "$_r18/snet/phy1-sta0/phy80211/name"
+    printf 'phy1\n' > "$_r18/snet/phy1-ap0/phy80211/name"
+    printf 'phy1\n' > "$_r18/snet/phy1-sta1/phy80211/name"
+    # Test (d): down AP + up STA on same phy1 MUST return shared=0; up AP returns shared=1
+    printf 'down\n' > "$_r18/snet/phy1-ap0/operstate"
+    printf '0x1002\n' > "$_r18/snet/phy1-ap0/flags"
+    printf 'AP\n' > "$_r18/snet/phy1-ap0/wireless_mode" 2>/dev/null || true
+    printf 'up\n' > "$_r18/snet/phy1-sta1/operstate"
+    printf '0x1003\n' > "$_r18/snet/phy1-sta1/flags"
+    cat > "$_r18/bin/ip" <<'M18IP'
+#!/bin/sh
+[ "$1" = "-d" ] && echo "    gre remote 172.31.253.14 local 172.31.253.1 dev phy1-sta0"
+M18IP
+    chmod +x "$_r18/bin/ip"
+    (
+        MWAN_SYS_NET="$_r18/snet"
+        PATH="$_r18/bin:$PATH"
+        eval "$(sed -n '/^_mwan_classify_wl_donor_phy() {$/,/^}/p' "$MWAN_BIN")"
+        [ "$(_mwan_classify_wl_donor_phy "dd_dw_1")" = "1|0|phy1" ]
+        printf 'up\n' > "$_r18/snet/phy1-ap0/operstate"
+        printf '0x1003\n' > "$_r18/snet/phy1-ap0/flags"
+        [ "$(_mwan_classify_wl_donor_phy "dd_dw_1")" = "1|1|phy1" ]
+    )
+    # Test (a): healthy 125M 4G local modem + 300M shared-PHY 5G donor -> donor <= 45%
+    RUN_DIR="$_r18/run"; MWAN_SYS_NET="$_r18/snet"; WEIGHT_MODE="auto"; MODE="balance"; GAME_WAN=""; BANK_WAN=""
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+    echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"
+    echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"
+    echo "50.0" > "$RUN_DIR/wan_1.rtt"; echo "50.0" > "$RUN_DIR/wan_1.rtt_ewma"
+    echo "55.0" > "$RUN_DIR/wan_2.rtt"; echo "55.0" > "$RUN_DIR/wan_2.rtt_ewma"
+    echo "125" > "$RUN_DIR/wan_1.cap_mbps"; echo "300" > "$RUN_DIR/wan_2.cap_mbps"
+    echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
+    printf '5g|1|%s\n' "$(mono_s)" > "$RUN_DIR/donor_meta_mesh_donor_1"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 45 ]
+    # Test (b): 10 Mbps policed donor persists escape_cap=10 WITHOUT self-induced timer renewal, then restores full allocation at T+181
+    echo "300" > "$RUN_DIR/wan_1.cap_mbps"
+    echo "190" > "$RUN_DIR/wan_1.cur_mbps"; echo "1" > "$RUN_DIR/wan_1.sample_valid"
+    echo "10" > "$RUN_DIR/wan_2.cur_mbps"; echo "1" > "$RUN_DIR/wan_2.sample_valid"
+    echo "2" > "$RUN_DIR/wan_2.policed_hits"
+    rm -f "$RUN_DIR/wan_2.policed_sample_gen" "$RUN_DIR/wan_2.escape_cap" "$RUN_DIR/wan_2.escape_until"
+    mono_s() { echo 5000; }
+    echo "1" > "$RUN_DIR/wan_2.sample_gen"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.escape_cap")" = "10" ]
+    [ "$(cat "$RUN_DIR/wan_2.escape_until")" = "5180" ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 10 ]
+    # Advance to T+100 with 3 new sample_gens at 10 Mbps (5% of 200M): escape_until MUST stay 5180 (no self-renewal!)
+    mono_s() { echo 5100; }
+    for _sg in 2 3 4; do echo "$_sg" > "$RUN_DIR/wan_2.sample_gen"; PATH="$_r18/bin:$PATH" compute_active_picks; done
+    [ "$(cat "$RUN_DIR/wan_2.escape_until")" = "5180" ]
+    [ "$(cat "$RUN_DIR/wan_2.escape_cap")" = "10" ]
+    # Advance past expiry (T+181): escape_cap cleared & allocation restored for recovery evaluation
+    mono_s() { echo 5181; }
+    echo "0" > "$RUN_DIR/wan_2.sample_valid"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ ! -f "$RUN_DIR/wan_2.escape_cap" ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 40 ]
+    # Test (c): fresh cong_since (5s old) does NOT trigger escape; confirmed (25s old) DOES
+    rm -f "$RUN_DIR/wan_2.escape_cap" "$RUN_DIR/wan_2.escape_until" "$RUN_DIR/wan_2.cong_confirmed" "$RUN_DIR/wan_2.cong_since"
+    _tnow=$(mono_s)
+    echo "$((_tnow - 5))" > "$RUN_DIR/wan_2.cong_since"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ ! -f "$RUN_DIR/wan_2.escape_until" ]
+    echo "$((_tnow - 25))" > "$RUN_DIR/wan_2.cong_since"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ -f "$RUN_DIR/wan_2.escape_until" ]
+    # Test (e): pair-scoped 3-WAN benchmark >2x escapes ONLY wan_3 (200M), NOT wan_1/wan_2 (600M/550M)
+    echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "600" > "$RUN_DIR/wan_1.bench_mbps"
+    echo "550" > "$RUN_DIR/wan_2.cap_mbps"; echo "550" > "$RUN_DIR/wan_2.bench_mbps"
+    echo "200" > "$RUN_DIR/wan_3.cap_mbps"; echo "200" > "$RUN_DIR/wan_3.bench_mbps"
+    echo "UP" > "$RUN_DIR/wan_3.state"; echo "0" > "$RUN_DIR/wan_3.dup_standby"; echo "0" > "$RUN_DIR/wan_3.self_loop"
+    echo "50.0" > "$RUN_DIR/wan_3.rtt"; echo "50.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    echo "5g_modem" > "$RUN_DIR/wan_3.wan_kind"
+    rm -f "$RUN_DIR/wan_1.escape_until" "$RUN_DIR/wan_2.escape_until" "$RUN_DIR/wan_3.escape_until" "$RUN_DIR/wan_2.cong_since"
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
+3|duydoan_5g2|wwan1|10.0.1.2|24|10.0.1.1|10.0.1.0/24|0|103|203|0x03000000|5263|5283|1|1"
+    printf '5g|1|%s\n' "$(date +%s)" > "$RUN_DIR/donor_meta_mesh_donor_1"
+    [ "$(_mwan_read_donor_meta "mesh_donor_1")" = "5g|1" ]
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ ! -f "$RUN_DIR/wan_1.escape_until" ] && [ ! -f "$RUN_DIR/wan_2.escape_until" ] && [ -f "$RUN_DIR/wan_3.escape_until" ]
+    # Test (f): path reset list in doanduy_mwan clears escape_cap, policed_escape_until, policed_recovery_pend, cong_confirmed, sample_gen, policed_sample_gen
+    grep -q 'policed_escape_until.*policed_recovery_pend.*escape_cap.*sample_gen.*policed_sample_gen' "$MWAN_BIN"
+    # Test (g): persistent >2x benchmark escape on wan_2 (200M vs 600M wan_1) does NOT keep escape_cap=10 alive past 180s
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|duydoan_5g2|wwan1|10.0.1.2|24|10.0.1.1|10.0.1.0/24|0|102|202|0x02000000|5262|5282|1|1"
+    echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "600" > "$RUN_DIR/wan_1.bench_mbps"; echo "190" > "$RUN_DIR/wan_1.cur_mbps"; echo "1" > "$RUN_DIR/wan_1.sample_valid"
+    echo "200" > "$RUN_DIR/wan_2.cap_mbps"; echo "200" > "$RUN_DIR/wan_2.bench_mbps"; echo "10" > "$RUN_DIR/wan_2.cur_mbps"; echo "1" > "$RUN_DIR/wan_2.sample_valid"
+    echo "5g_modem" > "$RUN_DIR/wan_2.wan_kind"
+    echo "2" > "$RUN_DIR/wan_2.policed_hits"
+    rm -f "$RUN_DIR/wan_1.escape_until" "$RUN_DIR/wan_2.escape_until" "$RUN_DIR/wan_2.policed_escape_until" "$RUN_DIR/wan_2.policed_recovery_pend" "$RUN_DIR/wan_2.escape_cap" "$RUN_DIR/wan_2.policed_sample_gen"
+    mono_s() { echo 6000; }
+    echo "10" > "$RUN_DIR/wan_2.sample_gen"
+    LAST_WEIGHT_SIG=""
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.escape_cap")" = "10" ]
+    [ "$(cat "$RUN_DIR/wan_2.policed_escape_until")" = "6180" ]
+    _sig_esc="$NEW_WEIGHT_SIG"
+    case "$_sig_esc" in *"|E:"*"2:1:10;"*) ;; *) echo "BAD_ESC_SIG=$_sig_esc"; exit 1 ;; esac
+    # Advance past 180s policing expiry: _b_esc=1 renews escape_until (6361), yet escape_cap=10 MUST be cleared & policed_recovery_pend=1 set!
+    mono_s() { echo 6181; }
+    echo "11" > "$RUN_DIR/wan_2.sample_gen"
+    LAST_WEIGHT_SIG="$_sig_esc"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ ! -f "$RUN_DIR/wan_2.escape_cap" ]
+    [ "$(cat "$RUN_DIR/wan_2.escape_until")" = "6361" ]
+    [ -f "$RUN_DIR/wan_2.policed_recovery_pend" ]
+    # Because LAST_WEIGHT_SIG still holds old escaped |E:2:1:10;, throttled sample 11 & 12 MUST NOT increment policed_hits
+    [ "$(cat "$RUN_DIR/wan_2.policed_hits")" = "0" ]
+    echo "12" > "$RUN_DIR/wan_2.sample_gen"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.policed_hits")" = "0" ]
+    # Test (h): |E: transition bypasses 300s share deadband immediately (el=5), and _mwan_on_weights_published clears pending & consumes sample_gen
+    mwan_weight_rebalance_needed "$NEW_WEIGHT_SIG" "$_sig_esc" 6181 6176
+    _mwan_on_weights_published
+    [ ! -f "$RUN_DIR/wan_2.policed_recovery_pend" ]
+    [ "$(cat "$RUN_DIR/wan_2.policed_sample_gen")" = "12" ]
+    # Recovery sample 13 after publication CAN now increment policed_hits
+    LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
+    echo "13" > "$RUN_DIR/wan_2.sample_gen"
+    PATH="$_r18/bin:$PATH" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.policed_hits")" = "1" ]
+    echo "[PASS] r273 Round-18/19/20 Codex P1/P2 Multi-WAN regressions"
 )

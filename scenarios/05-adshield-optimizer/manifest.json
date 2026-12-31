@@ -9,6 +9,11 @@
       "mode": "755"
     },
     {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/iface/96-doanduy-adshield",
+      "router": "/etc/hotplug.d/iface/96-doanduy-adshield",
+      "mode": "755"
+    },
+    {
       "repo": "luci-app-doanduy-modem/root/usr/bin/clean_dns.sh",
       "router": "/usr/bin/clean_dns.sh",
       "mode": "755"

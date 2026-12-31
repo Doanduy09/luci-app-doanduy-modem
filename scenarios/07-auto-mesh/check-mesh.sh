@@ -878,6 +878,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   sync_node_services() { echo "$1" > "$NODE_SVC_MODE_FILE"; return 0; }
   _verify_brlan_has_ip() { return 0; }
   safe_wifi_reload() { :; }
+  safe_wifi_reload_sync() { :; }
   _mesh_kick_stale_ap_clients() { :; }
   MESH_SYS_NET="$fixture/wired_sys"
   mkdir -p "$MESH_SYS_NET/eth0"
@@ -2060,6 +2061,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   sed -n '/^_mesh_is_wan_web_exposed() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_ip6sadr.sh"
   sed -n '/^_mesh_extract_nonll_ip6_route_specs() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_ip6sadr.sh"
   sed -n '/^_mesh_canon_v6_64() {$/,/^_mesh_teardown_node_donor_uplink() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_ip6sadr.sh"
+  sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_ip6sadr.sh"
   sed -n '/^sync_node_services() {$/,/^set_bridge_stp_prio() {$/p' "$auto_mesh" | sed "\$d; s|/etc/init.d|$fixture/c23_initd|g; s|/etc/config/adshield_status|$fixture/c23_ad_st|g; s|/proc/sys|$fixture/c23_procsys|g; s|/tmp/resolv.conf|$fixture/c23_resolv.conf|g; s|/tmp/.resolv.conf.mesh|$fixture/c23_resolv.tmp|g; s|/var/run/doanduy_mwan|$fixture/c23_mwan_run|g" >> "$fixture/fn_ip6sadr.sh"
   . "$fixture/fn_ip6sadr.sh"
   [ "$(printf 'default from 2401:d800:933:a9e3::/64 via fe80::1 dev eth2 proto static metric 512 pref medium\n' | _mesh_extract_nonll_ip6_route_specs 1)" = "default from 2401:d800:933:a9e3::/64 via fe80::1 dev eth2 metric 512" ]
@@ -5181,7 +5183,7 @@ EOF_TM
   busybox ash "$_r241/t10g_tm.sh" "$_r241"
   dash "$_r241/t10g_tm.sh" "$_r241"
   # Behavioral hash-cleanup test for BOTH apply_node_role and reconcile_once step-down paths
-  awk '/^apply_node_role\(\) \{/,/clear_mesh_mgmt_aliases/' "$auto_mesh" \
+  awk '/^apply_node_role\(\) \{/,/^}$/' "$auto_mesh" \
     | sed -n '/if \[ "\$(_mesh_uci_get_committed "\$MESH_UCI" mesh\.temp_master_active/,/^\tfi$/p' \
     | sed "s|/tmp/doanduy_mesh_applied_wifi_hash|$_r241/app_wh|g" > "$_r241/hc_an.sh"
   sed -n '/_tm_cops=\$(mktemp \/tmp\/dd_mesh_tmc/,/rm -f \/tmp\/doanduy_mesh_applied_wifi_hash/p' "$auto_mesh" \
@@ -9607,4 +9609,2210 @@ fi
         [ ! -s "$_p271/ip.log" ]
     done
     echo "[PASS] r271 _mesh_purge_stale_ctrl_tunnels demotion cleanup + controller/unknown guard"
+)
+
+# r273: Deferred AdShield restore strictly AFTER controller 2nd reload, verified IP, and rapid node->standalone->node preservation
+(
+    set -eu
+    _p273=$(mktemp -d)
+    trap 'rm -rf "$_p273"' EXIT
+    _am="luci-app-doanduy-modem/root/usr/bin/auto_mesh"
+    [ "$(grep -c 'ADSHIELD_DEFER_ENABLE=1 sync_node_services restore' "$_am")" -ge 3 ]
+    # Verify _mesh_finalize_adshield_after_lan_ready is placed AFTER the 2nd network reload in apply_controller_role
+    _ctrl_body=$(awk '/^apply_controller_role\(\) \{/,/^\}$/' "$_am")
+    _r2_ln=$(printf '%s\n' "$_ctrl_body" | awk '/flush_secondary_node_ips/{print NR; exit}')
+    _fin_ln=$(printf '%s\n' "$_ctrl_body" | awk '/_mesh_finalize_adshield_after_lan_ready/{print NR; exit}')
+    [ -n "$_r2_ln" ] && [ -n "$_fin_ln" ] && [ "$_fin_ln" -gt "$_r2_ln" ]
+    # Verify early finalize call before flush_secondary_node_ips is GONE
+    _fin_cnt=$(printf '%s\n' "$_ctrl_body" | grep -c '_mesh_finalize_adshield_after_lan_ready' || true)
+    [ "$_fin_cnt" -eq 1 ]
+    # Verify snapshot preserves pending adshield=1 across rapid node -> standalone -> node
+    grep -q 'NODE_SVC_STATE_FILE}\.adshield_restore' "$_am"
+    # Verify restore_default_standalone marks _dhcp_apply_ok=0 unconditionally on dnsmasq/odhcpd failure
+    grep -q 'if \[ "\$_dm_ok" != "1" \] || \[ "\$_odhcpd_ok" != "1" \]; then' "$_am"
+
+    sed -n '/^_mesh_finalize_adshield_after_lan_ready() {$/,/^}$/p' "$_am" > "$_p273/fn_fin.sh"
+    mkdir -p "$_p273/bin"
+    sed -e "s|/usr/bin/adshield|$_p273/bin/adshield|g" \
+        -e "s|/etc/config/adshield_status|$_p273/adshield_status|g" \
+        "$_p273/fn_fin.sh" > "$_p273/fn_fin_test.sh"
+    cat > "$_p273/bin/adshield" << 'AD273EOF'
+#!/bin/sh
+echo "ad:$*" >> "$TEST_AD_LOG"
+[ "${TEST_AD_FAIL:-0}" = "1" ] && exit 1 || exit 0
+AD273EOF
+    chmod +x "$_p273/bin/adshield"
+    NODE_PAUSED_FLAG="$_p273/paused"
+    NODE_SVC_MODE_FILE="$_p273/svc_mode"
+    NODE_SVC_STATE_FILE="$_p273/saved_svc"
+    NODE_WORKER_EPOCH_FILE="$_p273/auto_mesh_epoch"
+    ADSHIELD_LAN_READY_FILE="$_p273/adshield_lan_ready"
+    printf '5\n' > "$NODE_WORKER_EPOCH_FILE"
+    TEST_AD_LOG="$_p273/ad.log"
+    TEST_AD_FAIL=0
+    export TEST_AD_LOG TEST_AD_FAIL
+    _mesh_publish_adshield_lan_ready() { printf '5|%s\n' "${1:-}" > "$ADSHIELD_LAN_READY_FILE"; echo 5; }
+    . "$_p273/fn_fin_test.sh"
+
+    # With marker present -> invokes serialized restore_if_pending <expected_ip4> <pub_ep> and propagates failure
+    printf 'adshield=1\n' > "${NODE_SVC_STATE_FILE}.adshield_restore"
+    : > "$TEST_AD_LOG"
+    _mesh_finalize_adshield_after_lan_ready 192.168.1.1
+    grep -qx 'ad:restore_if_pending 192.168.1.1 5' "$TEST_AD_LOG"
+    if TEST_AD_FAIL=1 _mesh_finalize_adshield_after_lan_ready 192.168.1.1; then
+        echo "FAIL r273: finalizer swallowed restore_if_pending error" >&2
+        exit 1
+    fi
+    # Without marker & status=1 -> invokes refresh_firewall
+    rm -f "${NODE_SVC_STATE_FILE}.adshield_restore"
+    printf '1\n' > "$_p273/adshield_status"
+    : > "$TEST_AD_LOG"
+    _mesh_finalize_adshield_after_lan_ready 192.168.1.1
+    grep -qx 'ad:refresh_firewall' "$TEST_AD_LOG"
+
+    # Subtest A: Rapid node -> standalone (deferred) -> node preserves adshield=1 from .adshield_restore
+    sed -n '/^sync_node_services() {$/,/^}$/p' "$_am" > "$_p273/fn_sns.sh"
+    sed -e "s|/etc/config/adshield_status|$_p273/adshield_status|g" \
+        -e "s|/etc/init.d/|$_p273/initd/|g" \
+        -e "s|/usr/bin/adshield|$_p273/bin/adshield|g" \
+        -e "s|/tmp/doanduy_mwan_upgrading|$_p273/no_mw_upg|g" \
+        -e "s|/var/run/doanduy_mwan|$_p273/no_mw_run|g" \
+        -e "s|/tmp/resolv.conf|$_p273/resolv.conf|g" \
+        "$_p273/fn_sns.sh" > "$_p273/fn_sns_test.sh"
+    mkdir -p "$_p273/initd"
+    (
+        DOANDUY_MESH_TEST_SKIP_KERNEL=1
+        NODE_SVC_STATE_FILE="$_p273/saved_svc_r"
+        NODE_PAUSED_FLAG="$_p273/paused_r"
+        NODE_SVC_MODE_FILE="$_p273/svc_mode_r"
+        MESH_UCI="doanduy_mesh"
+        printf '0\n' > "$_p273/adshield_status"
+        printf 'adshield=1\n' > "${NODE_SVC_STATE_FILE}.adshield_restore"
+        rm -f "$NODE_SVC_STATE_FILE" "$NODE_PAUSED_FLAG" "$NODE_SVC_MODE_FILE"
+        _mesh_resolve_adshield_confdirs() { :; }
+        has_local_modem_hw() { return 1; }
+        _mesh_uci_get_committed() { echo ""; }
+        _mesh_is_donor_enabled() { return 1; }
+        _mesh_local_modem_all_no_sim() { return 0; }
+        pidof() { return 1; }
+        nft() { return 1; }
+        dnsmasq_ctl_locked() { return 0; }
+        with_dnsmasq_lock() { "$@"; }
+        DOANDUY_ADSHIELD_INTENT_LOCK="$_p273/intent.lock"
+        ADSHIELD_INTENT_LOCK="$_p273/intent.lock"
+        eval "$(sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$_am")"
+
+        _mesh_write_public_tmp_safe() { :; }
+        get_upstream_gateway() { echo "192.168.1.1"; }
+        log_mesh() { :; }
+        . "$_p273/fn_sns_test.sh"
+        sync_node_services l2_node
+        [ -f "$NODE_SVC_STATE_FILE" ]
+        grep -qx 'adshield=1' "$NODE_SVC_STATE_FILE"
+        [ ! -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+    )
+
+    # Subtest B: Controller 2nd network reload failure returns non-zero AND preserves .adshield_restore without invoking finalizer
+    sed -n '/^apply_controller_role() {$/,/^}$/p' "$_am" > "$_p273/fn_ctrl.sh"
+    sed -e "s|/etc/init.d/network|$_p273/bin/mock_net|g" \
+        -e "s|/etc/init.d/odhcpd|$_p273/bin/mock_odhcpd|g" \
+        -e "s|/tmp/doanduy_mesh_tier_depth|$_p273/tier_depth|g" \
+        "$_p273/fn_ctrl.sh" > "$_p273/fn_ctrl_test.sh"
+    cat > "$_p273/bin/mock_net" << 'MN273EOF'
+#!/bin/sh
+_c=$(cat "$TEST_NET_CNT" 2>/dev/null || echo 0)
+_c=$((_c + 1))
+echo "$_c" > "$TEST_NET_CNT"
+echo "net:$_c:$*" >> "$TEST_NET_LOG"
+[ "$_c" -ge 2 ] && exit 1
+exit 0
+MN273EOF
+    cat > "$_p273/bin/mock_odhcpd" << 'MO273EOF'
+#!/bin/sh
+exit 0
+MO273EOF
+    chmod +x "$_p273/bin/mock_net" "$_p273/bin/mock_odhcpd"
+    (
+        TEST_NET_CNT="$_p273/net.cnt"
+        TEST_NET_LOG="$_p273/net.log"
+        export TEST_NET_CNT TEST_NET_LOG
+        : > "$TEST_NET_CNT"; : > "$TEST_NET_LOG"; : > "$TEST_AD_LOG"
+        NODE_SVC_STATE_FILE="$_p273/saved_svc_c"
+        printf 'adshield=1\n' > "${NODE_SVC_STATE_FILE}.adshield_restore"
+        MESH_UCI="doanduy_mesh"; CFG_KEY="TestStrongKey#2026"; CFG_SSID="DOANDUY_MESH"; RESCUE_IP="192.168.1.254"; LOST_TS_FILE="$_p273/no_lost"
+        _bump_role_epoch() { echo 2; }
+        _mesh_teardown_l2_tunnels() { :; }
+        _mesh_teardown_node_donor_uplink() { :; }
+        sync_node_services() { :; }
+        get_mesh_cfg() { CFG_KEY="TestStrongKey#2026"; CFG_SSID="DOANDUY_MESH"; }
+        is_shared_default_key() { return 1; }
+        _mesh_ensure_ctrl_bh_net() { :; }
+        release_wired_wan_uplink() { :; }
+        set_bridge_stp_prio() { :; }
+        get_best_mesh_radio() { echo radio1; }
+        _mesh_uci_get_committed() {
+            case "$1.$2" in
+                network.lan.ipaddr) echo "192.168.1.14" ;;
+                dhcp.lan.ignore) echo "0" ;;
+                network.lan_rescue) echo "interface" ;;
+                network.lan_rescue.ipaddr) echo "192.168.1.254" ;;
+                *) echo "" ;;
+            esac
+        }
+        uci() { echo 0; }
+        is_mwan_lan_managed() { return 1; }
+        record_pre_mesh_lan() { return 0; }
+        _is_mesh_owned_lan_rescue() { return 1; }
+        _mesh_uci_apply_isolated() { return 0; }
+        _verify_brlan_has_ip() { return 0; }
+        with_dnsmasq_lock() { return 0; }
+        with_mesh_cfg_lock() { return 0; }
+        _mesh_wops_begin() { echo ""; }
+        optimize_hw_offload() { :; }
+        _get_lan_l3_device() { echo br-lan; }
+        flush_secondary_node_ips() { :; }
+        ip() { :; }
+        dnsmasq_ctl_locked() { return 0; }
+        _mesh_finalize_adshield_after_lan_ready() { echo "FIN:$*" >> "$TEST_AD_LOG"; return 0; }
+        log_mesh() { :; }
+        arping() { :; }
+        _ctrl_rc=0
+        . "$_p273/fn_ctrl_test.sh"
+        apply_controller_role || _ctrl_rc=$?
+        [ "$_ctrl_rc" -ne 0 ]
+        [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ ! -s "$TEST_AD_LOG" ]
+    )
+
+    # Subtest C: Successful node -> controller promotion with REAL record_pre_mesh_lan (mesh_owned_lan=1 + pre_mesh_dhcp_saved=1)
+    #            and REAL adshield restore_if_pending succeeds and preserves rollback flags!
+    (
+        _cdir="$_p273/subc"
+        mkdir -p "$_cdir/bin" "$_cdir/etc" "$_cdir/cfg" "$_cdir/run" "$_cdir/lock" "$_cdir/dnsmasq.d" "$_cdir/hosts"
+        printf '1\n' > "$_cdir/run/auto_mesh_epoch"
+        printf 'adshield=1\n' > "$_cdir/saved_svc.adshield_restore"
+        printf '0\n' > "$_cdir/etc/status"
+        printf '0\n' > "$_cdir/etc/family"
+        : > "$_cdir/etc/custom.conf"
+        printf 'network.lan.device=br-lan\nnetwork.lan.ipaddr=192.168.1.1\ndhcp.@dnsmasq[0]=dnsmasq\ndhcp.@dnsmasq[0].port=53\ndoanduy_mesh.mesh.mesh_owned_lan=1\ndoanduy_mesh.mesh.pre_mesh_dhcp_saved=1\n' > "$_cdir/uci.state"
+        cp "$_cdir/uci.state" "$_cdir/uci.state.stage"
+        printf 'doanduy_mesh.mesh.mesh_owned_lan=1\ndoanduy_mesh.mesh.pre_mesh_dhcp_saved=1\n' > "$_cdir/cfg/doanduy_mesh"
+        printf 'table inet adshield {\n\tchain dstnat {\n\t\ttype nat hook prerouting priority -105; policy accept;\n\t\tiifname "br-lan" meta nfproto ipv4 udp dport 53 dnat ip to 192.168.1.14:53\n\t\tiifname "br-lan" meta nfproto ipv4 tcp dport 53 dnat ip to 192.168.1.14:53\n\t}\n}\n' > "$_cdir/nft.state"
+        cat > "$_cdir/bin/ip" << 'CE1'
+#!/bin/sh
+[ "$1" = "-4" ] && [ "$2" = "-o" ] && { echo "2: br-lan inet 192.168.1.1/24 scope global br-lan"; exit 0; }
+exit 0
+CE1
+        cat > "$_cdir/bin/ubus" << 'CE2'
+#!/bin/sh
+[ "$1" = "call" ] && [ "$2" = "network.interface.lan" ] && { echo '{"up":true,"l3_device":"br-lan","ipv4-address":[{"address":"192.168.1.1"}]}'; exit 0; }
+exit 0
+CE2
+        cat > "$_cdir/bin/jsonfilter" << 'CE3'
+#!/bin/sh
+_r=$(cat)
+case "$*" in *"@.up"*) echo true ;; *"ipv4-address"*) echo 192.168.1.1 ;; esac
+CE3
+        cat > "$_cdir/bin/nft" << 'CE4'
+#!/bin/sh
+if [ "$1" = "-c" ]; then [ -s "$3" ] && exit 0 || exit 1
+elif [ "$1" = "-f" ]; then cp "$2" "$TEST_C_NFT"; exit 0
+elif [ "$1" = "delete" ]; then : > "$TEST_C_NFT"; exit 0
+elif [ "$1" = "list" ] && [ "$2" = "tables" ]; then [ -s "$TEST_C_NFT" ] && echo "table inet adshield"; exit 0
+elif [ "$1" = "-n" ] || [ "$1" = "list" ]; then [ -s "$TEST_C_NFT" ] && cat "$TEST_C_NFT" && exit 0 || exit 1
+fi
+exit 0
+CE4
+        cat > "$_cdir/bin/nslookup" << 'CE5'
+#!/bin/sh
+exit 0
+CE5
+        cat > "$_cdir/bin/uci" << 'CE6'
+#!/bin/sh
+_cd=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -c) _cd="$2"; shift 2 ;;
+        -t) shift 2 ;;
+        -q|-X) shift ;;
+        *) break ;;
+    esac
+done
+c="$1"; shift
+_sf="$TEST_C_UCI"; _pp=""
+if [ -n "$_cd" ] && [ -n "${1:-}" ]; then
+    _pk="${1%%.*}"
+    [ -r "${_cd}/${_pk}" ] && { _sf="${_cd}/${_pk}"; _pp="$_pk"; }
+fi
+case "$c" in
+    get)
+        _k="$1"
+        [ -n "$_pp" ] && _k="doanduy_mesh.${_k#*.}"
+        awk -v k="$_k" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); f=1; exit } END { exit(f ? 0 : 1) }' "$_sf" 2>/dev/null
+        ;;
+    show) cat "$_sf" 2>/dev/null ;;
+esac
+CE6
+        cat > "$_cdir/bin/dnsmasq_init" << 'CE7'
+#!/bin/sh
+exit 0
+CE7
+        chmod +x "$_cdir/bin/"*
+        printf '1|192.168.1.1\n' > "$_cdir/run/adshield_lan_ready"
+        _c_out=$(TEST_C_NFT="$_cdir/nft.state" TEST_C_UCI="$_cdir/uci.state" \
+            ADSHIELD_HOSTS_DIR="$_cdir/hosts" ADSHIELD_CONF_DIR="$_cdir/dnsmasq.d" \
+            ADSHIELD_STATUS_FILE="$_cdir/etc/status" ADSHIELD_FAMILY_FILE="$_cdir/etc/family" \
+            ADSHIELD_CUSTOM_FILE="$_cdir/etc/custom.conf" ADSHIELD_RUN_DIR="$_cdir/run" \
+            ADSHIELD_LOCK_FILE="$_cdir/lock/ad.lock" ADSHIELD_NO_PREFETCH=1 \
+            ADSHIELD_MESH_PAUSED_FILE="$_cdir/paused" ADSHIELD_MESH_SVC_MODE_FILE="$_cdir/svc_mode" \
+            ADSHIELD_MESH_SAVED_SVC_FILE="$_cdir/saved_svc" \
+            DOANDUY_ADSHIELD_INTENT_LOCK="$_cdir/lock/intent.lock" \
+            DOANDUY_UCI_CFG_DIR="$_cdir/cfg" DOANDUY_UCI_LOCK_DIR="$_cdir/lock" \
+            DOANDUY_DNSMASQ_LOCK="$_cdir/lock/dm.lock" DOANDUY_DNSMASQ_INIT="$_cdir/bin/dnsmasq_init" \
+            PATH="$_cdir/bin:$PATH" sh "luci-app-doanduy-modem/root/usr/bin/adshield" restore_if_pending 192.168.1.1 1)
+        printf '%s' "$_c_out" | grep -q '"restored":1'
+        printf '%s' "$_c_out" | grep -q '"dns_hijack":1'
+        [ ! -f "$_cdir/saved_svc.adshield_restore" ]
+        grep -Fq 'dnat ip to 192.168.1.1:53' "$_cdir/nft.state"
+        grep -qx 'doanduy_mesh.mesh.mesh_owned_lan=1' "$_cdir/uci.state"
+        grep -qx 'doanduy_mesh.mesh.pre_mesh_dhcp_saved=1' "$_cdir/uci.state"
+    )
+
+    # Subtest D (Gate 3 / P1.2): Older controller completion CANNOT publish readiness for newer epoch;
+    #            bump_action_epoch does NOT invalidate active role epoch or adshield_lan_ready!
+    (
+        MESH_RUN_DIR="$_p273/subd"
+        NODE_WORKER_EPOCH_FILE="$MESH_RUN_DIR/auto_mesh_epoch"
+        ACTION_EPOCH_FILE="$MESH_RUN_DIR/doanduy_mesh_action_epoch"
+        ADSHIELD_LAN_READY_FILE="$MESH_RUN_DIR/adshield_lan_ready"
+        ADSHIELD_ROLE_COMPLETE_FILE="$MESH_RUN_DIR/adshield_role_complete"
+        ADSHIELD_INTENT_LOCK="$MESH_RUN_DIR/intent.lock"
+        ADSHIELD_ROLE_COMPLETE_PENDING_FILE="$MESH_RUN_DIR/role_complete_pending"
+        NODE_PAUSED_FLAG="$MESH_RUN_DIR/paused"
+        NODE_SVC_MODE_FILE="$MESH_RUN_DIR/svc_mode"
+        mkdir -p "$MESH_RUN_DIR"
+        _mesh_write_run_file() { printf '%s\n' "$2" > "$1"; }
+        eval "$(sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$_am")"
+        eval "$(sed -n '/^_bump_role_epoch() {$/,/^}$/p' "$_am")"
+        eval "$(sed -n '/^bump_action_epoch() {$/,/^}$/p' "$_am")"
+        eval "$(sed -n '/^_mesh_publish_adshield_lan_ready() {$/,/^}$/p' "$_am")"
+        _ep1=$(_bump_role_epoch)
+        _ep2=$(_bump_role_epoch)
+        [ "$_ep1" = "1" ] && [ "$_ep2" = "2" ]
+        _stale_rc=0
+        _mesh_publish_adshield_lan_ready "192.168.1.1" "$_ep1" >/dev/null 2>&1 || _stale_rc=$?
+        [ "$_stale_rc" -eq 75 ]
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        _ok_ep=$(_mesh_publish_adshield_lan_ready "192.168.1.1" "$_ep2")
+        [ "$_ok_ep" = "2" ]
+        [ "$(cat "$ADSHIELD_LAN_READY_FILE")" = "2|192.168.1.1" ]
+        bump_action_epoch
+        [ "$(cat "$NODE_WORKER_EPOCH_FILE")" = "2" ]
+        [ "$(cat "$ADSHIELD_LAN_READY_FILE")" = "2|192.168.1.1" ]
+        [ -s "$ACTION_EPOCH_FILE" ]
+    )
+
+    # Subtest E (Gate R6-3 / P1.1): Epoch acquisition failure (rc=1 or empty) aborts BOTH node-role functions before ANY teardown/commit/worker!
+    (
+        _e_spy="$_p273/e_spy.log"
+        : > "$_e_spy"
+        sed -n '/^apply_wired_node_role() {$/,/^}$/p' "$_am" > "$_p273/fn_wn.sh"
+        sed -n '/^apply_node_role() {$/,/^}$/p' "$_am" > "$_p273/fn_an.sh"
+        for _mode in fail empty; do
+            (
+                is_r1_lan_tunnel_active() { return 1; }
+                get_mesh_cfg() { CFG_NODE_IP=""; WIRED_MESH_TOPO=""; }
+                _get_role_epoch() { echo 1; }
+                get_mac_seed_oct() { echo 12; }
+                _mesh_pick_wired_ip() { echo "192.168.1.12"; }
+                ACTION_EPOCH_FILE="$_p273/no_act_ep"
+                if [ "$_mode" = "fail" ]; then
+                    _bump_role_epoch() { return 1; }
+                else
+                    _bump_role_epoch() { printf ''; return 0; }
+                fi
+                _mesh_teardown_ctrl_donor_peers() { echo "td" >> "$_e_spy"; }
+                _mesh_uci_apply_isolated() { echo "uci" >> "$_e_spy"; return 0; }
+                _spawn_delayed_node_net_worker() { echo "wrk" >> "$_e_spy"; }
+                . "$_p273/fn_wn.sh"
+                . "$_p273/fn_an.sh"
+                _wn_rc=0; apply_wired_node_role eth0 192.168.1.1 1 >/dev/null 2>&1 || _wn_rc=$?
+                [ "$_wn_rc" -ne 0 ]
+                _an_rc=0; apply_node_role DOANDUY_MESH 36 aa:bb:cc:dd:ee:ff radio1 1 >/dev/null 2>&1 || _an_rc=$?
+                [ "$_an_rc" -ne 0 ]
+            )
+        done
+        [ ! -s "$_e_spy" ]
+    )
+
+    # Subtest F (Gate R6-4 / P1.3): AdShield-only failure returns 75 from apply_controller_role; temp-master retains ownership & skips standalone fallback!
+    (
+        _tm_dir="$_p273/subf"
+        mkdir -p "$_tm_dir"
+        MESH_UCI="doanduy_mesh"
+        TEMP_MASTER_FLAG="$_tm_dir/tm_flag"
+        _tm_orig_b="aa:bb:cc:dd:ee:01"
+        now_s=100
+        _tm_ld="br-lan"
+        log_mesh() { :; }
+        _mesh_uci_apply_isolated() { cat "$2" >> "$_tm_dir/uci.ops"; return 0; }
+        _mesh_uci_get_committed() { echo "192.168.1.1"; }
+        refresh_status_cache() { echo "ref" >> "$_tm_dir/ev"; }
+        restore_default_standalone() { echo "SA" >> "$_tm_dir/ev"; }
+        # First confirm apply_controller_role returns 75 on AdShield-only failure (while net & dm succeeded)
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; CFG_KEY="TestStrongKey#2026"; CFG_SSID="DOANDUY_MESH"; RESCUE_IP="192.168.1.254"; LOST_TS_FILE="$_tm_dir/no_lost"
+            TEST_NET_CNT="$_tm_dir/net.cnt"; TEST_NET_LOG="$_tm_dir/net.log"; export TEST_NET_CNT TEST_NET_LOG
+            _mesh_finalize_adshield_after_lan_ready() { return 1; }
+            _bump_role_epoch() { echo 3; }
+            _mesh_teardown_l2_tunnels() { :; }
+            _mesh_teardown_node_donor_uplink() { :; }
+            sync_node_services() { :; }
+            get_mesh_cfg() { CFG_KEY="TestStrongKey#2026"; CFG_SSID="DOANDUY_MESH"; }
+            is_shared_default_key() { return 1; }
+            _mesh_ensure_ctrl_bh_net() { :; }
+            release_wired_wan_uplink() { :; }
+            set_bridge_stp_prio() { :; }
+            get_best_mesh_radio() { echo radio1; }
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    dhcp.lan.ignore) echo "0" ;;
+                    *) echo "" ;;
+                esac
+            }
+            uci() { echo 0; }
+            is_mwan_lan_managed() { return 1; }
+            _is_mesh_owned_lan_rescue() { return 1; }
+            _mesh_uci_apply_isolated() { return 0; }
+            _verify_brlan_has_ip() { return 0; }
+            with_dnsmasq_lock() { return 0; }
+            with_mesh_cfg_lock() { return 0; }
+            _mesh_wops_begin() { echo ""; }
+            _mesh_wops_emit() { :; }
+            _mesh_wops_commit() { return 0; }
+            stop_mesh_udp_relay() { :; }
+            _is_uci_bool_true() { return 1; }
+            _make_secret_tmp() { mktemp "$_tm_dir/sec.XXXXXX"; }
+            maximize_mesh_radio_perf() { echo 0; }
+            maximize_all_5g_radios() { echo 0; }
+            restore_paused_user_aps() { echo 0; }
+            configure_roaming_on_user_aps() { echo 0; }
+            optimize_2g_channel() { echo 0; }
+            optimize_hw_offload() { :; }
+            _get_lan_l3_device() { echo br-lan; }
+            flush_secondary_node_ips() { :; }
+            ip() { :; }
+            dnsmasq_ctl_locked() { return 0; }
+            arping() { :; }
+            safe_wifi_reload() { :; }
+            sed -e "s|$_p273/bin/mock_net|$_tm_dir/mock_net_ok|g" "$_p273/fn_ctrl_test.sh" > "$_tm_dir/fn_ctrl_ok.sh"
+            printf '#!/bin/sh\nexit 0\n' > "$_tm_dir/mock_net_ok"; chmod +x "$_tm_dir/mock_net_ok"
+            . "$_tm_dir/fn_ctrl_ok.sh"
+            _c75=0; apply_controller_role >/dev/null 2>&1 || _c75=$?
+            [ "$_c75" -eq 75 ]
+        )
+        # Now verify temp-master failover block keeps ownership on rc=75 and does NOT call restore_default_standalone
+        # Extract the clean if-block ending at `refresh_status_cache` + `return 0`
+        _tm_blk="$_tm_dir/tm_blk.sh"
+        awk '/local _tm_ctrl_rc=0/{f=1} f{print} f && /refresh_status_cache/{getline; print; exit}' "$_am" > "$_tm_blk"
+        printf '\t\t\t\t\t\tfi\n' >> "$_tm_blk"
+        _tm_run() {
+            apply_controller_role() { return 75; }
+            eval "$(cat "$_tm_blk")"
+            restore_default_standalone "auto"
+        }
+        _tm_run
+        [ -f "$TEMP_MASTER_FLAG" ]
+        grep -qx 'set mesh.temp_master_active=1' "$_tm_dir/uci.ops"
+        { _ng_rc=0; grep -qx 'SA' "$_tm_dir/ev" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+
+        # Gate R7-1 (P1.1 & P2.1): Both failover temp-master & direct-Internet promotion paths write flags ONLY on rc=0/75 (never on rc=1),
+        #                           and controller) CLI handles rc=75 as committed success with deferred AdShield sync!
+        for _case in "0:ok" "75:ok" "1:fail" "1w:fail"; do
+            _irc="${_case%%:*}"; _exp="${_case#*:}"
+            _c_rc=1; [ "$_irc" = "0" ] && _c_rc=0; [ "$_irc" = "75" ] && _c_rc=75
+            _fd="$_tm_dir/g1_${_irc}"
+            mkdir -p "$_fd"
+            rm -f "$_fd/tm_flag" "$_fd/ctrl_ts" "$_fd/uci.ops" "$_fd/ev"
+            # Failover temp-master block
+            (
+                TEMP_MASTER_FLAG="$_fd/tm_flag"; _tm_orig_b="aa:bb:cc:dd:ee:01"; now_s=200; _tm_ld="br-lan"
+                log_mesh() { :; }
+                _mesh_uci_apply_isolated() { cat "$2" >> "$_fd/uci.ops"; return 0; }
+                _mesh_uci_get_committed() { echo "192.168.1.1"; }
+                refresh_status_cache() { echo "ref" >> "$_fd/ev"; }
+                arping() { :; }
+                apply_controller_role() { return "$_c_rc"; }
+                _tm_g1_fn() {
+                    eval "$(cat "$_tm_blk")"
+                    echo "fallthrough" >> "$_fd/ev"
+                }
+                _tm_g1_fn
+            )
+            if [ "$_exp" = "ok" ]; then
+                [ -f "$_fd/tm_flag" ]
+                grep -qx 'set mesh.temp_master_active=1' "$_fd/uci.ops"
+                { _ng_rc=0; grep -qx 'fallthrough' "$_fd/ev" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+            else
+                [ ! -f "$_fd/tm_flag" ]
+                [ ! -s "$_fd/uci.ops" ]
+                grep -qx 'fallthrough' "$_fd/ev"
+            fi
+            # Direct-Internet promotion block
+            _di_blk="$_fd/di_blk.sh"
+            awk '/local _di_ctrl_rc=0/{f=1} f{print} f && /lua "\$WIFI_HELPER" publish/{getline; print; exit}' "$_am" | sed "s|/tmp/doanduy_mesh_ctrl_ts|$_fd/ctrl_ts|g" > "$_di_blk"
+            _di_ret=0
+            (
+                TEMP_MASTER_FLAG="$_fd/tm_flag2"; _auto_entering_tm=1; _auto_omb="aa:bb:cc:dd:ee:02"; now_s=200
+                WIFI_HELPER="$_fd/no_wh"
+                log_mesh() { :; }
+                _mesh_uci_apply_isolated() { cat "$2" >> "$_fd/uci_di.ops"; return 0; }
+                refresh_status_cache() { echo "ref_di" >> "$_fd/ev_di"; }
+                optimize_hw_offload() { echo "off" >> "$_fd/ev_di"; }
+                _mesh_guard_mtk_wed_rps() { :; }
+                _mesh_wops_begin() { echo ""; }
+                configure_roaming_on_user_aps() { echo 0; }
+                optimize_2g_channel() { echo 0; }
+                apply_controller_role() { return "$_c_rc"; }
+                _di_fn() {
+                    eval "$(cat "$_di_blk")"
+                    return 0
+                }
+                _di_fn
+            ) || _di_ret=$?
+            if [ "$_exp" = "ok" ]; then
+                [ "$_di_ret" -eq 0 ]
+                [ -f "$_fd/ctrl_ts" ]
+                [ -f "$_fd/tm_flag2" ]
+                grep -qx 'set mesh.temp_master_active=1' "$_fd/uci_di.ops"
+            else
+                [ "$_di_ret" -eq 1 ]
+                [ ! -f "$_fd/ctrl_ts" ]
+                [ ! -f "$_fd/tm_flag2" ]
+                [ ! -s "$_fd/uci_di.ops" ]
+            fi
+        done
+        # CLI controller) dispatcher with rc=75 AND an existing valid cache JSON (R8 P2.1)!
+        eval "$(sed -n '/^_mesh_emit_status_json_deferred() {$/,/^}$/p' "$_am")"
+        _cli_blk="$_tm_dir/cli_ctrl.sh"
+        awk '/^\tcontroller\)$/{f=1; next} f && /^\t\t;;$/{exit} f{print}' "$_am" > "$_cli_blk"
+        printf '{"role":"controller","ip":"192.168.1.1","ts":1700000000}\n' > "$_tm_dir/valid_cache.json"
+        _cli_out=$(
+            CACHE_FILE="$_tm_dir/valid_cache.json"
+            MESH_OP_ID="op75"
+            bump_action_epoch() { :; }
+            run_locked() { return 75; }
+            _mesh_uci_get_committed() { echo "192.168.1.1"; }
+            _finish_mesh_op_atomic() { printf 'FIN:%s:%s:%s:%s\n' "$1" "$2" "$3" "$4" > "$_tm_dir/cli_fin.log"; }
+            eval "$(cat "$_cli_blk")"
+        )
+        grep -qx 'FIN:op75:true:false:controller' "$_tm_dir/cli_fin.log"
+        printf '%s' "$_cli_out" | grep -q '"role":"controller"'
+        printf '%s' "$_cli_out" | grep -q '"ip":"192.168.1.1"'
+        printf '%s' "$_cli_out" | grep -q '"success":true'
+        printf '%s' "$_cli_out" | grep -q '"adshield_deferred":true'
+        # CLI reconcile) + handle_reconcile_cmd in controller mode (R8 P2.2):
+        #   - hard fail (rc=1) -> skips WIFI_HELPER publish, exits 1 with busy:false
+        #   - rc=75 with valid cache -> exits 0 with adshield_deferred:true
+        #   - lock busy (rc=11) -> exits 11 with busy:true
+        _hrec_fn="$_tm_dir/hrec.sh"
+        sed -n '/^handle_reconcile_cmd() {$/,/^}$/p' "$_am" > "$_hrec_fn"
+        _rec_cli="$_tm_dir/cli_rec.sh"
+        awk '/^\treconcile\)$/{f=1; next} f && /^\t\t;;$/{exit} f{print}' "$_am" > "$_rec_cli"
+        _rec_f_out=""; _rec_f_rc=0; : > "$_tm_dir/rec_pub.log"
+        : > "$_tm_dir/fake_wh.lua"
+        _rec_f_out=$(
+            CACHE_FILE="$_tm_dir/valid_cache.json"; WIFI_HELPER="$_tm_dir/fake_wh.lua"
+            IDLE_FLAG_FILE="$_tm_dir/no_i"; SCAN_MISS_FILE="$_tm_dir/no_s"; NUDGE_DONE_FILE="$_tm_dir/no_n"; LOST_TS_FILE="$_tm_dir/no_l"; CTRL_LOST_TS_FILE="$_tm_dir/no_c"
+            PAIR_WINDOW_SEC=600; MESH_UCI="doanduy_mesh"
+            is_r1_lan_tunnel_active() { return 1; }
+            ensure_mesh_uci() { :; }
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=controller; }
+            _mesh_uci_get_committed() { echo 0; }
+            start_pairing_window() { :; }
+            apply_controller_role() { return 1; }
+            refresh_status_cache() { :; }
+            lua() { echo "PUB:$*" >> "$_tm_dir/rec_pub.log"; }
+            bump_action_epoch() { :; }
+            get_active_role() { echo controller; }
+            . "$_hrec_fn"
+            run_locked() { "$@"; }
+            eval "$(cat "$_rec_cli")"
+        ) || _rec_f_rc=$?
+        [ "$_rec_f_rc" -eq 1 ]
+        [ ! -s "$_tm_dir/rec_pub.log" ]
+        printf '%s' "$_rec_f_out" | grep -q '"success":false'
+        printf '%s' "$_rec_f_out" | grep -q '"busy":false'
+        : > "$_tm_dir/rec_pub.log"
+        _rec_75_out=$(
+            CACHE_FILE="$_tm_dir/valid_cache.json"; WIFI_HELPER="$_tm_dir/fake_wh.lua"
+            IDLE_FLAG_FILE="$_tm_dir/no_i"; SCAN_MISS_FILE="$_tm_dir/no_s"; NUDGE_DONE_FILE="$_tm_dir/no_n"; LOST_TS_FILE="$_tm_dir/no_l"; CTRL_LOST_TS_FILE="$_tm_dir/no_c"
+            PAIR_WINDOW_SEC=600; MESH_UCI="doanduy_mesh"
+            is_r1_lan_tunnel_active() { return 1; }
+            ensure_mesh_uci() { :; }
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=controller; }
+            _mesh_uci_get_committed() { echo 0; }
+            start_pairing_window() { :; }
+            apply_controller_role() { return 75; }
+            refresh_status_cache() { :; }
+            lua() { echo "PUB:$*" >> "$_tm_dir/rec_pub.log"; }
+            bump_action_epoch() { :; }
+            get_active_role() { echo controller; }
+            . "$_hrec_fn"
+            run_locked() { "$@"; }
+            eval "$(cat "$_rec_cli")"
+        )
+        grep -q 'publish' "$_tm_dir/rec_pub.log"
+        printf '%s' "$_rec_75_out" | grep -q '"success":true'
+        printf '%s' "$_rec_75_out" | grep -q '"adshield_deferred":true'
+        _rec_11_rc=0
+        _rec_11_out=$(
+            CACHE_FILE="$_tm_dir/valid_cache.json"
+            bump_action_epoch() { :; }
+            run_locked() { return 11; }
+            eval "$(cat "$_rec_cli")"
+        ) || _rec_11_rc=$?
+        [ "$_rec_11_rc" -eq 11 ]
+        printf '%s' "$_rec_11_out" | grep -q '"busy":true'
+    )
+
+    # Subtest G (Gate R7-2 / R8 P1.1): Incomplete role epoch MUST block readiness recovery;
+    #                                  completed role epoch heals transient adshield_lan_ready failure on SAME epoch;
+    #                                  stale epoch publish is rejected with rc=75 when a newer epoch supersedes it!
+    (
+        _gd="$_p273/subg"
+        mkdir -p "$_gd/run" "$_gd/lock" "$_gd/etc" "$_gd/cfg" "$_gd/bin" "$_gd/dnsmasq.d" "$_gd/hosts"
+        MESH_RUN_DIR="$_gd/run"
+        NODE_WORKER_EPOCH_FILE="$MESH_RUN_DIR/auto_mesh_epoch"
+        ADSHIELD_LAN_READY_FILE="$MESH_RUN_DIR/adshield_lan_ready"
+        ADSHIELD_ROLE_COMPLETE_FILE="$MESH_RUN_DIR/adshield_role_complete"
+        ADSHIELD_INTENT_LOCK="$_gd/lock/intent.lock"
+        ADSHIELD_ROLE_COMPLETE_PENDING_FILE="$_gd/lock/role_complete_pending"
+        MESH_ROLE_COMPLETE_RETRY_TRIES=0
+        DOANDUY_ADSHIELD_INTENT_LOCK="$ADSHIELD_INTENT_LOCK"
+        NODE_PAUSED_FLAG="$_gd/paused"
+        NODE_SVC_MODE_FILE="$_gd/svc_mode"
+        NODE_SVC_STATE_FILE="$_gd/saved_svc"
+        WIRED_WAN_MARKER="$_gd/no_ww"
+        UNMESH_FW_RELOAD_PENDING="$_gd/no_fw_pend"
+        MESH_UCI="doanduy_mesh"
+        printf '3\n' > "$NODE_WORKER_EPOCH_FILE"
+        printf 'adshield=1\nadshield_restore_gen=mesh:3:g7:1:1\n' > "${NODE_SVC_STATE_FILE}.adshield_restore"
+        printf '0\n' > "$_gd/etc/status"
+        printf '0\n' > "$_gd/etc/family"
+        : > "$_gd/etc/custom.conf"
+        printf 'network.lan.device=br-lan\nnetwork.lan.ipaddr=192.168.1.1\ndhcp.@dnsmasq[0]=dnsmasq\ndhcp.@dnsmasq[0].port=53\n' > "$_gd/uci.state"
+        printf 'doanduy_mesh.mesh.mesh_owned_lan=0\ndoanduy_mesh.mesh.pre_mesh_dhcp_saved=0\n' > "$_gd/cfg/doanduy_mesh"
+        : > "$_gd/nft.state"
+        cat > "$_gd/bin/ad_wrap_g7" << 'G7AD'
+#!/bin/sh
+ADSHIELD_HOSTS_DIR="$TEST_G7/hosts" ADSHIELD_CONF_DIR="$TEST_G7/dnsmasq.d" \
+ADSHIELD_STATUS_FILE="$TEST_G7/etc/status" ADSHIELD_FAMILY_FILE="$TEST_G7/etc/family" \
+ADSHIELD_CUSTOM_FILE="$TEST_G7/etc/custom.conf" ADSHIELD_RUN_DIR="$TEST_G7/run" \
+ADSHIELD_NFT_FILE="$TEST_G7/run/adshield_nft.conf" ADSHIELD_DNAT_IP4_FILE="$TEST_G7/run/adshield_dnat_ip4" \
+ADSHIELD_DNAT_IP6_FILE="$TEST_G7/run/adshield_dnat_ip6" ADSHIELD_REDIRECT_PORT_FILE="$TEST_G7/run/adshield_redirect_port" \
+ADSHIELD_LOCK_FILE="$TEST_G7/lock/ad.lock" ADSHIELD_NO_PREFETCH=1 \
+ADSHIELD_MESH_PAUSED_FILE="$TEST_G7/paused" ADSHIELD_MESH_SVC_MODE_FILE="$TEST_G7/svc_mode" \
+ADSHIELD_MESH_SAVED_SVC_FILE="$TEST_G7/saved_svc" DOANDUY_ADSHIELD_INTENT_LOCK="$TEST_G7/lock/intent.lock" \
+DOANDUY_UCI_CFG_DIR="$TEST_G7/cfg" DOANDUY_UCI_LOCK_DIR="$TEST_G7/lock" \
+DOANDUY_DNSMASQ_LOCK="$TEST_G7/lock/dm.lock" DOANDUY_DNSMASQ_INIT="$TEST_G7/bin/dnsmasq_init" \
+TEST_G7_NFT="$TEST_G7/nft.state" TEST_G7_UCI="$TEST_G7/uci.state" PATH="$TEST_G7/bin:$PATH" \
+sh "$TEST_G7_REAL_AD" "$@"
+G7AD
+        cat > "$_gd/bin/ip" << 'G7IP'
+#!/bin/sh
+[ "$1" = "-4" ] && [ "$2" = "-o" ] && { echo "2: br-lan inet 192.168.1.1/24 scope global br-lan"; exit 0; }
+exit 0
+G7IP
+        cat > "$_gd/bin/ubus" << 'G7UB'
+#!/bin/sh
+[ "$1" = "call" ] && [ "$2" = "network.interface.lan" ] && { echo '{"up":true,"l3_device":"br-lan","ipv4-address":[{"address":"192.168.1.1"}]}'; exit 0; }
+exit 0
+G7UB
+        cat > "$_gd/bin/jsonfilter" << 'G7JF'
+#!/bin/sh
+_r=$(cat)
+case "$*" in *"@.up"*) echo true ;; *"ipv4-address"*) echo 192.168.1.1 ;; esac
+G7JF
+        cat > "$_gd/bin/nft" << 'G7NF'
+#!/bin/sh
+if [ "$1" = "-c" ]; then [ -s "$3" ] && exit 0 || exit 1
+elif [ "$1" = "-f" ]; then cp "$2" "$TEST_G7_NFT"; exit 0
+elif [ "$1" = "delete" ]; then : > "$TEST_G7_NFT"; exit 0
+elif [ "$1" = "list" ] && [ "$2" = "tables" ]; then [ -s "$TEST_G7_NFT" ] && echo "table inet adshield"; exit 0
+elif [ "$1" = "-n" ] || [ "$1" = "list" ]; then [ -s "$TEST_G7_NFT" ] && cat "$TEST_G7_NFT" && exit 0 || exit 1
+fi
+exit 0
+G7NF
+        cat > "$_gd/bin/nslookup" << 'G7NS'
+#!/bin/sh
+exit 0
+G7NS
+        cat > "$_gd/bin/dnsmasq_init" << 'G7DM'
+#!/bin/sh
+exit 0
+G7DM
+        cat > "$_gd/bin/uci" << 'G7UC'
+#!/bin/sh
+_cd=""
+while [ $# -gt 0 ]; do
+    case "$1" in -c) _cd="$2"; shift 2 ;; -t) shift 2 ;; -q|-X) shift ;; *) break ;; esac
+done
+c="$1"; shift; _sf="$TEST_G7_UCI"; _pp=""
+if [ -n "$_cd" ] && [ -n "${1:-}" ]; then
+    _pk="${1%%.*}"; [ -r "${_cd}/${_pk}" ] && { _sf="${_cd}/${_pk}"; _pp="$_pk"; }
+fi
+case "$c" in
+    get) _k="$1"; [ -n "$_pp" ] && _k="doanduy_mesh.${_k#*.}"; awk -v k="$_k" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); f=1; exit } END { exit(f ? 0 : 1) }' "$_sf" 2>/dev/null ;;
+    show) cat "$_sf" 2>/dev/null ;;
+esac
+G7UC
+        chmod +x "$_gd/bin/"*
+        sed -e "s|/usr/bin/adshield|$_gd/bin/ad_wrap_g7|g" -e "s|/etc/config/adshield_status|$_gd/etc/status|g" -e 's|\[ -x /usr/bin/adshield \]|true|g' << EOF_G7F > "$_gd/fn_g7.sh"
+$(sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$_am")
+$(sed -n '/^_bump_role_epoch() {$/,/^}$/p' "$_am")
+$(sed -n '/^_mesh_record_pending_role_complete() {$/,/^}$/p' "$_am")
+$(sed -n '/^_mesh_mark_role_epoch_complete() {$/,/^}$/p' "$_am")
+$(sed -n '/^_mesh_spawn_role_complete_retry() {$/,/^}$/p' "$_am")
+$(sed -n '/^_mesh_publish_adshield_lan_ready() {$/,/^}$/p' "$_am")
+$(sed -n '/^_mesh_finalize_adshield_after_lan_ready() {$/,/^}$/p' "$_am")
+$(sed -n '/^_mesh_recover_adshield_readiness_if_needed() {$/,/^}$/p' "$_am")
+EOF_G7F
+        sed -i "s|/usr/bin/adshield|$_gd/bin/ad_wrap_g7|g; s|/etc/config/adshield_status|$_gd/etc/status|g" "$_gd/fn_g7.sh"
+        TEST_G7="$_gd"; TEST_G7_REAL_AD="$PWD/luci-app-doanduy-modem/root/usr/bin/adshield"
+        export TEST_G7 TEST_G7_REAL_AD
+        get_active_role() { echo "controller"; }
+        _mesh_uci_get_committed() {
+            case "$1.$2" in
+                network.lan.ipaddr) echo "192.168.1.1" ;;
+                doanduy_mesh.mesh.lan_reload_pending|doanduy_mesh.mesh.dhcp_restore_pending) echo "0" ;;
+                *) echo "" ;;
+            esac
+        }
+        _verify_brlan_has_ip() { return 0; }
+        . "$_gd/fn_g7.sh"
+        # Negative (R8 P1.1): Uncompleted epoch 3 (role_complete absent or stale 2, no pending) MUST refuse recovery!
+        if _mesh_recover_adshield_readiness_if_needed >/dev/null 2>&1; then exit 1; fi
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ "$(cat "$_gd/etc/status")" = "0" ]
+        printf '2\n' > "$ADSHIELD_ROLE_COMPLETE_FILE"
+        if _mesh_recover_adshield_readiness_if_needed >/dev/null 2>&1; then exit 1; fi
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        rm -f "$ADSHIELD_ROLE_COMPLETE_FILE"
+        # Compound failure (R9 / R8 P1.3): BOTH role_complete AND adshield_lan_ready fail on completed epoch 3 ->
+        # _mesh_spawn_role_complete_retry persists pending=3; after storage recovers, _mesh_recover_adshield_readiness_if_needed heals epoch 3!
+        mkdir -p "$ADSHIELD_ROLE_COMPLETE_FILE" "$ADSHIELD_LAN_READY_FILE"
+        if _mesh_mark_role_epoch_complete "3" >/dev/null 2>&1; then exit 1; fi
+        if _mesh_publish_adshield_lan_ready "192.168.1.1" "3" >/dev/null 2>&1; then exit 1; fi
+        _mesh_spawn_role_complete_retry "192.168.1.1" "3"
+        [ "$(cat "$ADSHIELD_ROLE_COMPLETE_PENDING_FILE")" = "3" ]
+        [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ "$(cat "$_gd/etc/status")" = "0" ]
+        rmdir "$ADSHIELD_ROLE_COMPLETE_FILE" "$ADSHIELD_LAN_READY_FILE"
+        # Epoch is still 3 AND pending=3 -> recovery promotes role_complete=3, clears pending, publishes 3|192.168.1.1, and restores via real adshield!
+        _mesh_recover_adshield_readiness_if_needed
+        [ "$(cat "$ADSHIELD_ROLE_COMPLETE_FILE")" = "3" ]
+        [ ! -e "$ADSHIELD_ROLE_COMPLETE_PENDING_FILE" ]
+        [ "$(cat "$ADSHIELD_LAN_READY_FILE")" = "3|192.168.1.1" ]
+        [ ! -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ "$(cat "$_gd/etc/status")" = "1" ]
+        grep -Fq 'dnat ip to 192.168.1.1:53' "$_gd/nft.state"
+        # Superseding epoch 4 via _bump_role_epoch clears complete/pending/ready and rejects stale epoch 3 with rc=75!
+        printf '3\n' > "$ADSHIELD_ROLE_COMPLETE_PENDING_FILE"
+        _ep4=$(_bump_role_epoch)
+        [ "$_ep4" = "4" ]
+        [ ! -e "$ADSHIELD_ROLE_COMPLETE_FILE" ]
+        [ ! -e "$ADSHIELD_ROLE_COMPLETE_PENDING_FILE" ]
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        _sup_rc=0
+        _mesh_publish_adshield_lan_ready "192.168.1.1" "3" >/dev/null 2>&1 || _sup_rc=$?
+        [ "$_sup_rc" -eq 75 ]
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        # R10: Real asynchronous retry worker heals pending epoch 3 WITHOUT manual recovery call!
+        printf '3\n' > "$NODE_WORKER_EPOCH_FILE"
+        printf 'adshield=1\nadshield_restore_gen=mesh:3:g7a:1:1\n' > "${NODE_SVC_STATE_FILE}.adshield_restore"
+        printf '0\n' > "$_gd/etc/status"
+        : > "$_gd/nft.state"
+        mkdir -p "$ADSHIELD_ROLE_COMPLETE_FILE" "$ADSHIELD_LAN_READY_FILE"
+        MESH_ROLE_COMPLETE_RETRY_TRIES=4 MESH_ROLE_COMPLETE_RETRY_SLEEP=1 _mesh_spawn_role_complete_retry "192.168.1.1" "3"
+        [ "$(cat "$ADSHIELD_ROLE_COMPLETE_PENDING_FILE")" = "3" ]
+        rmdir "$ADSHIELD_ROLE_COMPLETE_FILE" "$ADSHIELD_LAN_READY_FILE"
+        _aw=0
+        while [ "$_aw" -lt 25 ] && [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]; do
+            sleep 0.2 2>/dev/null || sleep 1
+            _aw=$((_aw + 1))
+        done
+        [ "$(cat "$ADSHIELD_ROLE_COMPLETE_FILE" 2>/dev/null || true)" = "3" ]
+        [ ! -e "$ADSHIELD_ROLE_COMPLETE_PENDING_FILE" ]
+        [ "$(cat "$ADSHIELD_LAN_READY_FILE" 2>/dev/null || true)" = "3|192.168.1.1" ]
+        [ ! -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ "$(cat "$_gd/etc/status")" = "1" ]
+        grep -Fq 'dnat ip to 192.168.1.1:53' "$_gd/nft.state"
+        # R10: Real asynchronous retry worker cancels cleanly when superseded by epoch 4!
+        printf 'adshield=1\nadshield_restore_gen=mesh:3:g7c:1:2\n' > "${NODE_SVC_STATE_FILE}.adshield_restore"
+        printf '0\n' > "$_gd/etc/status"
+        : > "$_gd/nft.state"
+        rm -f "$ADSHIELD_ROLE_COMPLETE_FILE" "$ADSHIELD_LAN_READY_FILE"
+        mkdir -p "$ADSHIELD_ROLE_COMPLETE_FILE" "$ADSHIELD_LAN_READY_FILE"
+        MESH_ROLE_COMPLETE_RETRY_TRIES=3 MESH_ROLE_COMPLETE_RETRY_SLEEP=1 _mesh_spawn_role_complete_retry "192.168.1.1" "3"
+        rmdir "$ADSHIELD_ROLE_COMPLETE_FILE" "$ADSHIELD_LAN_READY_FILE"
+        _ep4c=$(_bump_role_epoch)
+        [ "$_ep4c" = "4" ]
+        sleep 2
+        [ ! -e "$ADSHIELD_ROLE_COMPLETE_FILE" ]
+        [ ! -e "$ADSHIELD_ROLE_COMPLETE_PENDING_FILE" ]
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ "$(cat "$_gd/etc/status")" = "0" ]
+        [ ! -s "$_gd/nft.state" ]
+    )
+
+    # Subtest H (Gate R7-3 / P1.3): _mesh_wops_commit failure in BOTH apply_controller_role and restore_default_standalone
+    #                               aborts with rc=1 BEFORE publishing adshield_lan_ready or restoring AdShield!
+    (
+        _hd="$_p273/subh"
+        mkdir -p "$_hd"
+        NODE_SVC_STATE_FILE="$_hd/saved_svc"
+        ADSHIELD_LAN_READY_FILE="$_hd/adshield_lan_ready"
+        printf 'adshield=1\n' > "${NODE_SVC_STATE_FILE}.adshield_restore"
+        : > "$_hd/ad.log"
+        : > "$_hd/wops.log"
+        # 3a. apply_controller_role with mesh_sta present (wifi_changed=1) & failing _mesh_wops_commit
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; CFG_KEY="TestStrongKey#2026"; CFG_SSID="DOANDUY_MESH"; RESCUE_IP="192.168.1.254"; LOST_TS_FILE="$_hd/no_lost"
+            _mesh_finalize_adshield_after_lan_ready() { echo "FIN_CTRL:$*" >> "$_hd/ad.log"; touch "$ADSHIELD_LAN_READY_FILE"; return 0; }
+            _bump_role_epoch() { echo 5; }
+            _mesh_teardown_l2_tunnels() { :; }
+            _mesh_teardown_node_donor_uplink() { :; }
+            stop_mesh_udp_relay() { :; }
+            _is_uci_bool_true() { return 1; }
+            _make_secret_tmp() { mktemp "$_hd/sec.XXXXXX"; }
+            sync_node_services() { :; }
+            get_mesh_cfg() { CFG_KEY="TestStrongKey#2026"; CFG_SSID="DOANDUY_MESH"; }
+            is_shared_default_key() { return 1; }
+            _mesh_ensure_ctrl_bh_net() { :; }
+            release_wired_wan_uplink() { :; }
+            set_bridge_stp_prio() { :; }
+            get_best_mesh_radio() { echo radio1; }
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    dhcp.lan.ignore) echo "0" ;;
+                    wireless.mesh_sta) echo "wifi-iface" ;;
+                    *) echo "" ;;
+                esac
+            }
+            uci() { echo 0; }
+            is_mwan_lan_managed() { return 1; }
+            _is_mesh_owned_lan_rescue() { return 1; }
+            _mesh_uci_apply_isolated() { return 0; }
+            _verify_brlan_has_ip() { return 0; }
+            with_dnsmasq_lock() { return 0; }
+            with_mesh_cfg_lock() { return 0; }
+            _mesh_wops_begin() { echo "$_hd/wops"; }
+            _mesh_wops_emit() { echo "$1" >> "$_hd/wops"; }
+            _mesh_wops_commit() { echo "WOPS_FAIL_CTRL" >> "$_hd/wops.log"; return 1; }
+            maximize_mesh_radio_perf() { echo 0; }
+            maximize_all_5g_radios() { echo 0; }
+            restore_paused_user_aps() { echo 0; }
+            configure_roaming_on_user_aps() { echo 0; }
+            optimize_2g_channel() { echo 0; }
+            optimize_hw_offload() { :; }
+            _get_lan_l3_device() { echo br-lan; }
+            flush_secondary_node_ips() { :; }
+            ip() { :; }
+            dnsmasq_ctl_locked() { return 0; }
+            arping() { :; }
+            log_mesh() { :; }
+            printf '#!/bin/sh\nexit 0\n' > "$_hd/mock_net_ok"; chmod +x "$_hd/mock_net_ok"
+            sed -n '/^apply_controller_role() {$/,/^}$/p' "$_am" | sed -e "s|/etc/init.d/network|$_hd/mock_net_ok|g" -e "s|/tmp/doanduy_mesh_tier_depth|$_hd/td|g" > "$_hd/fn_ctrl_h.sh"
+            . "$_hd/fn_ctrl_h.sh"
+            _hc=0; apply_controller_role >/dev/null 2>&1 || _hc=$?
+            [ "$_hc" -eq 1 ]
+        )
+        grep -qx 'WOPS_FAIL_CTRL' "$_hd/wops.log"
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ ! -s "$_hd/ad.log" ]
+        # 3b. restore_default_standalone with mesh_sta present (wifi_changed=1) & failing _mesh_wops_commit
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; DOANDUY_MESH_TEST_SKIP_KERNEL=1
+            UNMESH_FW_RELOAD_PENDING="$_hd/no_fw_pend"; AP_ROAM_SNAP_FILE="$_hd/no_roam"
+            NODE_PAUSED_FLAG="$_hd/no_paused"; NODE_SVC_MODE_FILE="$_hd/no_svc_mode"; WIRED_WAN_MARKER="$_hd/no_ww"
+            IDLE_FLAG_FILE="$_hd/no_idle"; CTRL_DORMANT_FLAG="$_hd/no_dorm"; PAIR_UNTIL_FILE="$_hd/no_pair"; HAD_PEER_FILE="$_hd/no_had"
+            is_r1_lan_tunnel_active() { return 1; }
+            _bump_role_epoch() { echo 6; }
+            _mesh_finalize_adshield_after_lan_ready() { echo "FIN_SA:$*" >> "$_hd/ad.log"; touch "$ADSHIELD_LAN_READY_FILE"; return 0; }
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    wireless.mesh_sta) echo "wifi-iface" ;;
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    network.lan.netmask) echo "255.255.255.0" ;;
+                    doanduy_mesh.mesh.lan_reload_pending|doanduy_mesh.mesh.dhcp_restore_pending|doanduy_mesh.mesh.mesh_owned_lan|doanduy_mesh.mesh.pre_mesh_dhcp_saved) echo "0" ;;
+                    *) echo "" ;;
+                esac
+            }
+            _mesh_uci_apply_isolated() { return 0; }
+            _mesh_teardown_l2_tunnels() { :; }
+            _mesh_teardown_ctrl_donor_peers() { :; }
+            _mesh_teardown_node_donor_uplink() { :; }
+            stop_mesh_udp_relay() { :; }
+            _is_uci_bool_true() { return 1; }
+            _make_secret_tmp() { mktemp "$_hd/sec.XXXXXX"; }
+            _mesh_can_teardown_ctrl_bh() { return 1; }
+            _mesh_has_ctrl_fw_residual() { return 1; }
+            _mesh_has_node_fw_residual() { return 1; }
+            _mesh_wops_begin() { echo "$_hd/wops_sa"; }
+            _mesh_wops_emit() { echo "$1" >> "$_hd/wops_sa"; }
+            _mesh_wops_commit() { echo "WOPS_FAIL_SA" >> "$_hd/wops.log"; return 1; }
+            release_wired_wan_uplink() { return 0; }
+            sync_node_services() { return 0; }
+            restore_paused_user_aps() { echo 0; }
+            _verify_brlan_has_ip() { return 0; }
+            _get_lan_l3_device() { echo br-lan; }
+            flush_secondary_node_ips() { :; }
+            dnsmasq_ctl_locked() { return 0; }
+            with_dnsmasq_lock() { return 0; }
+            _mesh_kick_stale_ap_clients() { :; }
+            _try_finalize_pending_ops() { :; }
+            safe_wifi_reload() { :; }
+            log_mesh() { :; }
+            sed -n '/^restore_default_standalone() {$/,/^}$/p' "$_am" > "$_hd/fn_sa_h.sh"
+            . "$_hd/fn_sa_h.sh"
+            _hs=0; restore_default_standalone "auto" >/dev/null 2>&1 || _hs=$?
+            [ "$_hs" -eq 1 ]
+        )
+        grep -qx 'WOPS_FAIL_SA' "$_hd/wops.log"
+        [ ! -e "$ADSHIELD_LAN_READY_FILE" ]
+        [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ]
+        [ ! -s "$_hd/ad.log" ]
+        # 3c. Full reconcile_once disabled AND idle paths with failing _mesh_wops_commit (R8 P1.1):
+        #     even though get_active_role returns "standalone", reconcile_once MUST propagate rc=1 and NEVER run recovery/AdShield!
+        for _rmode in disabled idle; do
+            _rd="$_hd/ro_${_rmode}"
+            mkdir -p "$_rd"
+            printf 'adshield=1\n' > "$_rd/saved_svc.adshield_restore"
+            : > "$_rd/ad.log"
+            : > "$_rd/wops.log"
+            _ro_rc=0
+            (
+                set +u
+                _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+                MESH_UCI="doanduy_mesh"
+                DOANDUY_MESH_TEST_SKIP_KERNEL=1
+                ACTION_EPOCH_FILE="$_rd/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+                NODE_WORKER_EPOCH_FILE="$_rd/role_ep"; echo 0 > "$NODE_WORKER_EPOCH_FILE"
+                ADSHIELD_LAN_READY_FILE="$_rd/adshield_lan_ready"
+                ADSHIELD_ROLE_COMPLETE_FILE="$_rd/adshield_role_complete"
+                ADSHIELD_INTENT_LOCK="$_rd/intent.lock"
+                ADSHIELD_ROLE_COMPLETE_PENDING_FILE="$_rd/role_complete_pending"
+                DOANDUY_ADSHIELD_INTENT_LOCK="$ADSHIELD_INTENT_LOCK"
+                NODE_SVC_STATE_FILE="$_rd/saved_svc"
+                UNMESH_FW_RELOAD_PENDING="$_rd/no_fw_pend"; AP_ROAM_SNAP_FILE="$_rd/no_roam"
+                NODE_PAUSED_FLAG="$_rd/no_paused"; NODE_SVC_MODE_FILE="$_rd/no_svc_mode"; WIRED_WAN_MARKER="$_rd/no_ww"
+                IDLE_FLAG_FILE="$_rd/idle_flag"; CTRL_DORMANT_FLAG="$_rd/no_dorm"; PAIR_UNTIL_FILE="$_rd/no_pair"; HAD_PEER_FILE="$_rd/no_had"
+                SCAN_MISS_FILE="$_rd/no_sm"; DIRECT_OK_STREAK_FILE="$_rd/no_ds"; NUDGE_DONE_FILE="$_rd/no_nd"; LOST_TS_FILE="$_rd/no_lt"
+                if [ "$_rmode" = "idle" ]; then
+                    touch "$IDLE_FLAG_FILE"
+                    get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=auto; CFG_ALWAYS_ON=0; }
+                else
+                    get_mesh_cfg() { CFG_ENABLED=0; CFG_MODE=standalone; CFG_ALWAYS_ON=0; }
+                fi
+                is_r1_lan_tunnel_active() { return 1; }
+                is_epoch_current() { return 0; }
+                is_mesh_lan_owned() { return 1; }
+                _mesh_uci_get_committed() {
+                    case "$1.$2" in
+                        wireless.mesh_sta) echo "wifi-iface" ;;
+                        network.lan.ipaddr) echo "192.168.1.1" ;;
+                        network.lan.netmask) echo "255.255.255.0" ;;
+                        doanduy_mesh.mesh.lan_reload_pending|doanduy_mesh.mesh.dhcp_restore_pending|doanduy_mesh.mesh.mesh_owned_lan|doanduy_mesh.mesh.pre_mesh_dhcp_saved) echo "0" ;;
+                        *) echo "" ;;
+                    esac
+                }
+                _mesh_uci_apply_isolated() { return 0; }
+                _mesh_teardown_l2_tunnels() { :; }
+                _mesh_teardown_ctrl_donor_peers() { :; }
+                _mesh_teardown_node_donor_uplink() { :; }
+                stop_mesh_udp_relay() { :; }
+                _is_uci_bool_true() { return 1; }
+                _make_secret_tmp() { mktemp "$_rd/sec.XXXXXX"; }
+                _mesh_can_teardown_ctrl_bh() { return 1; }
+                _mesh_has_ctrl_fw_residual() { return 1; }
+                _mesh_has_node_fw_residual() { return 1; }
+                _mesh_wops_begin() { echo "$_rd/wops_ro"; }
+                _mesh_wops_emit() { echo "$1" >> "$_rd/wops_ro"; }
+                _mesh_wops_commit() { echo "WOPS_FAIL_RO_${_rmode}" >> "$_rd/wops.log"; return 1; }
+                release_wired_wan_uplink() { return 0; }
+                sync_node_services() { return 0; }
+                restore_paused_user_aps() { echo 0; }
+                _verify_brlan_has_ip() { return 0; }
+                _get_lan_l3_device() { echo br-lan; }
+                flush_secondary_node_ips() { :; }
+                dnsmasq_ctl_locked() { return 0; }
+                with_dnsmasq_lock() { return 0; }
+                _mesh_kick_stale_ap_clients() { :; }
+                _try_finalize_pending_ops() { :; }
+                safe_wifi_reload() { :; }
+                refresh_status_cache() { :; }
+                log_mesh() { :; }
+                uci() { echo ""; }
+                _mesh_finalize_adshield_after_lan_ready() { echo "FIN_RO_${_rmode}" >> "$_rd/ad.log"; return 0; }
+                eval "$(sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$_am")"
+                eval "$(sed -n '/^_bump_role_epoch() {$/,/^}$/p' "$_am")"
+                eval "$(sed -n '/^_mesh_mark_role_epoch_complete() {$/,/^}$/p' "$_am")"
+                eval "$(sed -n '/^_mesh_recover_adshield_readiness_if_needed() {$/,/^}$/p' "$_am")"
+                eval "$(sed -n '/^get_active_role() {$/,/^}$/p' "$_am")"
+                eval "$(sed -n '/^restore_default_standalone() {$/,/^}$/p' "$_am")"
+                eval "$(sed -n '/^reconcile_once() {$/,/^}$/p' "$_am")"
+                reconcile_once
+            ) || _ro_rc=$?
+            [ "$_ro_rc" -eq 1 ]
+            grep -qx "WOPS_FAIL_RO_${_rmode}" "$_rd/wops.log"
+            [ ! -e "$_rd/adshield_role_complete" ]
+            [ ! -e "$_rd/adshield_lan_ready" ]
+            [ -f "$_rd/saved_svc.adshield_restore" ]
+            [ ! -s "$_rd/ad.log" ]
+        done
+        # 3d. Simulated reboot after failed standalone wireless commit (R9 / R8 P1.1):
+        #     volatile /var/run/doanduy/* is wiped while committed doanduy_mesh says enabled=0/standalone,
+        #     persistent .adshield_restore=1 remains, and committed wireless.mesh_sta is still active.
+        #     Real 96-doanduy-adshield -> real adshield MUST defer until mesh_sta is cleared!
+        _rb="$_hd/ro_reboot"
+        mkdir -p "$_rb/run" "$_rb/lock" "$_rb/etc" "$_rb/cfg" "$_rb/bin" "$_rb/dnsmasq.d" "$_rb/hosts"
+        printf 'adshield=1\n' > "$_rb/saved_svc.adshield_restore"
+        printf '0\n' > "$_rb/etc/status"
+        printf '0\n' > "$_rb/etc/family"
+        : > "$_rb/etc/custom.conf"
+        : > "$_rb/nft.state"
+        printf 'doanduy_mesh.mesh.enabled=0\ndoanduy_mesh.mesh.mode=standalone\n' > "$_rb/cfg/doanduy_mesh"
+        printf 'wireless.mesh_sta=wifi-iface\nwireless.mesh_sta.mode=sta\n' > "$_rb/cfg/wireless"
+        printf 'network.lan.device=br-lan\nnetwork.lan.ipaddr=192.168.1.1\n' > "$_rb/cfg/network"
+        printf 'dhcp.@dnsmasq[0]=dnsmasq\ndhcp.@dnsmasq[0].port=53\n' > "$_rb/cfg/dhcp"
+        printf 'config defaults\n' > "$_rb/cfg/firewall"
+        cat > "$_rb/bin/ip" << 'RBIP'
+#!/bin/sh
+[ "$1" = "-4" ] && [ "$2" = "-o" ] && { echo "2: br-lan inet 192.168.1.1/24 scope global br-lan"; exit 0; }
+exit 0
+RBIP
+        cat > "$_rb/bin/ubus" << 'RBUB'
+#!/bin/sh
+[ "$1" = "call" ] && [ "$2" = "network.interface.lan" ] && { echo '{"up":true,"l3_device":"br-lan","ipv4-address":[{"address":"192.168.1.1"}]}'; exit 0; }
+exit 0
+RBUB
+        cat > "$_rb/bin/jsonfilter" << 'RBJF'
+#!/bin/sh
+_r=$(cat)
+case "$*" in *"@.up"*) echo true ;; *"ipv4-address"*) echo 192.168.1.1 ;; *"active"*) printf '%s' "$_r" | sed -n 's/.*"active":\([0-9]*\).*/\1/p' ;; *"dns_hijack"*) printf '%s' "$_r" | sed -n 's/.*"dns_hijack":\([0-9]*\).*/\1/p' ;; esac
+RBJF
+        cat > "$_rb/bin/nft" << 'RBNF'
+#!/bin/sh
+if [ "$1" = "-c" ]; then [ -s "$3" ] && exit 0 || exit 1
+elif [ "$1" = "-f" ]; then cp "$2" "$TEST_RB_NFT"; exit 0
+elif [ "$1" = "delete" ]; then : > "$TEST_RB_NFT"; exit 0
+elif [ "$1" = "list" ] && [ "$2" = "tables" ]; then [ -s "$TEST_RB_NFT" ] && echo "table inet adshield"; exit 0
+elif [ "$1" = "-n" ] || [ "$1" = "list" ]; then [ -s "$TEST_RB_NFT" ] && cat "$TEST_RB_NFT" && exit 0 || exit 1
+fi
+exit 0
+RBNF
+        cat > "$_rb/bin/nslookup" << 'RBNS'
+#!/bin/sh
+exit 0
+RBNS
+        cat > "$_rb/bin/dnsmasq_init" << 'RBDM'
+#!/bin/sh
+exit 0
+RBDM
+        cat > "$_rb/bin/uci" << 'RBUC'
+#!/bin/sh
+_cd=""
+while [ $# -gt 0 ]; do
+    case "$1" in -c) _cd="$2"; shift 2 ;; -t) shift 2 ;; -q|-X) shift ;; *) break ;; esac
+done
+c="${1:-}"; shift 2>/dev/null || true
+_pk="${1%%.*}"
+_sf=""
+if [ -n "$_cd" ] && [ -n "$_pk" ] && [ -r "${_cd}/${_pk}" ]; then
+    _sf="${_cd}/${_pk}"
+elif [ -n "$_pk" ] && [ -r "${TEST_RB_CFG}/${_pk}" ]; then
+    _sf="${TEST_RB_CFG}/${_pk}"
+fi
+case "$c" in
+    get)
+        [ -n "$_sf" ] || exit 1
+        # Normalize temp __tx_<pkg>_<pid>.<opt> back to real <pkg>.<opt> inside file
+        awk -v k="$1" '
+            BEGIN {
+                k2 = k
+                if (match(k2, /^__tx_[a-z0-9_]+_[0-9]+\./)) {
+                    pfx = substr(k2, 6, RLENGTH - 6)
+                    sub(/_[0-9]+$/, "", pfx)
+                    k2 = pfx "." substr(k2, RLENGTH + 1)
+                }
+            }
+            index($0, k "=") == 1 { print substr($0, length(k) + 2); f=1; exit }
+            index($0, k2 "=") == 1 { print substr($0, length(k2) + 2); f=1; exit }
+            END { exit(f ? 0 : 1) }
+        ' "$_sf" 2>/dev/null ;;
+    show)
+        if [ -z "$_pk" ]; then cat "$TEST_RB_CFG"/* 2>/dev/null; exit 0; fi
+        [ -n "$_sf" ] || exit 1
+        cat "$_sf" 2>/dev/null ;;
+    *) exit 0 ;;
+esac
+RBUC
+        cat > "$_rb/bin/ad_wrap_rb" << 'RBAD'
+#!/bin/sh
+ADSHIELD_HOSTS_DIR="$TEST_RB/hosts" ADSHIELD_CONF_DIR="$TEST_RB/dnsmasq.d" \
+ADSHIELD_STATUS_FILE="$TEST_RB/etc/status" ADSHIELD_FAMILY_FILE="$TEST_RB/etc/family" \
+ADSHIELD_CUSTOM_FILE="$TEST_RB/etc/custom.conf" ADSHIELD_RUN_DIR="$TEST_RB/run" \
+ADSHIELD_NFT_FILE="$TEST_RB/run/adshield_nft.conf" ADSHIELD_DNAT_IP4_FILE="$TEST_RB/run/adshield_dnat_ip4" \
+ADSHIELD_DNAT_IP6_FILE="$TEST_RB/run/adshield_dnat_ip6" ADSHIELD_REDIRECT_PORT_FILE="$TEST_RB/run/adshield_redirect_port" \
+ADSHIELD_LOCK_FILE="$TEST_RB/lock/ad.lock" ADSHIELD_NO_PREFETCH=1 \
+ADSHIELD_MESH_PAUSED_FILE="$TEST_RB/paused" ADSHIELD_MESH_SVC_MODE_FILE="$TEST_RB/svc_mode" \
+ADSHIELD_MESH_SAVED_SVC_FILE="$TEST_RB/saved_svc" \
+ADSHIELD_WIRED_WAN_MARKER="$TEST_RB/wired_wan" ADSHIELD_UNMESH_FW_PENDING="$TEST_RB/fw_pend" \
+ADSHIELD_AP_ROAM_SNAP_FILE="$TEST_RB/roam_snap" ADSHIELD_PAUSED_APS_FILE="$TEST_RB/paused_aps" \
+DOANDUY_ADSHIELD_INTENT_LOCK="$TEST_RB/lock/intent.lock" DOANDUY_UCI_CFG_DIR="$TEST_RB/cfg" \
+DOANDUY_UCI_LOCK_DIR="$TEST_RB/lock" DOANDUY_DNSMASQ_LOCK="$TEST_RB/lock/dm.lock" \
+DOANDUY_DNSMASQ_INIT="$TEST_RB/bin/dnsmasq_init" \
+DOANDUY_CRONTAB_FILE="$TEST_RB/cron.root" DOANDUY_CRONTAB_LOCK="$TEST_RB/lock/cron.lock" \
+TEST_RB_NFT="$TEST_RB/nft.state" \
+TEST_RB_CFG="$TEST_RB/cfg" PATH="$TEST_RB/bin:$PATH" sh "$TEST_RB_REAL_AD" "$@"
+RBAD
+        chmod +x "$_rb/bin/"*
+        # 1) Volatile run dir empty (post-reboot) + committed wireless.mesh_sta still present -> MUST DEFER!
+        ACTION=ifup INTERFACE=lan ADSHIELD_HP_SYNC=1 ADSHIELD_HP_MAX_TRIES=1 \
+            ADSHIELD_BIN="$_rb/bin/ad_wrap_rb" ADSHIELD_STATUS_FILE="$_rb/etc/status" \
+            ADSHIELD_MESH_SAVED_SVC_FILE="$_rb/saved_svc" ADSHIELD_MESH_PAUSED_FILE="$_rb/paused" \
+            ADSHIELD_MESH_SVC_MODE_FILE="$_rb/svc_mode" ADSHIELD_RUN_DIR="$_rb/run" \
+            TEST_RB="$_rb" TEST_RB_REAL_AD="$PWD/luci-app-doanduy-modem/root/usr/bin/adshield" \
+            PATH="$_rb/bin:$PATH" sh "luci-app-doanduy-modem/root/etc/hotplug.d/iface/96-doanduy-adshield"
+        [ -f "$_rb/saved_svc.adshield_restore" ]
+        [ "$(cat "$_rb/etc/status")" = "0" ]
+        [ ! -s "$_rb/nft.state" ]
+        # 2) Clear residual wireless.mesh_sta and re-run real hotplug -> restores cleanly!
+        : > "$_rb/cfg/wireless"
+        rm -f "$_rb/run/adshield_hp.pending" "$_rb/run/adshield_hp.retry" "$_rb/run/adshield_hp.lock"
+        ACTION=ifup INTERFACE=lan ADSHIELD_HP_SYNC=1 ADSHIELD_HP_MAX_TRIES=1 \
+            ADSHIELD_BIN="$_rb/bin/ad_wrap_rb" ADSHIELD_STATUS_FILE="$_rb/etc/status" \
+            ADSHIELD_MESH_SAVED_SVC_FILE="$_rb/saved_svc" ADSHIELD_MESH_PAUSED_FILE="$_rb/paused" \
+            ADSHIELD_MESH_SVC_MODE_FILE="$_rb/svc_mode" ADSHIELD_RUN_DIR="$_rb/run" \
+            TEST_RB="$_rb" TEST_RB_REAL_AD="$PWD/luci-app-doanduy-modem/root/usr/bin/adshield" \
+            PATH="$_rb/bin:$PATH" sh "luci-app-doanduy-modem/root/etc/hotplug.d/iface/96-doanduy-adshield"
+        [ ! -f "$_rb/saved_svc.adshield_restore" ]
+        [ "$(cat "$_rb/etc/status")" = "1" ]
+        grep -Fq 'dnat ip to 192.168.1.1:53' "$_rb/nft.state"
+        # 3e. R10 / P1.1: Standalone teardown still rejects roam_snap; Temporary-Master reboot with empty volatile run/,
+        #     legitimate roam_snap, temp_master_active=1, active mesh_backhaul_ap, and healthy WAN rehydrates ownership,
+        #     probes original master immediately (even at now_s=12), establishes fresh epoch 1 + proof + readiness, and restores AdShield!
+        _tmr="$_hd/ro_tm_reboot"
+        mkdir -p "$_tmr/run" "$_tmr/lock" "$_tmr/etc" "$_tmr/cfg" "$_tmr/bin" "$_tmr/dnsmasq.d" "$_tmr/hosts"
+        cp -p "$_rb/bin/"* "$_tmr/bin/"
+        printf 'adshield=1\n' > "$_tmr/saved_svc.adshield_restore"
+        printf '0\n' > "$_tmr/etc/status"
+        printf '0\n' > "$_tmr/etc/family"
+        : > "$_tmr/etc/custom.conf"
+        : > "$_tmr/nft.state"
+        printf 'wifi-iface|ra0|ieee80211r|0\n' > "$_tmr/roam_snap"
+        printf 'network.lan.device=br-lan\nnetwork.lan.ipaddr=192.168.1.1\n' > "$_tmr/cfg/network"
+        printf 'dhcp.@dnsmasq[0]=dnsmasq\ndhcp.@dnsmasq[0].port=53\n' > "$_tmr/cfg/dhcp"
+        printf 'config defaults\n' > "$_tmr/cfg/firewall"
+        # First confirm standalone teardown STILL rejects roam_snap via real 96-doanduy-adshield!
+        printf 'doanduy_mesh.mesh.enabled=0\ndoanduy_mesh.mesh.mode=standalone\n' > "$_tmr/cfg/doanduy_mesh"
+        : > "$_tmr/cfg/wireless"
+        cat > "$_tmr/bin/ad_wrap_tmr" << 'TMRAD'
+#!/bin/sh
+ADSHIELD_HOSTS_DIR="$TEST_RB/hosts" ADSHIELD_CONF_DIR="$TEST_RB/dnsmasq.d" \
+ADSHIELD_STATUS_FILE="$TEST_RB/etc/status" ADSHIELD_FAMILY_FILE="$TEST_RB/etc/family" \
+ADSHIELD_CUSTOM_FILE="$TEST_RB/etc/custom.conf" ADSHIELD_RUN_DIR="$TEST_RB/run" \
+ADSHIELD_NFT_FILE="$TEST_RB/run/adshield_nft.conf" ADSHIELD_DNAT_IP4_FILE="$TEST_RB/run/adshield_dnat_ip4" \
+ADSHIELD_DNAT_IP6_FILE="$TEST_RB/run/adshield_dnat_ip6" ADSHIELD_REDIRECT_PORT_FILE="$TEST_RB/run/adshield_redirect_port" \
+ADSHIELD_LOCK_FILE="$TEST_RB/lock/ad.lock" ADSHIELD_NO_PREFETCH=1 \
+ADSHIELD_MESH_PAUSED_FILE="$TEST_RB/paused" ADSHIELD_MESH_SVC_MODE_FILE="$TEST_RB/svc_mode" \
+ADSHIELD_MESH_SAVED_SVC_FILE="$TEST_RB/saved_svc" \
+ADSHIELD_WIRED_WAN_MARKER="$TEST_RB/wired_wan" ADSHIELD_UNMESH_FW_PENDING="$TEST_RB/fw_pend" \
+ADSHIELD_AP_ROAM_SNAP_FILE="$TEST_RB/roam_snap" ADSHIELD_PAUSED_APS_FILE="$TEST_RB/paused_aps" \
+DOANDUY_ADSHIELD_INTENT_LOCK="$TEST_RB/lock/intent.lock" DOANDUY_UCI_CFG_DIR="$TEST_RB/cfg" \
+DOANDUY_UCI_LOCK_DIR="$TEST_RB/lock" DOANDUY_DNSMASQ_LOCK="$TEST_RB/lock/dm.lock" \
+DOANDUY_DNSMASQ_INIT="$TEST_RB/bin/dnsmasq_init" \
+DOANDUY_CRONTAB_FILE="$TEST_RB/cron.root" DOANDUY_CRONTAB_LOCK="$TEST_RB/lock/cron.lock" \
+TEST_RB_NFT="$TEST_RB/nft.state" \
+TEST_RB_CFG="$TEST_RB/cfg" PATH="$TEST_RB/bin:$PATH" sh "$TEST_RB_REAL_AD" "$@"
+TMRAD
+        chmod +x "$_tmr/bin/ad_wrap_tmr"
+        ACTION=ifup INTERFACE=lan ADSHIELD_HP_SYNC=1 ADSHIELD_HP_MAX_TRIES=1 \
+            ADSHIELD_BIN="$_tmr/bin/ad_wrap_tmr" ADSHIELD_STATUS_FILE="$_tmr/etc/status" \
+            ADSHIELD_MESH_SAVED_SVC_FILE="$_tmr/saved_svc" ADSHIELD_MESH_PAUSED_FILE="$_tmr/paused" \
+            ADSHIELD_MESH_SVC_MODE_FILE="$_tmr/svc_mode" ADSHIELD_RUN_DIR="$_tmr/run" \
+            TEST_RB="$_tmr" TEST_RB_REAL_AD="$PWD/luci-app-doanduy-modem/root/usr/bin/adshield" \
+            PATH="$_tmr/bin:$PATH" sh "luci-app-doanduy-modem/root/etc/hotplug.d/iface/96-doanduy-adshield"
+        [ -f "$_tmr/saved_svc.adshield_restore" ]
+        [ "$(cat "$_tmr/etc/status")" = "0" ]
+        [ ! -s "$_tmr/nft.state" ]
+        # Now switch to Temporary-Master post-reboot state with active mesh_backhaul_ap + temp_master_active=1!
+        printf 'doanduy_mesh.mesh.enabled=1\ndoanduy_mesh.mesh.mode=node\ndoanduy_mesh.mesh.donor_uplink=1\ndoanduy_mesh.mesh.temp_master_active=1\ndoanduy_mesh.mesh.orig_master_bssid=DE:D8:7C:54:8C:D8\n' > "$_tmr/cfg/doanduy_mesh"
+        printf 'wireless.mesh_backhaul_ap=wifi-iface\nwireless.mesh_backhaul_ap.disabled=0\n' > "$_tmr/cfg/wireless"
+        rm -f "$_tmr/run/adshield_hp.pending" "$_tmr/run/adshield_hp.retry" "$_tmr/run/adshield_hp.lock"
+        # Cold-boot hotplug MUST defer while temp_master_active=1 and epoch is absent!
+        ACTION=ifup INTERFACE=lan ADSHIELD_HP_SYNC=1 ADSHIELD_HP_MAX_TRIES=1 \
+            ADSHIELD_BIN="$_tmr/bin/ad_wrap_tmr" ADSHIELD_STATUS_FILE="$_tmr/etc/status" \
+            ADSHIELD_MESH_SAVED_SVC_FILE="$_tmr/saved_svc" ADSHIELD_MESH_PAUSED_FILE="$_tmr/paused" \
+            ADSHIELD_MESH_SVC_MODE_FILE="$_tmr/svc_mode" ADSHIELD_RUN_DIR="$_tmr/run" \
+            TEST_RB="$_tmr" TEST_RB_REAL_AD="$PWD/luci-app-doanduy-modem/root/usr/bin/adshield" \
+            PATH="$_tmr/bin:$PATH" sh "luci-app-doanduy-modem/root/etc/hotplug.d/iface/96-doanduy-adshield"
+        [ -f "$_tmr/saved_svc.adshield_restore" ]
+        [ "$(cat "$_tmr/etc/status")" = "0" ]
+        # Run real reconcile_once wired to real adshield (with now_s=12, empty run/, no TEMP_MASTER_FLAG)!
+        : > "$_tmr/uci_ops.log"
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            TEST_RB="$_tmr"; TEST_RB_REAL_AD="$PWD/luci-app-doanduy-modem/root/usr/bin/adshield"
+            export TEST_RB TEST_RB_REAL_AD
+            MESH_UCI="doanduy_mesh"; DOANDUY_MESH_TEST_SKIP_KERNEL=1
+            ACTION_EPOCH_FILE="$_tmr/run/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+            NODE_WORKER_EPOCH_FILE="$_tmr/run/auto_mesh_epoch"
+            ADSHIELD_LAN_READY_FILE="$_tmr/run/adshield_lan_ready"
+            ADSHIELD_ROLE_COMPLETE_FILE="$_tmr/run/adshield_role_complete"
+            ADSHIELD_ROLE_COMPLETE_PENDING_FILE="$_tmr/lock/role_complete_pending"
+            ADSHIELD_INTENT_LOCK="$_tmr/lock/intent.lock"
+            DOANDUY_ADSHIELD_INTENT_LOCK="$ADSHIELD_INTENT_LOCK"
+            MESH_ROLE_COMPLETE_RETRY_TRIES=0
+            TEMP_MASTER_FLAG="$_tmr/run/tm_flag"
+            NODE_SVC_STATE_FILE="$_tmr/saved_svc"
+            NODE_PAUSED_FLAG="$_tmr/paused"; NODE_SVC_MODE_FILE="$_tmr/svc_mode"
+            WIRED_WAN_MARKER="$_tmr/wired_wan"; UNMESH_FW_RELOAD_PENDING="$_tmr/fw_pend"
+            AP_ROAM_SNAP_FILE="$_tmr/roam_snap"; PAUSED_APS_FILE="$_tmr/paused_aps"
+            IDLE_FLAG_FILE="$_tmr/no_idle"; CTRL_DORMANT_FLAG="$_tmr/no_dorm"; PAIR_UNTIL_FILE="$_tmr/no_pair"; HAD_PEER_FILE="$_tmr/no_had"
+            SCAN_MISS_FILE="$_tmr/no_sm"; DIRECT_OK_STREAK_FILE="$_tmr/no_ds"; NUDGE_DONE_FILE="$_tmr/no_nd"; LOST_TS_FILE="$_tmr/no_lt"
+            CTRL_LOST_TS_FILE="$_tmr/no_clt"; FLAT_L2_RESCUE_FLAG="$_tmr/no_l2r"
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; CFG_ALWAYS_ON=0; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; }
+            ensure_mesh_uci() { :; }
+            get_active_role() { echo controller; }
+            is_r1_lan_tunnel_active() { return 1; }
+            is_epoch_current() { return 0; }
+            start_pairing_window() { :; }
+            PAIR_WINDOW_SEC=600
+            mono_now() { echo 12; }
+            has_local_modem_hw() { return 1; }
+            _mesh_local_modem_all_no_sim() { return 1; }
+            check_direct_internet() { return 0; }
+            scan_for_master_mesh() { echo "PROBED" >> "$_tmr/probe.log"; return 1; }
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    doanduy_mesh.mesh.enabled|doanduy_mesh.mesh.donor_uplink|doanduy_mesh.mesh.temp_master_active) echo "1" ;;
+                    doanduy_mesh.mesh.mode) echo "node" ;;
+                    doanduy_mesh.mesh.orig_master_bssid|doanduy_mesh.mesh.last_master_bssid) echo "DE:D8:7C:54:8C:D8" ;;
+                    doanduy_mesh.mesh.lan_reload_pending|doanduy_mesh.mesh.dhcp_restore_pending) echo "0" ;;
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    network.lan.netmask) echo "255.255.255.0" ;;
+                    dhcp.lan.ignore) echo "0" ;;
+                    wireless.mesh_backhaul_ap) echo "wifi-iface" ;;
+                    wireless.mesh_backhaul_ap.disabled) echo "0" ;;
+                    wireless.mesh_backhaul_ap.network) echo "mesh_bh" ;;
+                    wireless.mesh_backhaul_ap.hidden) echo "1" ;;
+                    wireless.mesh_backhaul_ap.ssid) echo "DOANDUY_MESH" ;;
+                    wireless.mesh_backhaul_ap.key) echo "TestStrongKey#2026" ;;
+                    *) echo "" ;;
+                esac
+            }
+            _mesh_uci_apply_isolated() { echo "UCI:$1:$(tr '\n' ';' < "$2")" >> "$_tmr/uci_ops.log"; return 0; }
+            _mesh_teardown_l2_tunnels() { :; }
+            _mesh_teardown_node_donor_uplink() { :; }
+            stop_mesh_udp_relay() { :; }
+            sync_node_services() { return 0; }
+            is_shared_default_key() { return 1; }
+            _mesh_ensure_ctrl_bh_net() { :; }
+            release_wired_wan_uplink() { :; }
+            set_bridge_stp_prio() { :; }
+            get_best_mesh_radio() { echo radio1; }
+            is_mwan_lan_managed() { return 1; }
+            _is_mesh_owned_lan_rescue() { return 1; }
+            _verify_brlan_has_ip() { return 0; }
+            _get_lan_l3_device() { echo br-lan; }
+            with_dnsmasq_lock() { return 0; }
+            with_mesh_cfg_lock() { return 0; }
+            _mesh_wops_begin() { echo "$_tmr/wops_tmr"; }
+            _mesh_wops_emit() { :; }
+            _mesh_wops_commit() { return 0; }
+            has_existing_active_backhaul() { return 0; }
+            resolve_mesh_backhaul_ap_ifname() { echo ""; }
+            _capture_verified_key_rot() { return 1; }
+            _make_secret_tmp() { mktemp "$_tmr/sec.XXXXXX"; }
+            restore_paused_user_aps() { echo 0; }
+            configure_roaming_on_user_aps() { echo 0; }
+            optimize_2g_channel() { echo 0; }
+            optimize_hw_offload() { :; }
+            _mesh_maybe_trigger_mwan_autocheck() { :; }
+            sync_mesh_join_ap() { :; }
+            refresh_status_cache() { :; }
+            _mesh_sync_node_upstream_hosts() { :; }
+            _is_uci_bool_true() { return 1; }
+            uci() { echo ""; }
+            log_mesh() { :; }
+            for _fn in _with_adshield_intent_lock _bump_role_epoch _mesh_record_pending_role_complete _mesh_mark_role_epoch_complete _mesh_spawn_role_complete_retry _mesh_publish_adshield_lan_ready _mesh_finalize_adshield_after_lan_ready _mesh_recover_adshield_readiness_if_needed apply_controller_role reconcile_once; do
+                sed -n "/^${_fn}() {\$/,/^}\$/p" "$_am" | sed -e "s|/usr/bin/adshield|$_tmr/bin/ad_wrap_tmr|g" -e "s|/etc/config/adshield_status|$_tmr/etc/status|g" -e 's|\[ -x /usr/bin/adshield \]|true|g' -e "s|/tmp/doanduy_mesh_tm_probe_ts|$_tmr/run/tm_probe_ts|g" -e "s|/tmp/doanduy_mesh_tm_noinet_ts|$_tmr/run/tm_noinet_ts|g" -e "s|/tmp/doanduy_mesh_tier_depth|$_tmr/run/td|g" -e "s|/tmp/doanduy_mesh_offload_done|$_tmr/run/offload_done|g" > "$_tmr/fn_${_fn}.sh"
+                . "$_tmr/fn_${_fn}.sh"
+            done
+            reconcile_once
+        )
+        grep -qx 'PROBED' "$_tmr/probe.log"
+        [ "$(cat "$_tmr/run/tm_flag")" = "DE:D8:7C:54:8C:D8|0" ]
+        { _ng_rc=0; grep -q 'delete mesh.temp_master_active' "$_tmr/uci_ops.log" 2>/dev/null || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+        [ "$(cat "$_tmr/run/auto_mesh_epoch")" = "1" ]
+        [ "$(cat "$_tmr/run/adshield_role_complete")" = "1" ]
+        [ "$(cat "$_tmr/run/adshield_lan_ready")" = "1|192.168.1.1" ]
+        [ -f "$_tmr/roam_snap" ]
+        [ ! -f "$_tmr/saved_svc.adshield_restore" ]
+        [ "$(cat "$_tmr/etc/status")" = "1" ]
+        grep -Fq 'dnat ip to 192.168.1.1:53' "$_tmr/nft.state"
+        # 3f. R11 / P1.1: Temporary-master demotion MUST preserve ownership & Multi-WAN when epoch acquisition fails!
+        _tmf="$_hd/ro_tm_demote_fail"
+        mkdir -p "$_tmf/run" "$_tmf/lock" "$_tmf/etc" "$_tmf/cfg" "$_tmf/bin"
+        printf '#!/bin/sh\necho "MWAN_INIT:$*" >> "%s/mwan.log"\nexit 0\n' "$_tmf" > "$_tmf/bin/mock_mwan_init"
+        printf '#!/bin/sh\necho "MWAN_BIN:$*" >> "%s/mwan.log"\nexit 0\n' "$_tmf" > "$_tmf/bin/mock_mwan_bin"
+        chmod +x "$_tmf/bin/mock_mwan_init" "$_tmf/bin/mock_mwan_bin"
+        # Part 1: Original master returns at now_s=12, _bump_role_epoch fails in real apply_node_role -> rc=1, ownership & mwan kept!
+        printf 'DE:D8:7C:54:8C:D8|0\n' > "$_tmf/run/tm_flag"
+        : > "$_tmf/uci_ops.log"; : > "$_tmf/mwan.log"
+        _f1_rc=0
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; DOANDUY_MESH_TEST_SKIP_KERNEL=1
+            ACTION_EPOCH_FILE="$_tmf/run/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+            NODE_WORKER_EPOCH_FILE="$_tmf/run/auto_mesh_epoch"
+            TEMP_MASTER_FLAG="$_tmf/run/tm_flag"
+            IDLE_FLAG_FILE="$_tmf/no_idle"; CTRL_DORMANT_FLAG="$_tmf/no_dorm"; PAIR_UNTIL_FILE="$_tmf/no_pair"; HAD_PEER_FILE="$_tmf/no_had"
+            SCAN_MISS_FILE="$_tmf/no_sm"; DIRECT_OK_STREAK_FILE="$_tmf/no_ds"; NUDGE_DONE_FILE="$_tmf/no_nd"; LOST_TS_FILE="$_tmf/no_lt"
+            CTRL_LOST_TS_FILE="$_tmf/no_clt"; FLAT_L2_RESCUE_FLAG="$_tmf/no_l2r"
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; CFG_ALWAYS_ON=0; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; }
+            ensure_mesh_uci() { :; }
+            get_active_role() { echo controller; }
+            is_r1_lan_tunnel_active() { return 1; }
+            is_epoch_current() { return 0; }
+            start_pairing_window() { :; }
+            PAIR_WINDOW_SEC=600
+            mono_now() { echo 12; }
+            has_local_modem_hw() { return 1; }
+            _mesh_local_modem_all_no_sim() { return 1; }
+            _mesh_bssid_matches_orig() { [ "$(printf '%s' "$1" | tr 'a-z' 'A-Z')" = "$(printf '%s' "$2" | tr 'a-z' 'A-Z')" ]; }
+            scan_for_master_mesh() { FOUND_MESH_SSID="DOANDUY_MESH"; FOUND_MESH_CHAN="36"; FOUND_MESH_BSSID="DE:D8:7C:54:8C:D8"; FOUND_MESH_RADIO="radio1"; FOUND_MESH_TIER="1"; return 0; }
+            _bump_role_epoch() { echo "EPOCH_FAIL_1" >> "$_tmf/epoch.log"; return 1; }
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    doanduy_mesh.mesh.enabled|doanduy_mesh.mesh.donor_uplink|doanduy_mesh.mesh.temp_master_active) echo "1" ;;
+                    doanduy_mesh.mesh.mode) echo "node" ;;
+                    doanduy_mesh.mesh.orig_master_bssid|doanduy_mesh.mesh.last_master_bssid) echo "DE:D8:7C:54:8C:D8" ;;
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    *) echo "" ;;
+                esac
+            }
+            _mesh_uci_apply_isolated() { echo "UCI:$1:$(tr '\n' ';' < "$2")" >> "$_tmf/uci_ops.log"; return 0; }
+            _mesh_teardown_ctrl_donor_peers() { echo "TEARDOWN_DONOR" >> "$_tmf/mwan.log"; }
+            refresh_status_cache() { :; }
+            log_mesh() { :; }
+            for _fn in apply_node_role reconcile_once; do
+                sed -n "/^${_fn}() {\$/,/^}\$/p" "$_am" | sed -e "s|/etc/init.d/doanduy_mwan|$_tmf/bin/mock_mwan_init|g" -e "s|/usr/bin/doanduy_mwan|$_tmf/bin/mock_mwan_bin|g" -e "s|/tmp/doanduy_mesh_tm_probe_ts|$_tmf/run/tm_probe_ts|g" -e "s|/tmp/doanduy_mesh_tm_noinet_ts|$_tmf/run/tm_noinet_ts|g" > "$_tmf/fn_${_fn}.sh"
+                . "$_tmf/fn_${_fn}.sh"
+            done
+            reconcile_once
+        ) || _f1_rc=$?
+        [ "$_f1_rc" -eq 1 ]
+        grep -qx 'EPOCH_FAIL_1' "$_tmf/epoch.log"
+        [ -f "$_tmf/run/tm_flag" ]
+        [ ! -s "$_tmf/mwan.log" ]
+        { _ng_rc=0; grep -q 'delete mesh.temp_master_active' "$_tmf/uci_ops.log" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+        # Part 2: 45s Internet-loss fallback, _bump_role_epoch fails in real restore_default_standalone -> rc=1, ownership & timer kept!
+        printf 'DE:D8:7C:54:8C:D8|0\n' > "$_tmf/run/tm_flag"
+        printf '10\n' > "$_tmf/run/tm_noinet_ts"
+        : > "$_tmf/uci_ops.log"; : > "$_tmf/epoch.log"
+        _f2_rc=0
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; DOANDUY_MESH_TEST_SKIP_KERNEL=1
+            ACTION_EPOCH_FILE="$_tmf/run/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+            NODE_WORKER_EPOCH_FILE="$_tmf/run/auto_mesh_epoch"
+            TEMP_MASTER_FLAG="$_tmf/run/tm_flag"
+            IDLE_FLAG_FILE="$_tmf/no_idle"; CTRL_DORMANT_FLAG="$_tmf/no_dorm"; PAIR_UNTIL_FILE="$_tmf/no_pair"; HAD_PEER_FILE="$_tmf/no_had"
+            SCAN_MISS_FILE="$_tmf/no_sm"; DIRECT_OK_STREAK_FILE="$_tmf/no_ds"; NUDGE_DONE_FILE="$_tmf/no_nd"; LOST_TS_FILE="$_tmf/no_lt"
+            CTRL_LOST_TS_FILE="$_tmf/no_clt"; FLAT_L2_RESCUE_FLAG="$_tmf/no_l2r"
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; CFG_ALWAYS_ON=0; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; }
+            ensure_mesh_uci() { :; }
+            get_active_role() { echo controller; }
+            is_r1_lan_tunnel_active() { return 1; }
+            is_epoch_current() { return 0; }
+            start_pairing_window() { :; }
+            PAIR_WINDOW_SEC=600
+            mono_now() { echo 60; }
+            has_local_modem_hw() { return 1; }
+            _mesh_local_modem_all_no_sim() { return 1; }
+            check_direct_internet() { return 1; }
+            _mesh_controller_has_donor_internet() { return 1; }
+            scan_for_master_mesh() { return 1; }
+            _bump_role_epoch() { echo "EPOCH_FAIL_2" >> "$_tmf/epoch.log"; return 1; }
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    doanduy_mesh.mesh.enabled|doanduy_mesh.mesh.donor_uplink|doanduy_mesh.mesh.temp_master_active) echo "1" ;;
+                    doanduy_mesh.mesh.mode) echo "node" ;;
+                    doanduy_mesh.mesh.orig_master_bssid|doanduy_mesh.mesh.last_master_bssid) echo "DE:D8:7C:54:8C:D8" ;;
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    *) echo "" ;;
+                esac
+            }
+            _mesh_uci_apply_isolated() { echo "UCI:$1:$(tr '\n' ';' < "$2")" >> "$_tmf/uci_ops.log"; return 0; }
+            refresh_status_cache() { :; }
+            log_mesh() { :; }
+            for _fn in restore_default_standalone reconcile_once; do
+                sed -n "/^${_fn}() {\$/,/^}\$/p" "$_am" | sed -e "s|/tmp/doanduy_mesh_tm_probe_ts|$_tmf/run/tm_probe_ts|g" -e "s|/tmp/doanduy_mesh_tm_noinet_ts|$_tmf/run/tm_noinet_ts|g" > "$_tmf/fn_${_fn}.sh"
+                . "$_tmf/fn_${_fn}.sh"
+            done
+            reconcile_once
+        ) || _f2_rc=$?
+        [ "$_f2_rc" -eq 1 ]
+        grep -qx 'EPOCH_FAIL_2' "$_tmf/epoch.log"
+        [ -f "$_tmf/run/tm_flag" ]
+        [ -f "$_tmf/run/tm_noinet_ts" ]
+        { _ng_rc=0; grep -q 'delete mesh.temp_master_active' "$_tmf/uci_ops.log" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+        # Part 3 (R12 / P1.1): Temp-master demotion via real apply_node_role + real sync_node_services
+        # when with_dnsmasq_lock returns 1 -> rc=1, TEMP_MASTER_FLAG + temp_master_active=1 + .adshield_restore kept,
+        # NODE_SVC_STATE_FILE absent, mwan.log empty!
+        printf 'DE:D8:7C:54:8C:D8|0\n' > "$_tmf/run/tm_flag"
+        printf 'adshield=1\n' > "$_tmf/saved_svc.adshield_restore"
+        rm -f "$_tmf/saved_svc" "$_tmf/paused" "$_tmf/svc_mode" "$_tmf/lock.log"
+        : > "$_tmf/uci_ops.log"; : > "$_tmf/mwan.log"
+        _f3_rc=0
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; DOANDUY_MESH_TEST_SKIP_KERNEL=1
+            ACTION_EPOCH_FILE="$_tmf/run/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+            NODE_WORKER_EPOCH_FILE="$_tmf/run/auto_mesh_epoch"
+            TEMP_MASTER_FLAG="$_tmf/run/tm_flag"
+            NODE_SVC_STATE_FILE="$_tmf/saved_svc"
+            NODE_PAUSED_FLAG="$_tmf/paused"
+            NODE_SVC_MODE_FILE="$_tmf/svc_mode"
+            NODE_SVC_L3_PENDING="$_tmf/l3_pend"
+            ONBOARD_GW_FILE="$_tmf/no_ogw"
+            CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; CFG_NODE_IP="192.168.1.14"; DEFAULT_NODE_IP="192.168.1.14"; CFG_DONOR_UPLINK=1
+            is_r1_lan_tunnel_active() { return 1; }
+            _bump_role_epoch() { echo 2; }
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; CFG_ALWAYS_ON=0; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; }
+            ensure_mesh_uci() { :; }
+            clear_mesh_mgmt_aliases() { :; }
+            _get_lan_l3_device() { echo br-lan; }
+            _mesh_sync_ctrl_marp() { :; }
+            set_bridge_stp_prio() { :; }
+            radio_supports_channel() { return 0; }
+            get_best_mesh_radio() { echo radio1; }
+            get_upstream_gateway() { echo 192.168.1.1; }
+            _mesh_should_use_flat_l2() { return 0; }
+            pick_free_node_ip() { echo 192.168.1.14; }
+            _mesh_mono_uptime_int() { echo 100; }
+            _mesh_wops_begin() { echo "$_tmf/wops"; : > "$_tmf/wops"; }
+            _mesh_wops_emit() { echo "$1" >> "$_tmf/wops"; }
+            has_existing_active_sta() { return 0; }
+            is_key_rotation_acknowledged() { return 1; }
+            ping() { return 0; }
+            optimize_hw_offload() { :; }
+            ensure_node_system_hygiene() { :; }
+            _mesh_resolve_adshield_confdirs() { echo "$_tmf/no_ad"; }
+            has_local_modem_hw() { return 1; }
+            _mesh_write_public_tmp_safe() { printf '%s\n' "$1" > "$NODE_SVC_MODE_FILE"; }
+            _mesh_write_run_file() { printf '%s\n' "$2" > "$1"; }
+            with_dnsmasq_lock() { echo "LOCK_FAIL_3" >> "$_tmf/lock.log"; return 1; }
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    doanduy_mesh.mesh.enabled|doanduy_mesh.mesh.donor_uplink|doanduy_mesh.mesh.temp_master_active) echo "1" ;;
+                    doanduy_mesh.mesh.mode) echo "node" ;;
+                    doanduy_mesh.mesh.orig_master_bssid|doanduy_mesh.mesh.last_master_bssid) echo "DE:D8:7C:54:8C:D8" ;;
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    wireless.mesh_sta.ssid) echo "DOANDUY_MESH" ;;
+                    wireless.mesh_sta.bssid) echo "DE:D8:7C:54:8C:D8" ;;
+                    *) echo "" ;;
+                esac
+            }
+            _mesh_uci_apply_isolated() { echo "UCI:$1:$(tr '\n' ';' < "$2")" >> "$_tmf/uci_ops.log"; return 0; }
+            log_mesh() { :; }
+            for _fn in sync_node_services apply_node_role; do
+                sed -n "/^${_fn}() {\$/,/^}\$/p" "$_am" | sed -e "s|/etc/init.d/doanduy_mwan|$_tmf/bin/mock_mwan_init|g" -e "s|/usr/bin/doanduy_mwan|$_tmf/bin/mock_mwan_bin|g" -e "s|/etc/config/adshield_status|$_tmf/etc/status|g" > "$_tmf/fn_${_fn}.sh"
+                . "$_tmf/fn_${_fn}.sh"
+            done
+            apply_node_role "DOANDUY_MESH" "36" "DE:D8:7C:54:8C:D8" "radio1" "1"
+        ) || _f3_rc=$?
+        [ "$_f3_rc" -eq 1 ]
+        grep -qx 'LOCK_FAIL_3' "$_tmf/lock.log"
+        [ -f "$_tmf/run/tm_flag" ]
+        [ -f "$_tmf/saved_svc.adshield_restore" ]
+        [ ! -f "$_tmf/saved_svc" ]
+        [ ! -s "$_tmf/mwan.log" ]
+        { _ng_rc=0; grep -q 'delete mesh.temp_master_active' "$_tmf/uci_ops.log" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+        # Part 4 (R13 / P1.1): Failure INSIDE locked _mesh_node_dns_pause_locked (dnsmasq disable fails after stop)
+        # rolls back partial suspension after releasing FD 7 -> dnsmasq re-enabled/started, .adshield_restore restored,
+        # NODE_PAUSED_FLAG/NODE_SVC_MODE_FILE/NODE_SVC_STATE_FILE absent, TEMP_MASTER_FLAG kept, mwan.log empty!
+        printf 'DE:D8:7C:54:8C:D8|0\n' > "$_tmf/run/tm_flag"
+        printf 'adshield=1\n' > "$_tmf/saved_svc.adshield_restore"
+        rm -f "$_tmf/saved_svc" "$_tmf/paused" "$_tmf/svc_mode" "$_tmf/dm.log"
+        : > "$_tmf/uci_ops.log"; : > "$_tmf/mwan.log"
+        mkdir -p "$_tmf/initd"
+        cat > "$_tmf/initd/dnsmasq" <<DM4EOF
+#!/bin/sh
+echo "dm:\$*" >> "$_tmf/dm.log"
+case "\$1" in
+    enabled|stop|enable|start|restart) exit 0 ;;
+    disable) exit 1 ;;
+    running) exit 1 ;;
+esac
+exit 0
+DM4EOF
+        chmod +x "$_tmf/initd/dnsmasq"
+        _f4_rc=0
+        (
+            set +u
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; DOANDUY_MESH_TEST_SKIP_KERNEL=1
+            ACTION_EPOCH_FILE="$_tmf/run/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+            NODE_WORKER_EPOCH_FILE="$_tmf/run/auto_mesh_epoch"
+            TEMP_MASTER_FLAG="$_tmf/run/tm_flag"
+            NODE_SVC_STATE_FILE="$_tmf/saved_svc"
+            NODE_PAUSED_FLAG="$_tmf/paused"
+            NODE_SVC_MODE_FILE="$_tmf/svc_mode"
+            NODE_SVC_L3_PENDING="$_tmf/l3_pend"
+            ONBOARD_GW_FILE="$_tmf/no_ogw"
+            DOANDUY_ADSHIELD_INTENT_LOCK="$_tmf/lock/intent.lock"
+            ADSHIELD_INTENT_LOCK="$_tmf/lock/intent.lock"
+            CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; CFG_NODE_IP="192.168.1.14"; DEFAULT_NODE_IP="192.168.1.14"; CFG_DONOR_UPLINK=1
+            is_r1_lan_tunnel_active() { return 1; }
+            _bump_role_epoch() { echo 2; }
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; CFG_ALWAYS_ON=0; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; }
+            ensure_mesh_uci() { :; }
+            clear_mesh_mgmt_aliases() { :; }
+            _get_lan_l3_device() { echo br-lan; }
+            _mesh_sync_ctrl_marp() { :; }
+            set_bridge_stp_prio() { :; }
+            radio_supports_channel() { return 0; }
+            get_best_mesh_radio() { echo radio1; }
+            get_upstream_gateway() { echo 192.168.1.1; }
+            _mesh_should_use_flat_l2() { return 0; }
+            pick_free_node_ip() { echo 192.168.1.14; }
+            _mesh_mono_uptime_int() { echo 100; }
+            _mesh_wops_begin() { echo "$_tmf/wops"; : > "$_tmf/wops"; }
+            _mesh_wops_emit() { echo "$1" >> "$_tmf/wops"; }
+            has_existing_active_sta() { return 0; }
+            is_key_rotation_acknowledged() { return 1; }
+            ping() { return 0; }
+            optimize_hw_offload() { :; }
+            ensure_node_system_hygiene() { :; }
+            _mesh_resolve_adshield_confdirs() { echo "$_tmf/no_ad"; }
+            has_local_modem_hw() { return 1; }
+            _mesh_write_public_tmp_safe() { printf '%s\n' "$1" > "$NODE_SVC_MODE_FILE"; }
+            _mesh_write_run_file() { printf '%s\n' "$2" > "$1"; }
+            with_dnsmasq_lock() { "$@"; }
+            eval "$(sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$_am")"
+            _mesh_uci_get_committed() {
+                case "$1.$2" in
+                    doanduy_mesh.mesh.enabled|doanduy_mesh.mesh.donor_uplink|doanduy_mesh.mesh.temp_master_active) echo "1" ;;
+                    doanduy_mesh.mesh.mode) echo "node" ;;
+                    doanduy_mesh.mesh.orig_master_bssid|doanduy_mesh.mesh.last_master_bssid) echo "DE:D8:7C:54:8C:D8" ;;
+                    network.lan.ipaddr) echo "192.168.1.1" ;;
+                    wireless.mesh_sta.ssid) echo "DOANDUY_MESH" ;;
+                    wireless.mesh_sta.bssid) echo "DE:D8:7C:54:8C:D8" ;;
+                    *) echo "" ;;
+                esac
+            }
+            _mesh_uci_apply_isolated() { echo "UCI:$1:$(tr '\n' ';' < "$2")" >> "$_tmf/uci_ops.log"; return 0; }
+            log_mesh() { :; }
+            for _fn in sync_node_services apply_node_role; do
+                sed -n "/^${_fn}() {\$/,/^}\$/p" "$_am" | sed -e "s|/etc/init.d/doanduy_mwan|$_tmf/bin/mock_mwan_init|g" -e "s|/usr/bin/doanduy_mwan|$_tmf/bin/mock_mwan_bin|g" -e "s|/etc/init.d/|$_tmf/initd/|g" -e "s|/etc/config/adshield_status|$_tmf/etc/status|g" -e "s|/usr/bin/adshield|$_tmf/no_adshield|g" > "$_tmf/fn4_${_fn}.sh"
+                . "$_tmf/fn4_${_fn}.sh"
+            done
+            apply_node_role "DOANDUY_MESH" "36" "DE:D8:7C:54:8C:D8" "radio1" "1"
+        ) || _f4_rc=$?
+        [ "$_f4_rc" -eq 1 ]
+        grep -qx 'dm:stop' "$_tmf/dm.log"
+        grep -qx 'dm:disable' "$_tmf/dm.log"
+        grep -qx 'dm:enable' "$_tmf/dm.log"
+        grep -qx 'dm:start' "$_tmf/dm.log"
+        [ ! -f "$_tmf/paused" ]
+        [ ! -f "$_tmf/svc_mode" ]
+        [ ! -f "$_tmf/saved_svc" ]
+        grep -qx 'adshield=1' "$_tmf/saved_svc.adshield_restore"
+        [ -f "$_tmf/run/tm_flag" ]
+        [ ! -s "$_tmf/mwan.log" ]
+        # Part 5 (R13 / P1.2): Late _mesh_wops_commit failure in apply_node_role with stateful UCI mock
+        # -> rc=1, delayed worker NOT spawned, role epoch bumped twice (entry + rollback), network.mesh_uplink absent,
+        # network.lan.ipaddr=192.168.1.1, get_active_role=controller, .adshield_restore restored, mwan.log empty,
+        # TEMP_MASTER_FLAG + temp_master_active=1 kept!
+        _tm5="$_tmf/part5"
+        mkdir -p "$_tm5/cfg" "$_tm5/run" "$_tm5/lock" "$_tm5/etc" "$_tm5/bin" "$_tm5/initd"
+        printf 'DE:D8:7C:54:8C:D8|0\n' > "$_tm5/run/tm_flag"
+        printf 'adshield=1\n' > "$_tm5/saved_svc.adshield_restore"
+        printf '0\n' > "$_tm5/etc/status"
+        printf '#!/bin/sh\nexit 0\n' > "$_tm5/initd/dnsmasq"
+        chmod +x "$_tm5/initd/dnsmasq"
+        printf 'lan.ipaddr=192.168.1.1\nlan.netmask=255.255.255.0\n' > "$_tm5/cfg/network"
+        : > "$_tm5/cfg/dhcp"; : > "$_tm5/cfg/firewall"; : > "$_tm5/cfg/dropbear"
+        printf 'mesh_backhaul_ap=wifi-iface\nmesh_backhaul_ap.disabled=0\n' > "$_tm5/cfg/wireless"
+        printf 'mesh.enabled=1\nmesh.mode=node\nmesh.donor_uplink=1\nmesh.temp_master_active=1\nmesh.orig_master_bssid=DE:D8:7C:54:8C:D8\nmesh.last_master_bssid=DE:D8:7C:54:8C:D8\n' > "$_tm5/cfg/doanduy_mesh"
+        cat > "$_tm5/bin/uci" <<UCI5EOF
+#!/bin/sh
+[ "\$1" = "-q" ] && shift
+[ "\$1" = "get" ] && shift
+_k="\$1"
+_p="\${_k%%.*}"
+_r="\${_k#*.}"
+[ -f "$_tm5/cfg/\$_p" ] || exit 1
+_v=\$(awk -F= -v k="\$_r" '\$1==k { sub(/^[^=]*=/, ""); print; f=1 } END { if (!f) exit 1 }' "$_tm5/cfg/\$_p") || exit 1
+printf '%s\n' "\$_v"
+UCI5EOF
+        chmod +x "$_tm5/bin/uci"
+        : > "$_tm5/worker.log"; : > "$_tm5/epoch.log"; : > "$_tm5/mwan.log"
+        printf '1\n' > "$_tm5/ep_seq"
+        _f5_rc=0
+        (
+            set +u
+            PATH="$_tm5/bin:$PATH"
+            _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+            MESH_UCI="doanduy_mesh"; DOANDUY_MESH_TEST_SKIP_KERNEL=1
+            ACTION_EPOCH_FILE="$_tm5/run/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+            NODE_WORKER_EPOCH_FILE="$_tm5/run/auto_mesh_epoch"
+            TEMP_MASTER_FLAG="$_tm5/run/tm_flag"
+            IDLE_FLAG_FILE="$_tm5/no_idle"
+            WIRED_WAN_MARKER="$_tm5/no_wwan"
+            FLAT_L2_NODE_TUN="dd_l2_tun_none"
+            NODE_SVC_STATE_FILE="$_tm5/saved_svc"
+            NODE_PAUSED_FLAG="$_tm5/paused"
+            NODE_SVC_MODE_FILE="$_tm5/svc_mode"
+            NODE_SVC_L3_PENDING="$_tm5/l3_pend"
+            ONBOARD_GW_FILE="$_tm5/no_ogw"
+            DOANDUY_ADSHIELD_INTENT_LOCK="$_tm5/lock/intent.lock"
+            ADSHIELD_INTENT_LOCK="$_tm5/lock/intent.lock"
+            CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; CFG_NODE_IP="192.168.1.14"; DEFAULT_NODE_IP="192.168.1.14"; CFG_DONOR_UPLINK=1; CFG_MODE="node"; CFG_ENABLED="1"
+            is_r1_lan_tunnel_active() { return 1; }
+            _bump_role_epoch() { _s=$(cat "$_tm5/ep_seq"); _s=$((_s + 1)); echo "$_s" > "$_tm5/ep_seq"; echo "$_s" >> "$_tm5/epoch.log"; echo "$_s"; }
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; CFG_ALWAYS_ON=0; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; }
+            ensure_mesh_uci() { :; }
+            clear_mesh_mgmt_aliases() { :; }
+            _get_lan_l3_device() { echo br-lan; }
+            _mesh_sync_ctrl_marp() { :; }
+            set_bridge_stp_prio() { :; }
+            radio_supports_channel() { return 0; }
+            get_best_mesh_radio() { echo radio1; }
+            get_upstream_gateway() { echo 192.168.1.1; }
+            _mesh_should_use_flat_l2() { return 0; }
+            _mesh_is_l2_mode_active() { return 1; }
+            pick_free_node_ip() { echo 192.168.1.14; }
+            _mesh_mono_uptime_int() { echo 100; }
+            _mesh_wops_begin() { echo "$_tm5/wops"; : > "$_tm5/wops"; }
+            _mesh_wops_emit() { echo "$1" >> "$_tm5/wops"; }
+            _mesh_wops_commit() { return 1; }
+            has_existing_active_sta() { return 1; }
+            is_key_rotation_acknowledged() { return 1; }
+            heal_invalid_radio_channels() { echo 0; }
+            maximize_mesh_radio_perf() { echo 0; }
+            maximize_all_5g_radios() { echo 0; }
+            isolate_nss_offload_sta_radio() { echo 0; }
+            configure_roaming_on_user_aps() { echo 0; }
+            optimize_2g_channel() { echo 0; }
+            ping() { return 0; }
+            optimize_hw_offload() { :; }
+            ensure_node_system_hygiene() { :; }
+            _mesh_resolve_adshield_confdirs() { echo "$_tm5/no_ad"; }
+            has_local_modem_hw() { return 1; }
+            _mesh_write_public_tmp_safe() { printf '%s\n' "$1" > "$NODE_SVC_MODE_FILE"; }
+            _mesh_write_run_file() { printf '%s\n' "$2" > "$1"; }
+            _spawn_delayed_node_net_worker() { echo "WORKER:$*" >> "$_tm5/worker.log"; }
+            fetch_http_fast() { echo ""; }
+            with_dnsmasq_lock() { "$@"; }
+            eval "$(sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$_am")"
+            _mesh_uci_get_committed() {
+                local _p="$1" _r="$2"
+                [ -f "$_tm5/cfg/$_p" ] || return 1
+                awk -F= -v k="$_r" '$1==k { sub(/^[^=]*=/, ""); print; f=1 } END { if (!f) exit 1 }' "$_tm5/cfg/$_p"
+            }
+            _mesh_uci_opt_confirmed_absent() {
+                [ -z "$(_mesh_uci_get_committed "$1" "$2" 2>/dev/null)" ]
+            }
+            _mesh_uci_apply_isolated() {
+                local _p="$1" _f="$2" _st="" _op="" _rest="" _k="" _v=""
+                _st="$_tm5/cfg/$_p"
+                [ -f "$_st" ] || : > "$_st"
+                while IFS=' ' read -r _op _rest; do
+                    [ -n "$_op" ] || continue
+                    case "$_op" in
+                        delete)
+                            _k="$_rest"
+                            awk -F= -v k="$_k" '$1!=k && index($1, k ".")!=1' "$_st" > "$_st.tmp" && mv -f "$_st.tmp" "$_st"
+                            ;;
+                        set)
+                            _k="${_rest%%=*}"; _v="${_rest#*=}"
+                            awk -F= -v k="$_k" '$1!=k' "$_st" > "$_st.tmp" && printf '%s=%s\n' "$_k" "$_v" >> "$_st.tmp" && mv -f "$_st.tmp" "$_st"
+                            ;;
+                        add_list)
+                            _k="${_rest%%=*}"; _v="${_rest#*=}"
+                            awk -F= -v k="$_k" -v v="$_v" 'BEGIN{f=0} $1==k{sub(/^[^=]*=/,""); print k "=" $0 " " v; f=1; next} {print} END{if(!f) print k "=" v}' "$_st" > "$_st.tmp" && mv -f "$_st.tmp" "$_st"
+                            ;;
+                    esac
+                done < "$_f"
+                return 0
+            }
+            log_mesh() { :; }
+            for _fn in get_active_role record_pre_mesh_lan sync_node_services apply_node_role; do
+                sed -n "/^${_fn}() {\$/,/^}\$/p" "$_am" | sed -e "s|/etc/init.d/doanduy_mwan|$_tmf/bin/mock_mwan_init|g" -e "s|/usr/bin/doanduy_mwan|$_tmf/bin/mock_mwan_bin|g" -e "s|/etc/init.d/|$_tm5/initd/|g" -e "s|/etc/config/adshield_status|$_tm5/etc/status|g" -e "s|/usr/bin/adshield|$_tm5/no_adshield|g" > "$_tm5/fn5_${_fn}.sh"
+                . "$_tm5/fn5_${_fn}.sh"
+            done
+            apply_node_role "DOANDUY_MESH" "36" "DE:D8:7C:54:8C:D8" "radio1" "1"
+        ) || _f5_rc=$?
+        [ "$_f5_rc" -eq 1 ]
+        [ ! -s "$_tm5/worker.log" ]
+        [ "$(wc -l < "$_tm5/epoch.log" | tr -d ' ')" -eq 2 ]
+        { _ng_rc=0; grep -q '^mesh_uplink=' "$_tm5/cfg/network" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+        grep -qx 'lan.ipaddr=192.168.1.1' "$_tm5/cfg/network"
+        _gar5=$(
+            PATH="$_tm5/bin:$PATH"; MESH_UCI="doanduy_mesh"; IDLE_FLAG_FILE="$_tm5/no_idle"; WIRED_WAN_MARKER="$_tm5/no_wwan"; FLAT_L2_NODE_TUN="dd_l2_tun_none"
+            get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; }
+            _mesh_is_l2_mode_active() { return 1; }
+            . "$_tm5/fn5_get_active_role.sh"
+            get_active_role
+        )
+        [ "$_gar5" = "controller" ]
+        [ ! -f "$_tm5/saved_svc" ]
+        grep -qx 'adshield=1' "$_tm5/saved_svc.adshield_restore"
+        [ ! -s "$_tm5/mwan.log" ]
+        [ -f "$_tm5/run/tm_flag" ]
+        grep -qx 'mesh.temp_master_active=1' "$_tm5/cfg/doanduy_mesh"
+        # Part 6 (R14/R15/R16/R17/R18: P1.1-P1.4, anon AP shift, L3->L2 FW rollback, FW rc=3, FW reload fail + recovery reload, Wi-Fi reload fail + sync recovery):
+        for _p6_case in 6a 6b 6c 6c_anon 6c_anon_shift 6d_net 6d_dhcp 6e 6f_fw 6g_fw_rc3 6h_fw_reload_fail 6i_wifi_reload_fail; do
+            _tm6="$_tmf/part6_${_p6_case}"
+            mkdir -p "$_tm6/cfg" "$_tm6/run" "$_tm6/lock" "$_tm6/etc" "$_tm6/bin" "$_tm6/initd"
+            : > "$_tm6/mwan.log"
+            printf '#!/bin/sh\necho "MWAN_INIT:$*" >> "%s/mwan.log"\nexit 0\n' "$_tm6" > "$_tm6/bin/mock_mwan_init"
+            printf '#!/bin/sh\necho "MWAN_BIN:$*" >> "%s/mwan.log"\nexit 0\n' "$_tm6" > "$_tm6/bin/mock_mwan_bin"
+            chmod +x "$_tm6/bin/mock_mwan_init" "$_tm6/bin/mock_mwan_bin"
+            printf 'DE:D8:7C:54:8C:D8|0\n' > "$_tm6/run/tm_flag"
+            printf 'adshield=1\n' > "$_tm6/saved_svc.adshield_restore"
+            printf '0\n' > "$_tm6/etc/status"
+            printf '#!/bin/sh\nexit 0\n' > "$_tm6/initd/dnsmasq"
+            chmod +x "$_tm6/initd/dnsmasq"
+            if [ "$_p6_case" = "6h_fw_reload_fail" ]; then
+                printf '#!/bin/sh\necho "fw:$1" >> "%s/fw_reload.log"\ncnt=$(wc -l < "%s/fw_reload.log" | tr -d " ")\n[ "$cnt" -eq 1 ] && exit 1\nexit 0\n' "$_tm6" "$_tm6" > "$_tm6/initd/firewall"
+                chmod +x "$_tm6/initd/firewall"
+            fi
+            if [ "$_p6_case" = "6d_net" ]; then
+                printf 'lan.ipaddr=192.168.1.1\nlan.netmask=255.255.255.0\nlan_rescue=interface\nlan_rescue.device=br-lan\nlan_rescue.proto=static\nlan_rescue.ipaddr=192.168.1.254\nlan_rescue.netmask=255.255.255.0\nlan_rescue.force_link=1\n' > "$_tm6/cfg/network"
+            else
+                printf 'lan.ipaddr=192.168.1.1\nlan.netmask=255.255.255.0\n' > "$_tm6/cfg/network"
+            fi
+            if [ "$_p6_case" = "6a" ] || [ "$_p6_case" = "6d_dhcp" ]; then
+                printf 'lan.ignore=1\nlan.leasetime=12h\n' > "$_tm6/cfg/dhcp"
+            else
+                : > "$_tm6/cfg/dhcp"
+            fi
+            if [ "$_p6_case" = "6f_fw" ] || [ "$_p6_case" = "6g_fw_rc3" ] || [ "$_p6_case" = "6h_fw_reload_fail" ]; then
+                printf 'mesh_uplink_zone=zone\nmesh_uplink_zone.name=mesh_uplink\nmesh_uplink_zone.network=mesh_uplink\nmesh_uplink_zone.input=REJECT\nmesh_uplink_zone.output=ACCEPT\nmesh_uplink_zone.forward=ACCEPT\nmesh_uplink_zone.masq=1\nmesh_lan_to_uplink=forwarding\nmesh_lan_to_uplink.src=lan\nmesh_lan_to_uplink.dest=mesh_uplink\nmesh_uplink_to_lan=forwarding\nmesh_uplink_to_lan.src=mesh_uplink\nmesh_uplink_to_lan.dest=lan\nmesh_voice_dnat=redirect\nmesh_voice_dnat.src=lan\nmesh_voice_dnat.dest=mesh_uplink\nmesh_voice_dnat.dest_ip=192.168.1.1\nmesh_voice_dnat.target=DNAT\n' > "$_tm6/cfg/firewall"
+            else
+                : > "$_tm6/cfg/firewall"
+            fi
+            : > "$_tm6/cfg/dropbear"
+            if [ "$_p6_case" = "6c" ]; then
+                printf 'radio1=wifi-device\nradio1.type=mac80211\nmesh_backhaul_ap=wifi-iface\nmesh_backhaul_ap.disabled=0\ndefault_radio1=wifi-iface\ndefault_radio1.device=radio1\ndefault_radio1.mode=ap\ndefault_radio1.encryption=psk2\ndefault_radio1.ieee80211r=0\n' > "$_tm6/cfg/wireless"
+            elif [ "$_p6_case" = "6c_anon" ]; then
+                printf 'radio1=wifi-device\nradio1.type=mac80211\nmesh_backhaul_ap=wifi-iface\nmesh_backhaul_ap.disabled=0\n@wifi-iface[0]=wifi-iface\n@wifi-iface[0].device=radio1\n@wifi-iface[0].mode=ap\n@wifi-iface[0].encryption=psk2\n@wifi-iface[0].ieee80211r=0\n' > "$_tm6/cfg/wireless"
+            elif [ "$_p6_case" = "6c_anon_shift" ]; then
+                printf 'radio1=wifi-device\nradio1.type=mac80211\n@wifi-iface[0]=wifi-iface\n@wifi-iface[0].device=radio1\n@wifi-iface[0].mode=sta\n@wifi-iface[0].ssid=MESH_BH\n@wifi-iface[1]=wifi-iface\n@wifi-iface[1].device=radio1\n@wifi-iface[1].mode=ap\n@wifi-iface[1].encryption=psk2\n@wifi-iface[1].ieee80211r=0\n' > "$_tm6/cfg/wireless"
+            else
+                printf 'mesh_backhaul_ap=wifi-iface\nmesh_backhaul_ap.disabled=0\n' > "$_tm6/cfg/wireless"
+            fi
+            if [ "$_p6_case" = "6e" ]; then
+                printf 'existing_ap|ieee80211r|0|1\n' > "$_tm6/roam_snap"
+            fi
+            printf 'mesh.enabled=1\nmesh.mode=node\nmesh.donor_uplink=1\nmesh.temp_master_active=1\nmesh.orig_master_bssid=DE:D8:7C:54:8C:D8\nmesh.last_master_bssid=DE:D8:7C:54:8C:D8\n' > "$_tm6/cfg/doanduy_mesh"
+            cat > "$_tm6/bin/uci" <<UCI6EOF
+#!/bin/sh
+_cfgdir="$_tm6/cfg"
+while [ "\$#" -gt 0 ]; do
+    case "\$1" in
+        -c) _cfgdir="\$2"; shift 2 ;;
+        -t) shift 2 ;;
+        -q) shift ;;
+        *) break ;;
+    esac
+done
+if [ "\$1" = "show" ] && [ -n "\$2" ]; then
+    _arg="\$2"
+    case "\$_arg" in
+        *.*) _p="\${_arg%%.*}"; _sec="\${_arg#*.}" ;;
+        *) _p="\$_arg"; _sec="" ;;
+    esac
+    [ -f "\$_cfgdir/\$_p" ] || exit 1
+    if grep -q '^config ' "\$_cfgdir/\$_p" 2>/dev/null; then
+        awk -v p="\$_p" -v target="\$_sec" '
+            /^[ \t]*config[ \t]+/ {
+                t=\$2; s=\$3; gsub(/[\047"]/, "", s)
+                if (s == "") { c=idx[t]+0; idx[t]=c+1; s="@" t "[" c "]" }
+                cur=s
+                if (target == "" || cur == target) { print p "." cur "=" t; f=1 }
+                next
+            }
+            /^[ \t]*option[ \t]+/ {
+                k=\$2; v=\$0; sub(/^[ \t]*option[ \t]+[^ \t]+[ \t]+/, "", v); gsub(/^\047|\047$/, "", v)
+                if (target == "" || cur == target) { print p "." cur "." k "=\047" v "\047"; f=1 }
+                next
+            }
+            END { if (target != "" && !f) exit 1 }
+        ' "\$_cfgdir/\$_p"
+        exit \$?
+    fi
+    if [ -n "\$_sec" ]; then
+        awk -v p="\$_p" -v s="\$_sec" 'index(\$0, s "=") == 1 || index(\$0, s ".") == 1 { print p "." \$0; f=1 } END { if (!f) exit 1 }' "\$_cfgdir/\$_p"
+        exit \$?
+    fi
+    awk -v p="\$_p" '{ print p "." \$0 }' "\$_cfgdir/\$_p"
+    exit 0
+fi
+[ "\$1" = "get" ] && shift
+_k="\$1"; _p="\${_k%%.*}"; _r="\${_k#*.}"
+[ -f "\$_cfgdir/\$_p" ] || exit 1
+_v=\$(awk -F= -v k="\$_r" '\$1==k { sub(/^[^=]*=/, ""); print; f=1 } END { if (!f) exit 1 }' "\$_cfgdir/\$_p") || exit 1
+printf '%s\n' "\$_v"
+UCI6EOF
+            chmod +x "$_tm6/bin/uci"
+            printf '1\n' > "$_tm6/ep_seq"
+            : > "$_tm6/net_apply_cnt"
+            : > "$_tm6/dhcp_apply_cnt"
+            _f6_rc=0
+            (
+                set +u
+                PATH="$_tm6/bin:$PATH"
+                _DD_SECRET_TMPS=""; WIFI_HELPER="/nonexistent"
+                MESH_UCI="doanduy_mesh"
+                if [ "$_p6_case" = "6h_fw_reload_fail" ]; then
+                    DOANDUY_MESH_TEST_SKIP_KERNEL=""
+                else
+                    DOANDUY_MESH_TEST_SKIP_KERNEL=1
+                fi
+                ACTION_EPOCH_FILE="$_tm6/run/act_ep"; echo 1 > "$ACTION_EPOCH_FILE"
+                NODE_WORKER_EPOCH_FILE="$_tm6/run/auto_mesh_epoch"
+                TEMP_MASTER_FLAG="$_tm6/run/tm_flag"
+                IDLE_FLAG_FILE="$_tm6/no_idle"; WIRED_WAN_MARKER="$_tm6/no_wwan"; FLAT_L2_NODE_TUN="dd_l2_tun_none"
+                AP_ROAM_SNAP_FILE="$_tm6/roam_snap"
+                NODE_SVC_STATE_FILE="$_tm6/saved_svc"; NODE_PAUSED_FLAG="$_tm6/paused"; NODE_SVC_MODE_FILE="$_tm6/svc_mode"; NODE_SVC_L3_PENDING="$_tm6/l3_pend"
+                ONBOARD_GW_FILE="$_tm6/no_ogw"
+                DOANDUY_ADSHIELD_INTENT_LOCK="$_tm6/lock/intent.lock"; ADSHIELD_INTENT_LOCK="$_tm6/lock/intent.lock"
+                CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; CFG_NODE_IP="192.168.1.14"; DEFAULT_NODE_IP="192.168.1.14"; CFG_DONOR_UPLINK=1; CFG_MODE="node"; CFG_ENABLED="1"
+                is_r1_lan_tunnel_active() { return 1; }
+                _bump_role_epoch() { _s=$(cat "$_tm6/ep_seq"); _s=$((_s + 1)); echo "$_s" > "$_tm6/ep_seq"; echo "$_s"; }
+                get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; CFG_ALWAYS_ON=0; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="TestStrongKey#2026"; }
+                ensure_mesh_uci() { :; }
+                clear_mesh_mgmt_aliases() { :; }
+                _get_lan_l3_device() { echo br-lan; }
+                _mesh_sync_ctrl_marp() { :; }
+                _mesh_teardown_ctrl_donor_peers() { echo "TEARDOWN_DONOR" >> "$_tm6/mwan.log"; }
+                set_bridge_stp_prio() { :; }
+                radio_supports_channel() { return 0; }
+                get_best_mesh_radio() { echo radio1; }
+                get_upstream_gateway() { echo 192.168.1.1; }
+                _mesh_is_l2_mode_active() { return 1; }
+                if [ "$_p6_case" = "6a" ] || [ "$_p6_case" = "6d_dhcp" ] || [ "$_p6_case" = "6h_fw_reload_fail" ]; then
+                    _mesh_should_use_flat_l2() { return 1; }
+                else
+                    _mesh_should_use_flat_l2() { return 0; }
+                fi
+                pick_free_node_ip() { echo 192.168.1.14; }
+                _mesh_mono_uptime_int() { echo 100; }
+                _mesh_wops_begin() { echo "$_tm6/wops"; : > "$_tm6/wops"; }
+                _mesh_wops_emit() { echo "$1" >> "$_tm6/wops"; }
+                _mesh_wops_commit() {
+                    if [ "$_p6_case" = "6c" ] || [ "$_p6_case" = "6c_anon" ] || [ "$_p6_case" = "6c_anon_shift" ]; then
+                        _mesh_uci_apply_isolated wireless "$1" || true
+                        if [ "$_p6_case" = "6c_anon_shift" ]; then
+                            # Simulate anonymous index shift: @wifi-iface[0] removed, @wifi-iface[1] shifted down to @wifi-iface[0]
+                            awk '!/^@wifi-iface\[0\][=.]/' "$_tm6/cfg/wireless" | sed 's/@wifi-iface\[1\]/@wifi-iface[0]/g' > "$_tm6/cfg/wireless.shf" && mv -f "$_tm6/cfg/wireless.shf" "$_tm6/cfg/wireless"
+                        fi
+                        rm -f "$1" 2>/dev/null || true
+                        return 3
+                    fi
+                    if [ "$_p6_case" = "6h_fw_reload_fail" ] || [ "$_p6_case" = "6i_wifi_reload_fail" ]; then
+                        _mesh_uci_apply_isolated wireless "$1" || true
+                        rm -f "$1" 2>/dev/null || true
+                        return 0
+                    fi
+                    return 1
+                }
+                if [ "$_p6_case" = "6c_anon" ]; then
+                    doanduy_uci_read_committed() {
+                        _dp="$1"; _dout="$2"
+                        [ "$_dp" = "wireless" ] || return 1
+                        cat > "$_dout" <<'WRA6EOF'
+config wifi-device 'radio1'
+	option type 'mac80211'
+
+config wifi-iface 'mesh_backhaul_ap'
+	option disabled '0'
+
+config wifi-iface
+	option device 'radio1'
+	option mode 'ap'
+	option encryption 'psk2'
+	option ieee80211r '0'
+WRA6EOF
+                        return 0
+                    }
+                fi
+                if [ "$_p6_case" = "6e" ]; then
+                    mktemp() {
+                        case "$*" in *dd_mesh_anroam*) return 1 ;; esac
+                        command mktemp "$@"
+                    }
+                fi
+                has_existing_active_sta() { return 1; }
+                is_key_rotation_acknowledged() { return 1; }
+                _is_uci_bool_true() { [ "$1" = "1" ] || [ "$1" = "true" ] || [ "$1" = "yes" ]; }
+                heal_invalid_radio_channels() { echo 0; }
+                maximize_mesh_radio_perf() { echo 0; }
+                maximize_all_5g_radios() { echo 0; }
+                isolate_nss_offload_sta_radio() { echo 0; }
+                if [ "$_p6_case" != "6c" ] && [ "$_p6_case" != "6c_anon" ] && [ "$_p6_case" != "6c_anon_shift" ]; then
+                    configure_roaming_on_user_aps() { echo 0; }
+                fi
+                optimize_2g_channel() { echo 0; }
+                ping() { return 0; }
+                optimize_hw_offload() { :; }
+                ensure_node_system_hygiene() { :; }
+                safe_wifi_reload() { return 0; }
+                safe_wifi_reload_sync() {
+                    if [ "$_p6_case" = "6i_wifi_reload_fail" ]; then
+                        echo "wreload" >> "$_tm6/wreload.log"
+                        [ "$(wc -l < "$_tm6/wreload.log" | tr -d ' ')" -eq 1 ] && return 1
+                    fi
+                    return 0
+                }
+                _mesh_resolve_adshield_confdirs() { echo "$_tm6/no_ad"; }
+                has_local_modem_hw() { return 1; }
+                _mesh_write_public_tmp_safe() { printf '%s\n' "$1" > "$NODE_SVC_MODE_FILE"; }
+                _mesh_write_run_file() { printf '%s\n' "$2" > "$1"; }
+                _spawn_delayed_node_net_worker() { :; }
+                fetch_http_fast() { echo ""; }
+                _record_pre_mesh_dhcp_snapshot() {
+                    _dops6=$(mktemp "$_tm6/dsnp.XXXXXX")
+                    printf 'set mesh.pre_mesh_dhcp_saved=1\nset mesh.pre_mesh_dhcp_ignore=1\n' > "$_dops6"
+                    _mesh_uci_apply_isolated "$MESH_UCI" "$_dops6"
+                    rm -f "$_dops6"
+                }
+                # 6a exercises REAL subshell FD-7 boundary!
+                with_dnsmasq_lock() { ( "$@" ); }
+                eval "$(sed -n '/^_with_adshield_intent_lock() {$/,/^}$/p' "$_am")"
+                _mesh_uci_get_committed() {
+                    local _p="$1" _r="$2"
+                    [ -f "$_tm6/cfg/$_p" ] || return 1
+                    awk -F= -v k="$_r" '$1==k { sub(/^[^=]*=/, ""); print; f=1 } END { if (!f) exit 1 }' "$_tm6/cfg/$_p"
+                }
+                _mesh_uci_opt_confirmed_absent() {
+                    [ -z "$(_mesh_uci_get_committed "$1" "$2" 2>/dev/null)" ]
+                }
+                _mesh_uci_apply_isolated() {
+                    local _p="$1" _f="$2" _st="" _op="" _rest="" _k="" _v="" _nc=0 _dc=0 _ret=0
+                    if [ "$_p6_case" = "6a" ] && [ "$_p" = "dhcp" ]; then
+                        return 1
+                    fi
+                    if [ "$_p6_case" = "6b" ] && [ "$_p" = "network" ]; then
+                        _nc=$(cat "$_tm6/net_apply_cnt" 2>/dev/null || echo 0)
+                        _nc=$((_nc + 1))
+                        echo "$_nc" > "$_tm6/net_apply_cnt"
+                        [ "$_nc" -ge 2 ] && return 1
+                    fi
+                    if [ "$_p6_case" = "6d_net" ] && [ "$_p" = "network" ]; then
+                        _nc=$(cat "$_tm6/net_apply_cnt" 2>/dev/null || echo 0)
+                        _nc=$((_nc + 1))
+                        echo "$_nc" > "$_tm6/net_apply_cnt"
+                        [ "$_nc" -eq 1 ] && _ret=3
+                    fi
+                    if [ "$_p6_case" = "6d_dhcp" ] && [ "$_p" = "dhcp" ]; then
+                        _dc=$(cat "$_tm6/dhcp_apply_cnt" 2>/dev/null || echo 0)
+                        _dc=$((_dc + 1))
+                        echo "$_dc" > "$_tm6/dhcp_apply_cnt"
+                        [ "$_dc" -eq 1 ] && _ret=4
+                    fi
+                    if [ "$_p6_case" = "6g_fw_rc3" ] && [ "$_p" = "firewall" ]; then
+                        return 3
+                    fi
+                    _st="$_tm6/cfg/$_p"
+                    [ -f "$_st" ] || : > "$_st"
+                    while IFS=' ' read -r _op _rest; do
+                        [ -n "$_op" ] || continue
+                        case "$_op" in
+                            delete)
+                                _k="$_rest"
+                                awk -F= -v k="$_k" '$1!=k && index($1, k ".")!=1' "$_st" > "$_st.tmp" && mv -f "$_st.tmp" "$_st"
+                                ;;
+                            set)
+                                _k="${_rest%%=*}"; _v="${_rest#*=}"
+                                awk -F= -v k="$_k" '$1!=k' "$_st" > "$_st.tmp" && printf '%s=%s\n' "$_k" "$_v" >> "$_st.tmp" && mv -f "$_st.tmp" "$_st"
+                                ;;
+                            add_list)
+                                _k="${_rest%%=*}"; _v="${_rest#*=}"
+                                awk -F= -v k="$_k" -v v="$_v" 'BEGIN{f=0} $1==k{sub(/^[^=]*=/,""); print k "=" $0 " " v; f=1; next} {print} END{if(!f) print k "=" v}' "$_st" > "$_st.tmp" && mv -f "$_st.tmp" "$_st"
+                                ;;
+                        esac
+                    done < "$_f"
+                    return "$_ret"
+                }
+                log_mesh() { :; }
+                for _fn in get_active_role record_pre_mesh_lan sync_node_services apply_node_role _record_ap_field_orig configure_roaming_on_user_aps _is_mesh_owned_lan_rescue; do
+                    if [ "$_p6_case" != "6c" ] && [ "$_p6_case" != "6c_anon" ] && [ "$_p6_case" != "6c_anon_shift" ] && { [ "$_fn" = "_record_ap_field_orig" ] || [ "$_fn" = "configure_roaming_on_user_aps" ]; }; then
+                        continue
+                    fi
+                    sed -n "/^${_fn}() {\$/,/^}\$/p" "$_am" | sed -e "s|/etc/init.d/doanduy_mwan|$_tm6/bin/mock_mwan_init|g" -e "s|/usr/bin/doanduy_mwan|$_tm6/bin/mock_mwan_bin|g" -e "s|/etc/init.d/|$_tm6/initd/|g" -e "s|/etc/config/adshield_status|$_tm6/etc/status|g" -e "s|/usr/bin/adshield|$_tm6/no_adshield|g" > "$_tm6/fn6_${_fn}.sh"
+                    . "$_tm6/fn6_${_fn}.sh"
+                done
+                apply_node_role "DOANDUY_MESH" "36" "DE:D8:7C:54:8C:D8" "radio1" "1"
+            ) || _f6_rc=$?
+            [ "$_f6_rc" -eq 1 ]
+            if [ "$_p6_case" = "6a" ]; then
+                { _ng_rc=0; grep -q '^mesh\.pre_mesh_dhcp_saved=' "$_tm6/cfg/doanduy_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+            elif [ "$_p6_case" = "6b" ]; then
+                grep -qx 'mesh.mesh_owned_lan=1' "$_tm6/cfg/doanduy_mesh"
+                grep -qx 'mesh.pre_mesh_lan_ip=192.168.1.1' "$_tm6/cfg/doanduy_mesh"
+            elif [ "$_p6_case" = "6c" ]; then
+                { _ng_rc=0; grep -q '^mesh_sta=' "$_tm6/cfg/wireless" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                grep -qx 'mesh_backhaul_ap=wifi-iface' "$_tm6/cfg/wireless"
+                grep -qx 'default_radio1.ieee80211r=0' "$_tm6/cfg/wireless"
+                for _ro in ft_over_ds ft_psk_generate_local mobility_domain disassoc_low_ack ieee80211k ieee80211v bss_transition ieee80211w; do
+                    { _ng_rc=0; grep -q "^default_radio1\.${_ro}=" "$_tm6/cfg/wireless" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                done
+                [ ! -e "$_tm6/roam_snap" ]
+                _gar6=$(
+                    PATH="$_tm6/bin:$PATH"; MESH_UCI="doanduy_mesh"; IDLE_FLAG_FILE="$_tm6/no_idle"; WIRED_WAN_MARKER="$_tm6/no_wwan"; FLAT_L2_NODE_TUN="dd_l2_tun_none"
+                    get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=node; }
+                    _mesh_is_l2_mode_active() { return 1; }
+                    . "$_tm6/fn6_get_active_role.sh"
+                    get_active_role
+                )
+                [ "$_gar6" = "controller" ]
+            elif [ "$_p6_case" = "6c_anon" ]; then
+                { _ng_rc=0; grep -q '^mesh_sta=' "$_tm6/cfg/wireless" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                grep -qx 'mesh_backhaul_ap=wifi-iface' "$_tm6/cfg/wireless"
+                grep -qxF '@wifi-iface[0]=wifi-iface' "$_tm6/cfg/wireless"
+                grep -qxF '@wifi-iface[0].ieee80211r=0' "$_tm6/cfg/wireless"
+                for _ro in ft_over_ds ft_psk_generate_local mobility_domain disassoc_low_ack ieee80211k ieee80211v bss_transition ieee80211w; do
+                    { _ng_rc=0; grep -qF "@wifi-iface[0].${_ro}=" "$_tm6/cfg/wireless" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                done
+                [ ! -e "$_tm6/roam_snap" ]
+            elif [ "$_p6_case" = "6c_anon_shift" ]; then
+                # After shift @wifi-iface[1]->@wifi-iface[0], rollback resolves @anon_ap#0 to shifted @wifi-iface[0] and restores ieee80211r=0
+                grep -qxF '@wifi-iface[0]=wifi-iface' "$_tm6/cfg/wireless"
+                grep -qxF '@wifi-iface[0].ieee80211r=0' "$_tm6/cfg/wireless"
+                for _ro in ft_over_ds ft_psk_generate_local mobility_domain disassoc_low_ack ieee80211k ieee80211v bss_transition ieee80211w; do
+                    { _ng_rc=0; grep -qF "@wifi-iface[0].${_ro}=" "$_tm6/cfg/wireless" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                done
+                [ ! -e "$_tm6/roam_snap" ]
+            elif [ "$_p6_case" = "6h_fw_reload_fail" ]; then
+                [ "$(wc -l < "$_tm6/fw_reload.log" | tr -d ' ')" -eq 2 ]
+                grep -qx 'mesh_uplink_zone.forward=ACCEPT' "$_tm6/cfg/firewall"
+                grep -qx 'mesh_voice_dnat.dest_ip=192.168.1.1' "$_tm6/cfg/firewall"
+                [ -f "$_tm6/run/tm_flag" ]
+                { _ng_rc=0; grep -qE 'TEARDOWN_DONOR|MWAN_(INIT|BIN):(stop|disable|cleanup)' "$_tm6/mwan.log" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+            elif [ "$_p6_case" = "6i_wifi_reload_fail" ]; then
+                [ "$(wc -l < "$_tm6/wreload.log" | tr -d ' ')" -eq 2 ]
+                { _ng_rc=0; grep -q '^mesh_sta=' "$_tm6/cfg/wireless" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                grep -qx 'mesh_backhaul_ap=wifi-iface' "$_tm6/cfg/wireless"
+                [ -f "$_tm6/run/tm_flag" ]
+                { _ng_rc=0; grep -qE 'TEARDOWN_DONOR|MWAN_(INIT|BIN):(stop|disable|cleanup)' "$_tm6/mwan.log" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+            elif [ "$_p6_case" = "6d_net" ]; then
+                [ "$(cat "$_tm6/net_apply_cnt" 2>/dev/null || echo 0)" -ge 2 ]
+                grep -qx 'lan_rescue.force_link=1' "$_tm6/cfg/network"
+                { _ng_rc=0; grep -q '^mesh_uplink=' "$_tm6/cfg/network" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                { _ng_rc=0; grep -q '^mesh\.mesh_owned_lan=' "$_tm6/cfg/doanduy_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+                _lr_rc=0
+                (
+                    _mesh_uci_get_committed() {
+                        local _p="$1" _r="$2"
+                        [ -f "$_tm6/cfg/$_p" ] || return 1
+                        awk -F= -v k="$_r" '$1==k { sub(/^[^=]*=/, ""); print; f=1 } END { if (!f) exit 1 }' "$_tm6/cfg/$_p"
+                    }
+                    _get_lan_l3_device() { echo br-lan; }
+                    . "$_tm6/fn6__is_mesh_owned_lan_rescue.sh"
+                    _is_mesh_owned_lan_rescue
+                ) || _lr_rc=$?
+                [ "$_lr_rc" -eq 0 ]
+            elif [ "$_p6_case" = "6d_dhcp" ]; then
+                [ "$(cat "$_tm6/dhcp_apply_cnt" 2>/dev/null || echo 0)" -ge 2 ]
+                grep -qx 'lan.ignore=1' "$_tm6/cfg/dhcp"
+                grep -qx 'lan.leasetime=12h' "$_tm6/cfg/dhcp"
+                { _ng_rc=0; grep -q '^mesh\.pre_mesh_dhcp_saved=' "$_tm6/cfg/doanduy_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+            elif [ "$_p6_case" = "6e" ]; then
+                grep -qx 'existing_ap|ieee80211r|0|1' "$_tm6/roam_snap"
+                [ ! -e "$_tm6/saved_svc" ]
+                [ ! -e "$_tm6/paused" ]
+                { _ng_rc=0; grep -q '^mesh_uplink=' "$_tm6/cfg/network" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+            elif [ "$_p6_case" = "6f_fw" ] || [ "$_p6_case" = "6g_fw_rc3" ]; then
+                grep -qx 'mesh_uplink_zone.forward=ACCEPT' "$_tm6/cfg/firewall"
+                grep -qx 'mesh_uplink_zone.masq=1' "$_tm6/cfg/firewall"
+                grep -qx 'mesh_lan_to_uplink.dest=mesh_uplink' "$_tm6/cfg/firewall"
+                grep -qx 'mesh_voice_dnat.dest_ip=192.168.1.1' "$_tm6/cfg/firewall"
+                { _ng_rc=0; grep -q '^mesh_uplink_allow_bh_gre=' "$_tm6/cfg/firewall" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+            fi
+        done
+    )
+
+    echo "[PASS] r273 controller/standalone guards, real barrier, FD-5 epoch gating, R6 epoch-fail & R7 promotion/recovery/wops gates"
+    # Verify Round-18 P1 #5 unconditionally (real OpenWrt combined named+anonymous @wifi-iface[N] index shift):
+    _j18=$(mktemp -d)
+    mkdir -p "$_j18/cfg" "$_j18/delta" "$_j18/bin"
+    cat > "$_j18/cfg/wireless" <<'W18EOF'
+config wifi-device 'radio1'
+	option type 'mac80211'
+
+config wifi-iface 'mesh_sta'
+	option device 'radio1'
+	option mode 'sta'
+
+config wifi-iface
+	option device 'radio1'
+	option mode 'ap'
+	option ieee80211r '1'
+W18EOF
+    cat > "$_j18/bin/uci" <<'U18EOF'
+#!/bin/sh
+_cdir=""; _tdir=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -c) _cdir="$2"; shift 2 ;;
+        -t) _tdir="$2"; shift 2 ;;
+        -q) shift ;;
+        *) break ;;
+    esac
+done
+_cmd="${1:-}"; shift || true
+_arg="${1:-}"
+_pkg="${_arg%%.*}"; _rest="${_arg#*.}"
+_f="${_cdir}/${_pkg}"
+[ -f "$_f" ] || exit 1
+case "$_cmd" in
+    delete)
+        awk -v target="$_rest" '
+            /^[ \t]*config[ \t]+/ {
+                s=$3; gsub(/[\047"]/, "", s)
+                skip = (s == target)
+            }
+            !skip { print }
+        ' "$_f" > "$_f.tmp" && mv -f "$_f.tmp" "$_f"
+        ;;
+    set|add_list|del_list)
+        exit 0
+        ;;
+    show)
+        awk -v p="$_pkg" '
+            /^[ \t]*config[ \t]+/ {
+                t=$2; s=$3; gsub(/[\047"]/, "", s)
+                c=idx[t]+0; idx[t]=c+1
+                if (s == "") cur="@" t "[" c "]"
+                else cur=s
+                print p "." cur "=" t
+                next
+            }
+            /^[ \t]*option[ \t]+/ {
+                k=$2; v=$0; sub(/^[ \t]*option[ \t]+[^ \t]+[ \t]+/, "", v); gsub(/^\047|\047$/, "", v)
+                print p "." cur "." k "=\047" v "\047"
+            }
+        ' "$_f"
+        ;;
+    *) exit 1 ;;
+esac
+U18EOF
+    chmod +x "$_j18/bin/uci"
+    printf 'delete mesh_sta\n' > "$_j18/base.ops"
+    printf '@anon_ap#0|ieee80211r|0\n' > "$_j18/ap_pre"
+    (
+        set -eu
+        PATH="$_j18/bin:$PATH"
+        _an_ap_pre_file="$_j18/ap_pre"
+        _AN_WRB_BASE="$_j18/base.ops"
+        _AN_WRB_PF_MARK="$_j18/pf.mark"
+        _mesh_uci_get_committed() { return 1; }
+        _fn_res=$(awk '/^\t_an_resolve_anon_ap_sec\(\) \{/,/^\t\}$/' "$_am")
+        _fn_pf=$(awk '/^\t_an_wireless_rb_preflight\(\) \{/,/^\t\}$/' "$_am")
+        eval "$_fn_res"
+        eval "$_fn_pf"
+        _an_wireless_rb_preflight "$_j18/cfg" "wireless" "$_j18/delta" "$_j18/out.ops"
+    )
+    [ -f "$_j18/pf.mark" ]
+    grep -qx 'delete mesh_sta' "$_j18/out.ops"
+    grep -qxF 'set @wifi-iface[0].ieee80211r=0' "$_j18/out.ops"
+    # Verify Round-19 P1 #3: _an_fw_l3_matches rejects missing GRE target=ACCEPT or missing DNAT target=DNAT
+    (
+        set -eu
+        dnat_tgt="192.168.1.1"; sub_lan_ip="192.168.1.14"; _n_underlay_ip="172.31.253.14"
+        eval "$(awk '/^\t_an_fw_l3_matches\(\) \{/,/^\t\}$/' "$_am")"
+        _mock_fw_val() {
+            case "$1" in
+                mesh_uplink_zone.name|mesh_uplink_zone.network|mesh_lan_to_uplink.dest|mesh_uplink_to_lan.src|mesh_uplink_allow_gw.src|mesh_uplink_deny_bh.src|mesh_uplink_allow_lan_mgmt.src|mesh_uplink_allow_gre.src|mesh_uplink_allow_lan_icmp.src|mesh_voice_dnat.dest) echo "mesh_uplink" ;;
+                mesh_uplink_zone.input|mesh_uplink_deny_bh.target) echo "REJECT" ;;
+                mesh_uplink_zone.output|mesh_uplink_zone.forward|mesh_uplink_allow_gw.target|mesh_uplink_allow_lan_mgmt.target|mesh_uplink_allow_gre.target|mesh_uplink_allow_lan_icmp.target) echo "ACCEPT" ;;
+                mesh_uplink_zone.masq|mesh_uplink_zone.mtu_fix) echo "1" ;;
+                mesh_uplink_zone.masq_dest) echo "!192.168.0.0/16 !10.0.0.0/8 !172.16.0.0/12" ;;
+                mesh_lan_to_uplink.src|mesh_uplink_to_lan.dest|mesh_voice_dnat.src) echo "lan" ;;
+                mesh_uplink_allow_gw.src_ip|mesh_voice_dnat.dest_ip) echo "$dnat_tgt" ;;
+                mesh_uplink_allow_gw.proto) echo "all" ;;
+                mesh_uplink_deny_bh.src_ip) echo "172.31.252.0/23 172.31.250.0/24" ;;
+                mesh_uplink_deny_bh.proto) echo "tcp icmp" ;;
+                mesh_uplink_allow_lan_mgmt.src_ip|mesh_uplink_allow_lan_icmp.src_ip) echo "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12" ;;
+                mesh_uplink_allow_lan_mgmt.proto) echo "tcp" ;;
+                mesh_uplink_allow_lan_mgmt.dest_port) echo "80 443 22" ;;
+                mesh_uplink_allow_gre.proto) echo "47" ;;
+                mesh_uplink_allow_lan_icmp.proto) echo "icmp" ;;
+                mesh_uplink_allow_lan_icmp.icmp_type) echo "echo-request" ;;
+                mesh_voice_dnat.proto) echo "udp" ;;
+                mesh_voice_dnat.src_dport|mesh_voice_dnat.dest_port) echo "8995" ;;
+                mesh_voice_dnat.src_dip) echo "$sub_lan_ip" ;;
+                mesh_voice_dnat.target) echo "DNAT" ;;
+                *) echo "" ;;
+            esac
+        }
+        _mesh_uci_get_committed() { _mock_fw_val "$2"; }
+        _an_fw_l3_matches
+        _mesh_uci_get_committed() { [ "$2" = "mesh_uplink_allow_gre.target" ] && return 1; _mock_fw_val "$2"; }
+        if _an_fw_l3_matches; then exit 1; fi
+        _mesh_uci_get_committed() { [ "$2" = "mesh_voice_dnat.target" ] && return 1; _mock_fw_val "$2"; }
+        if _an_fw_l3_matches; then exit 1; fi
+    )
+    # Verify _mesh_uci_opt_confirmed_absent fails closed on read/lock error (rc=2) and succeeds only on missing pkg (rc=1) or absent opt
+    (
+        PATH="$_j18/bin:$PATH"
+        _db_fn=$(mktemp)
+        sed -n '/^_mesh_uci_opt_confirmed_absent() {$/,/^}/p' "$_am" > "$_db_fn"
+        . "$_db_fn"
+        rm -f "$_db_fn"
+        doanduy_uci_read_committed() { return 2; }
+        if _mesh_uci_opt_confirmed_absent dropbear main.Interface; then exit 1; fi
+        doanduy_uci_read_committed() { return 1; }
+        _mesh_uci_opt_confirmed_absent dropbear main.Interface
+        doanduy_uci_read_committed() { printf "config dropbear 'main'\n\toption Port '22'\n" > "$2"; return 0; }
+        _mesh_uci_opt_confirmed_absent dropbear main.Interface
+        doanduy_uci_read_committed() { printf "config dropbear 'main'\n\toption Interface 'lan'\n" > "$2"; return 0; }
+        if _mesh_uci_opt_confirmed_absent dropbear main.Interface; then exit 1; fi
+    )
+    rm -rf "$_j18"
+    # Verify mesh_probe donor_rat / donor_auth signature parity with auto_mesh _mesh_donor_auth_sig
+    _mp_f="luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe"
+    grep -q 'ddmesh-donor-v1|' "$_mp_f"
+    grep -q 'd\.donor_rat' "$_mp_f"
+    grep -q 'd\.donor_auth' "$_mp_f"
+    grep -q 'donor_meta_mesh_donor_' "$_am"
+    _ds_tmp=$(mktemp)
+    sed -n '/^_mesh_donor_auth_sig() {$/,/^}/p' "$_am" > "$_ds_tmp"
+    _ds_out=$(. "$_ds_tmp"; _mesh_donor_auth_sig "TestKey123" "DOANDUY_MESH" "aa:bb:cc:dd:ee:11" "1700000100" "n1" "5g" "2")
+    rm -f "$_ds_tmp"
+    _ds_exp=$(printf 'ddmesh-donor-v1|%s|%s|%s|%s|%s|%s|%s' "TestKey123" "DOANDUY_MESH" "AA:BB:CC:DD:EE:11" "1700000100" "n1" "5g" "2" | sha256sum | awk '{print $1}')
+    [ "$_ds_out" = "$_ds_exp" ]
 )
