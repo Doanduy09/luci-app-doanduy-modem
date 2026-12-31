@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T02:02:54.025Z",
-      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
+      "verified_at": "2026-12-31T03:20:25.090Z",
+      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -38,7 +38,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/iface/99-zz-doanduy-hnat-guard": {
-          "sha256": "b14b97b1df30e49d88100c0105222d797924ab3e2bc404622f0376f26bcd4f30",
+          "sha256": "cc94dff073e7361e1ed1feec45a653545146744ca6ca9c598b2980ee5bc1d7ef",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/neigh/25-doanduy-access": {
@@ -90,7 +90,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
-          "sha256": "af7602d8f571b68c5ca0d96a61308078ddf7a239f927abec15d4d522e4785c9a",
+          "sha256": "7a345a9956cc1cd721280d20a7ab0eb45d46635a771f437245fc950dc5ba15bb",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
@@ -429,8 +429,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T02:02:59.100Z",
-      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
+      "verified_at": "2026-12-31T03:20:25.249Z",
+      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -452,7 +452,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "1f83a1df6faac2323c5d8309209e2ac725f7a08910c2461dc441d149c70a87e7",
+          "sha256": "6d1309dd22937fc1faecff26e996f14edb8d1ae2f2e3f65c32fe1690d8fe3c90",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh": {
@@ -488,7 +488,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/check-adshield-optimizer.sh": {
-          "sha256": "ffd8f0a674b20d146286a030b3931ddb82563a7e8305bbb5c7faadef98f0d2e2",
+          "sha256": "8c271c02b12eee7587dc061abe61ccad79cfbcb55887f859797093024538aec0",
           "mode": "100755"
         },
         "scenarios/05-adshield-optimizer/check.ps1": {
@@ -581,8 +581,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T02:02:59.797Z",
-      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
+      "verified_at": "2026-12-31T03:20:25.495Z",
+      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -2508,7 +2508,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "76f8aad1e44f98202fef6b5ba63ec496a1b53afcf7306edac430a0fd3386c9cd",
+          "sha256": "1366aec7cf282f73b910c0f6d29217d94bcf9e3e80209b3f435cf7396f51c2e1",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua": {
@@ -2528,7 +2528,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "51d020283bbdaebb707dcb3794f8b7e1052087fdb0d46b4481433a83feb21c18",
+          "sha256": "d9f35a6279c4a45cb432a969c9eb7ccbc38b55868c8a4a03cebb6f2093b9f41a",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -2541,8 +2541,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T02:03:00.031Z",
-      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
+      "verified_at": "2026-12-31T03:20:25.677Z",
+      "verified_on": "debian busybox ash 16/16 scenarios PASS + gpt-6.3-astra Round-6 GO (2026-12-31)",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -2568,15 +2568,15 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "76f8aad1e44f98202fef6b5ba63ec496a1b53afcf7306edac430a0fd3386c9cd",
+          "sha256": "1366aec7cf282f73b910c0f6d29217d94bcf9e3e80209b3f435cf7396f51c2e1",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "1f83a1df6faac2323c5d8309209e2ac725f7a08910c2461dc441d149c70a87e7",
+          "sha256": "6d1309dd22937fc1faecff26e996f14edb8d1ae2f2e3f65c32fe1690d8fe3c90",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "e702088b179f5065b588997c4b36bb9bd3155f3ac413052a9df59892b695da55",
+          "sha256": "b8a6b41beffe7b112f1fb8c104a4d676ae6a772ae6147bc35670756b7899f2db",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -2596,7 +2596,7 @@
           "mode": "100644"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "442ea3ed48c5f8d06518feaccb3a64f788e80d5c9a77ae92e279571708f59f8b",
+          "sha256": "a3366b65b98f0675b32115e5e80c9cbb0f42d4704ff52d956b2f0006ad877720",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

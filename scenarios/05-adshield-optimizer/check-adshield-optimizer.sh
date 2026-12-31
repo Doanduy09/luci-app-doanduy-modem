@@ -734,4 +734,19 @@ EOF_SRC_MAC
 	rm -rf "$_t6"
 )
 
-echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery, 14-case hardware offload matrix & r270 HNAT/NSS telemetry)."
+# r271: Soft-paused Qualcomm ECM status + ath11k Wi-Fi NSS redirect + reconcile_rps entry point
+(
+	_t7=$(mktemp -d)
+	mkdir -p "$_t7/sys/module/ecm" "$_t7/sys/module/ath11k/parameters" "$_t7/sys/kernel/debug/ecm" "$_t7/proc/sys/dev/nss/general"
+	printf '1\n' > "$_t7/sys/kernel/debug/ecm/front_end_ipv4_stop"
+	printf '1\n' > "$_t7/sys/module/ath11k/parameters/nss_offload"
+	printf '1\n' > "$_t7/proc/sys/dev/nss/general/redirect"
+	_s7=$(DOANDUY_OPT_ROOT="$_t7" DOANDUY_JSHN_SH="$TMP_T/jshn.sh" TEST_UCI_STATE="$TMP_T/uci_opt.state" PATH="$TMP_T/bin:$PATH" sh "$DEV_OPT" status)
+	printf '%s' "$_s7" | grep -q '"hw_accel_active":false'
+	printf '%s' "$_s7" | grep -q 'Qualcomm NSS (Wi-Fi NSS Bật • ECM Tạm nhường Multi-WAN)'
+	grep -q 'reconcile_rps)' "$DEV_OPT"
+	grep -q 'doanduy_is_qca_ecm_frontend_active' "$REPO_ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh"
+	rm -rf "$_t7"
+)
+
+echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery, 14-case hardware offload matrix & r270/r271 HNAT/NSS telemetry)."

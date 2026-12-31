@@ -9540,3 +9540,40 @@ function loadMod(filePath, env) {
 })().catch((e) => { console.error(e); process.exit(1); });
 EOF
 fi
+
+# r271: _mesh_purge_stale_ctrl_tunnels removes dangling dd_l2_n* on demoted l2_node while preserving dd_l2_tun & dd_dw_1
+(
+    set -eu
+    _p271=$(mktemp -d)
+    trap 'rm -rf "$_p271"' EXIT
+    mkdir -p "$_p271/sys/dd_l2_n11" "$_p271/sys/dd_l2_n12" "$_p271/sys/dd_l2_tun" "$_p271/sys/dd_dw_1"
+    sed -n '/^_mesh_purge_stale_ctrl_tunnels() {$/,/^}$/p' "luci-app-doanduy-modem/root/usr/bin/auto_mesh" > "$_p271/fn.sh"
+    (
+        MESH_SYS_NET="$_p271/sys"; FLAT_L2_TUN_PREFIX="dd_l2_"; FLAT_BH_DEV="br-meshbh"; FLAT_BH_PFX="172.31.253"
+        TEMP_MASTER_FLAG="$_p271/no_tm"; MESH_UCI="doanduy_mesh"
+        _mesh_uci_get_committed() { echo 0; }
+        get_active_role() { echo "node"; }
+        ip() { echo "ip:$*" >> "$_p271/ip.log"; }
+        . "$_p271/fn.sh"
+        _mesh_purge_stale_ctrl_tunnels
+    )
+    grep -q 'ip:link del dev dd_l2_n11' "$_p271/ip.log"
+    grep -q 'ip:link del dev dd_l2_n12' "$_p271/ip.log"
+    if grep -q 'dd_l2_tun' "$_p271/ip.log"; then echo "FAIL: purged dd_l2_tun" >&2; exit 1; fi
+    if grep -q 'dd_dw_1' "$_p271/ip.log"; then echo "FAIL: purged dd_dw_1" >&2; exit 1; fi
+    # Guard: controller AND unknown role MUST NOT purge dd_l2_n*
+    for _gr in controller ""; do
+        : > "$_p271/ip.log"
+        (
+            MESH_SYS_NET="$_p271/sys"; FLAT_L2_TUN_PREFIX="dd_l2_"; FLAT_BH_DEV="br-meshbh"; FLAT_BH_PFX="172.31.253"
+            TEMP_MASTER_FLAG="$_p271/no_tm"; MESH_UCI="doanduy_mesh"
+            _mesh_uci_get_committed() { echo 0; }
+            get_active_role() { echo "$_gr"; }
+            ip() { echo "ip:$*" >> "$_p271/ip.log"; }
+            . "$_p271/fn.sh"
+            _mesh_purge_stale_ctrl_tunnels
+        )
+        [ ! -s "$_p271/ip.log" ]
+    done
+    echo "[PASS] r271 _mesh_purge_stale_ctrl_tunnels demotion cleanup + controller/unknown guard"
+)

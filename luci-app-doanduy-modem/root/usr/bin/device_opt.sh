@@ -273,18 +273,34 @@ detect_hw() {
 	AVAIL_CC=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || echo "cubic")
 	FLOW_SW=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)
 	FLOW_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0)
+	NSS_ECM_LOADED=0
 	NSS_ECM_ON=0
 	if [ -d "${_r}/sys/module/ecm" ] || { [ -z "$_r" ] && command -v lsmod >/dev/null 2>&1 && lsmod 2>/dev/null | grep -qE '^ecm([[:space:]]|$)'; }; then
-		NSS_ECM_ON=1
+		NSS_ECM_LOADED=1
 	elif [ ! -d "${_r}/sys/module" ] && [ -d "${_r}/sys/kernel/debug/ecm" ]; then
+		NSS_ECM_LOADED=1
+	fi
+	if [ "$NSS_ECM_LOADED" = "1" ]; then
 		NSS_ECM_ON=1
+		if [ -r "${_r}/sys/kernel/debug/ecm/front_end_ipv4_stop" ]; then
+			[ "$(tr -d ' \t\r\n' < "${_r}/sys/kernel/debug/ecm/front_end_ipv4_stop" 2>/dev/null || echo 0)" = "1" ] && NSS_ECM_ON=0
+		fi
 	fi
 	MTK_HNAT_ON=0
+	MTK_HNAT_EXPLICIT_OFF=0
 	if [ -r "${_r}/sys/kernel/debug/hnat/hook_toggle" ]; then
-		grep -qi "enabled" "${_r}/sys/kernel/debug/hnat/hook_toggle" 2>/dev/null && MTK_HNAT_ON=1
+		_ht_raw=$(tr 'A-Z' 'a-z' < "${_r}/sys/kernel/debug/hnat/hook_toggle" 2>/dev/null | tr -d ' \t\r\n')
+		case "$_ht_raw" in
+			*enabled*|1|on|true) MTK_HNAT_ON=1 ;;
+			*disabled*|0|off|false) MTK_HNAT_EXPLICIT_OFF=1 ;;
+		esac
 	elif [ -d "${_r}/sys/kernel/debug/hnat" ] || [ -d "${_r}/sys/kernel/debug/mtkhnat" ] || [ -d "${_r}/sys/module/mtkhnat" ] || [ -d "${_r}/sys/module/mediatek_hnat" ] || [ -d "${_r}/sys/module/mtk_hnat" ]; then
 		MTK_HNAT_ON=1
 	fi
+	ATH11K_NSS_ON=0
+	[ -r "${_r}/sys/module/ath11k/parameters/nss_offload" ] && [ "$(tr -d ' \t\r\n' < "${_r}/sys/module/ath11k/parameters/nss_offload" 2>/dev/null)" = "1" ] && ATH11K_NSS_ON=1
+	NSS_REDIRECT_ON=0
+	[ -r "${_r}/proc/sys/dev/nss/general/redirect" ] && [ "$(tr -d ' \t\r\n' < "${_r}/proc/sys/dev/nss/general/redirect" 2>/dev/null)" = "1" ] && NSS_REDIRECT_ON=1
 	OFFLOAD_MODE="cpu"
 	if [ "$NSS_ECM_ON" = "1" ]; then
 		OFFLOAD_MODE="nss_ecm"
@@ -330,7 +346,7 @@ detect_hw() {
 	elif [ "$NSS_ECM_ON" = "1" ]; then
 		HW_ACCEL_ACTIVE=1
 		HW_ACCEL_ENGINE="Qualcomm NSS + ECM"
-		if [ -r "${_r}/sys/module/ath11k/parameters/nss_offload" ] && [ "$(tr -d ' \r\n' < "${_r}/sys/module/ath11k/parameters/nss_offload" 2>/dev/null)" = "1" ]; then
+		if [ "$ATH11K_NSS_ON" = "1" ]; then
 			HW_ACCEL_ENGINE="${HW_ACCEL_ENGINE} (Wi-Fi NSS)"
 		fi
 		if [ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" ] || [ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" ]; then
@@ -343,6 +359,13 @@ detect_hw() {
 		if [ -z "$_r" ] && [ -x /sbin/cpuusage ]; then
 			_e1=$(/sbin/cpuusage 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9% :,./_-')
 			[ -n "$_e1" ] && HW_ACCEL_EXT_DEVS="$_e1"
+		fi
+	elif [ "$NSS_ECM_LOADED" = "1" ]; then
+		HW_ACCEL_ACTIVE=0
+		if [ "$ATH11K_NSS_ON" = "1" ] && [ "$NSS_REDIRECT_ON" = "1" ]; then
+			HW_ACCEL_ENGINE="Qualcomm NSS (Wi-Fi NSS Bật • ECM Tạm nhường Multi-WAN)"
+		else
+			HW_ACCEL_ENGINE="Qualcomm NSS + ECM (Tạm nhường Multi-WAN)"
 		fi
 	elif [ "$FLOW_HW" = "1" ] || [ "$FLOW_SW" = "1" ]; then
 		HW_ACCEL_ACTIVE=1
@@ -445,7 +468,7 @@ apply_soc_tuning() {
 	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id metric_rel drv_name max_q cur_q target_q cpudir _eth_q=0 _wf_q=0 _irq_act="" _sf=""
 
 	# 1. Select best ZRAM compressor in UCI for next boot (zstd on x86/Rockchip, lzo-rle on embedded)
-	if [ -r /sys/block/zram0/comp_algorithm ]; then
+	if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -r /sys/block/zram0/comp_algorithm ]; then
 		if { [ "$SOC_TYPE" = "x86_64" ] || [ "$SOC_TYPE" = "rockchip_armv8" ]; } && grep -qw zstd /sys/block/zram0/comp_algorithm 2>/dev/null; then
 			algo="zstd"
 		elif grep -qw lzo-rle /sys/block/zram0/comp_algorithm 2>/dev/null; then
@@ -459,19 +482,39 @@ apply_soc_tuning() {
 		fi
 	fi
 
-	# 2. SoC-specific IRQ/RPS steering (avoid IPI storms & keep hardware fast-path clean)
+	local _snet_o="${DOANDUY_OPT_ROOT:-}/sys/class/net" _proc_o="${DOANDUY_OPT_ROOT:-}/proc" _has_usb_wan=0 _mtk2_eth="0" _mtk2_wf="0" _mtk4_rps="0" _opt_ifp=""
+	[ -d "$_snet_o" ] || _snet_o="/sys/class/net"
+	[ -d "$_proc_o" ] || _proc_o="/proc"
+	for _opt_ifp in "${_snet_o}"/usb* "${_snet_o}"/wwan*; do
+		[ -e "$_opt_ifp" ] || continue
+		case "$(readlink -f "${_opt_ifp}/device" 2>/dev/null || true)" in
+			*/usb[0-9]*/*) _has_usb_wan=1; break ;;
+		esac
+	done
+
+	# 2. SoC-specific IRQ/RPS steering (avoid IPI storms & keep hardware fast-path clean; scale across workers when HNAT is explicitly disabled)
 	if { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -eq 2 ]; then
-		[ -x /etc/init.d/mtk_smp ] && /etc/init.d/mtk_smp disable 2>/dev/null || true
+		[ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -x /etc/init.d/mtk_smp ] && /etc/init.d/mtk_smp disable 2>/dev/null || true
+		if [ "$MTK_HNAT_EXPLICIT_OFF" = "1" ]; then
+			_mtk2_eth="2"
+			_mtk2_wf="1"
+		fi
 		if ! mwan_owns_offload; then
-			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+			if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
 				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
 			fi
-			for ifpath in /sys/class/net/*; do
+			for ifpath in "${_snet_o}"/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
 				case "$ifn" in
-					br-*|lan*|wan*|eth0|eth1|phy*|ra*|rax*|apcli*|apclix*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
+					br-*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
 						_write_rps_non_usb "$ifpath" 0
+						;;
+					lan*|wan*|eth0|eth1)
+						_write_rps_non_usb "$ifpath" "$_mtk2_eth"
+						;;
+					phy*|ra*|rax*|apcli*|apclix*)
+						_write_rps_non_usb "$ifpath" "$_mtk2_wf"
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -481,29 +524,35 @@ apply_soc_tuning() {
 				esac
 			done
 		fi
-		if [ -r /proc/interrupts ]; then
+		if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -r "${_proc_o}/interrupts" ]; then
 			while IFS= read -r irq_line; do
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
-				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				[ -n "$irq_id" ] && [ -w "${_proc_o}/irq/$irq_id/smp_affinity" ] || continue
 				case "$irq_line" in
-					*15100000.ethernet*|*15110100.ethernet*|*mtk_eth*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*mt7915e*|*mt7981*|*mt_wifi*|*wed*|*ccif_wo*|*wo_isr*|*18000000.w*|*GICv3[[:space:]]*23[78][^0-9]*|*GICv3[[:space:]]*245[^0-9]*|*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*) _is_mtk_wifi_pci_irq "$irq_line" && echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*15100000.ethernet*|*15110100.ethernet*|*mtk_eth*) echo 1 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*mt7915e*|*mt7981*|*mt_wifi*|*wed*|*ccif_wo*|*wo_isr*|*18000000.w*|*GICv3[[:space:]]*23[78][^0-9]*|*GICv3[[:space:]]*245[^0-9]*|*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo 2 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*) _is_mtk_wifi_pci_irq "$irq_line" && echo 2 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 				esac
-			done < /proc/interrupts
+			done < "${_proc_o}/interrupts"
 		fi
 	elif { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -ge 4 ]; then
-		[ -x /etc/init.d/mtk_smp ] && /etc/init.d/mtk_smp disable 2>/dev/null || true
+		[ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -x /etc/init.d/mtk_smp ] && /etc/init.d/mtk_smp disable 2>/dev/null || true
+		if [ "$MTK_HNAT_EXPLICIT_OFF" = "1" ]; then
+			[ "$_has_usb_wan" = "1" ] && _mtk4_rps="6" || _mtk4_rps="e"
+		fi
 		if ! mwan_owns_offload; then
-			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+			if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
 				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
 			fi
-			for ifpath in /sys/class/net/*; do
+			for ifpath in "${_snet_o}"/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
 				case "$ifn" in
-					br-*|lan*|wan*|eth0|eth1|phy*|ra*|rax*|apcli*|apclix*)
+					br-*)
 						_write_rps_non_usb "$ifpath" 0
+						;;
+					lan*|wan*|eth0|eth1|phy*|ra*|rax*|apcli*|apclix*)
+						_write_rps_non_usb "$ifpath" "$_mtk4_rps"
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -513,57 +562,77 @@ apply_soc_tuning() {
 				esac
 			done
 		fi
-		if [ -r /proc/interrupts ]; then
+		if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -r "${_proc_o}/interrupts" ]; then
 			_eth_q=0; _wf_q=0
 			while IFS= read -r irq_line; do
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
-				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				[ -n "$irq_id" ] && [ -w "${_proc_o}/irq/$irq_id/smp_affinity" ] || continue
 				case "$irq_line" in
 					*15100000.ethernet*|*15110100.ethernet*|*mtk_eth*)
 						case "$irq_line" in
-							*GICv3[[:space:]]*221[^0-9]*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-							*GICv3[[:space:]]*229[^0-9]*|*GICv3[[:space:]]*222[^0-9]*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-							*GICv3[[:space:]]*223[^0-9]*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-							*GICv3[[:space:]]*224[^0-9]*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*GICv3[[:space:]]*221[^0-9]*) echo 1 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*GICv3[[:space:]]*229[^0-9]*|*GICv3[[:space:]]*222[^0-9]*) echo 2 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*GICv3[[:space:]]*223[^0-9]*) echo 4 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*GICv3[[:space:]]*224[^0-9]*) echo 8 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 							*)
 								if [ $((_eth_q % 2)) -eq 0 ]; then
-									echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+									echo 1 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true
 								else
-									echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+									echo 2 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true
 								fi
 								_eth_q=$((_eth_q + 1))
 								;;
 						esac
 						;;
-					*ccif_wo*|*wo_isr*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*ccif_wo*|*wo_isr*) echo 2 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo 8 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 					*wed0*|*wed1*|*mt7915e*|*mt7981*|*mt7986*|*mt7996*|*mt_wifi*|*18000000.w*|*GICv3[[:space:]]*23[78][^0-9]*|*GICv3[[:space:]]*245[^0-9]*)
 						if [ $((_wf_q % 2)) -eq 0 ]; then
-							echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+							echo 4 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true
 						else
-							echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+							echo 2 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true
 						fi
 						_wf_q=$((_wf_q + 1))
 						;;
 					*)
 						if _is_mtk_wifi_pci_irq "$irq_line"; then
 							if [ $((_wf_q % 2)) -eq 0 ]; then
-								echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+								echo 4 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true
 							else
-								echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+								echo 2 > "${_proc_o}/irq/$irq_id/smp_affinity" 2>/dev/null || true
 							fi
 							_wf_q=$((_wf_q + 1))
 						fi
 						;;
 				esac
-			done < /proc/interrupts
+			done < "${_proc_o}/interrupts"
 		fi
 	elif [ "$SOC_TYPE" = "qualcomm_ipq_nss" ]; then
-		if [ -x /etc/init.d/set-irq-affinity ] && [ -L /etc/rc.d/S99set-irq-affinity ]; then
+		if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -x /etc/init.d/set-irq-affinity ] && [ -L /etc/rc.d/S99set-irq-affinity ]; then
 			/etc/init.d/set-irq-affinity disable 2>/dev/null || true
 		fi
+		# Single-TX-queue NSS EDMA/DSA ports & ath11k NSS Wi-Fi stay clean even when mwan_owns_offload is true
+		for ifpath in "${_snet_o}"/*; do
+			[ -e "$ifpath" ] || continue
+			ifn="${ifpath##*/}"
+			case "$ifn" in
+				eth*|wan*|lan[0-9]*)
+					if [ ! -d "${ifpath}/queues/tx-1" ]; then
+						for q in "${ifpath}"/queues/tx-*/xps_cpus; do
+							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+						done
+					fi
+					;;
+				phy*|wlan*|ath*)
+					[ "$ATH11K_NSS_ON" = "1" ] && _write_rps_non_usb "$ifpath" 0
+					;;
+			esac
+		done
+		if [ "$ATH11K_NSS_ON" = "1" ] && [ -w "${_proc_o}/sys/dev/nss/general/redirect" ]; then
+			echo 1 > "${_proc_o}/sys/dev/nss/general/redirect" 2>/dev/null || true
+		fi
 		if ! mwan_owns_offload; then
-			for ifpath in /sys/class/net/*; do
+			for ifpath in "${_snet_o}"/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
 				case "$ifn" in
@@ -575,33 +644,28 @@ apply_soc_tuning() {
 							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
 						done
 						;;
-					eth*|wan*)
+					eth*|wan*|lan[0-9]*)
 						_write_rps_non_usb "$ifpath" "$([ "$NSS_ECM_ON" = "1" ] && echo 0 || echo e)"
-						if [ "$NSS_ECM_ON" = "1" ]; then
-							for q in "${ifpath}"/queues/tx-*/xps_cpus; do
-								[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
-							done
-						fi
 						;;
 				esac
 			done
-		elif [ -x /usr/bin/doanduy_mwan ]; then
+		elif [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -x /usr/bin/doanduy_mwan ]; then
 			/usr/bin/doanduy_mwan apply_rps >/dev/null 2>&1 || true
 		fi
-		[ -w /proc/sys/dev/nss/rps/enable ] && echo 1 > /proc/sys/dev/nss/rps/enable 2>/dev/null || true
-		if [ -w /proc/sys/dev/nss/rps/hash_bitmap ]; then
+		[ -w "${_proc_o}/sys/dev/nss/rps/enable" ] && echo 1 > "${_proc_o}/sys/dev/nss/rps/enable" 2>/dev/null || true
+		if [ -w "${_proc_o}/sys/dev/nss/rps/hash_bitmap" ]; then
 			_c="${HW_CORES:-1}"; [ "$_c" -ge 1 ] 2>/dev/null || _c=1
-			echo "$(( (1 << _c) - 1 ))" > /proc/sys/dev/nss/rps/hash_bitmap 2>/dev/null || true
+			echo "$(( (1 << _c) - 1 ))" > "${_proc_o}/sys/dev/nss/rps/hash_bitmap" 2>/dev/null || true
 		fi
-		if [ -r /sys/module/ath11k/parameters/nss_offload ] && [ "$(tr -d ' \r\n' < /sys/module/ath11k/parameters/nss_offload 2>/dev/null)" = "1" ]; then
-			for _sf in /sys/kernel/debug/ath11k/*/stats_disable; do
+		if [ "$ATH11K_NSS_ON" = "1" ]; then
+			for _sf in "${DOANDUY_OPT_ROOT:-}"/sys/kernel/debug/ath11k/*/stats_disable; do
 				[ -w "$_sf" ] && echo 1 > "$_sf" 2>/dev/null || true
 			done
 		fi
-		if [ -x /etc/init.d/qca-nss-pbuf ] && [ -r /proc/sys/dev/nss/n2hcfg/extra_pbuf_core0 ] && [ "$(tr -cd '0-9' < /proc/sys/dev/nss/n2hcfg/extra_pbuf_core0 2>/dev/null || echo 1)" = "0" ]; then
+		if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -x /etc/init.d/qca-nss-pbuf ] && [ -r "${_proc_o}/sys/dev/nss/n2hcfg/extra_pbuf_core0" ] && [ "$(tr -cd '0-9' < "${_proc_o}/sys/dev/nss/n2hcfg/extra_pbuf_core0" 2>/dev/null || echo 1)" = "0" ]; then
 			( /etc/init.d/qca-nss-pbuf start ) </dev/null >/dev/null 2>&1 6>&- 8>&- 9>&- || true
 		fi
-		if [ -r /proc/interrupts ]; then
+		if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ -r /proc/interrupts ]; then
 			_c="${HW_CORES:-1}"; [ "$_c" -ge 1 ] 2>/dev/null || _c=1
 			_m0=$(printf '%x' "$(( 1 << (0 % _c) ))")
 			_m1=$(printf '%x' "$(( 1 << (1 % _c) ))")
@@ -791,7 +855,7 @@ apply_soc_tuning() {
 	# 4. Thermal & idle power hygiene: keep Qualcomm qca-nss-pbuf native 'performance' governor intact (zero DVFS NSS flow-setup jitter & zero S95qca-nss-pbuf conflict),
 	# use schedutil on non-NSS hardware-offloaded SoCs when available, and silence unused 2.4GHz apcli0 background scans on MediaTek 5GHz backhaul nodes.
 	local _gov_f _av_f
-	if [ "$SOC_TYPE" = "qualcomm_ppe" ] || [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
+	if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && { [ "$SOC_TYPE" = "qualcomm_ppe" ] || [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; }; then
 		for _gov_f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
 			[ -w "$_gov_f" ] || continue
 			_av_f="${_gov_f%scaling_governor}scaling_available_governors"
@@ -800,7 +864,7 @@ apply_soc_tuning() {
 			fi
 		done
 	fi
-	if [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ] && [ -d /sys/class/net/apcli0 ] && [ -d /sys/class/net/apclix0 ]; then
+	if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ] && [ -d /sys/class/net/apcli0 ] && [ -d /sys/class/net/apclix0 ]; then
 		local _msta_dev
 		_msta_dev=$(uci -q get wireless.mesh_sta.device 2>/dev/null || true)
 		if [ -n "$_msta_dev" ] && [ "$_msta_dev" != "MT7981_1_1" ] && [ "$_msta_dev" != "MT7986_1_1" ]; then
@@ -990,6 +1054,13 @@ cmd_reset() {
 	echo '{"success":true,"message":"Đã xóa cấu hình tối ưu và khôi phục sysctl mặc định OpenWrt!"}'
 }
 
+cmd_reconcile_rps() {
+	[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && return 0
+	detect_hw
+	DOANDUY_RPS_ONLY=1 DOANDUY_SKIP_WWAN_RPS="${DOANDUY_SKIP_WWAN_RPS:-0}" apply_soc_tuning
+	return 0
+}
+
 case "$1" in
 	status) cmd_status ;;
 	apply)  with_opt_lock 1 cmd_apply explicit ;;
@@ -999,6 +1070,13 @@ case "$1" in
 			with_opt_lock 0 cmd_apply boot >/dev/null 2>&1
 		else
 			with_opt_lock 1 cmd_apply boot >/dev/null 2>&1
+		fi
+		;;
+	reconcile_rps)
+		if [ "${DOANDUY_IN_HP_LOCK:-0}" = "1" ]; then
+			with_opt_lock 0 cmd_reconcile_rps >/dev/null 2>&1
+		else
+			with_opt_lock 1 cmd_reconcile_rps >/dev/null 2>&1
 		fi
 		;;
 	offload) cmd_offload "$2" ;;

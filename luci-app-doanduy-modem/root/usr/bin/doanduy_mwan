@@ -1606,61 +1606,78 @@ apply_mwan_rps_tuning() {
         [ -n "$mask" ] || exit 0
         rps_file="${RUN_DIR}/saved_rps"
         changed=0
-        local _pkt_steer
+        local _pkt_steer _mwan_hnat_on=0 _mwan_nss_on=0 _mwan_ath11k_nss=0
         _pkt_steer=$(uci -q get network.@globals[0].packet_steering 2>/dev/null || echo "")
+        if [ -r /usr/lib/doanduy_offload.sh ]; then
+            ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_mtk_hnat ) >/dev/null 2>&1 && _mwan_hnat_on=1
+            ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_qca_nss ) >/dev/null 2>&1 && _mwan_nss_on=1
+        fi
+        [ -r /sys/module/ath11k/parameters/nss_offload ] && [ "$(tr -d ' \r\n' < /sys/module/ath11k/parameters/nss_offload 2>/dev/null)" = "1" ] && _mwan_ath11k_nss=1
+        _mwan_restore_if_saved_rps() {
+            local _mifp="$1" _rps_tmp="" _rps_tmp_ok=1 _rq="" _rorig="" _rapp="" _rcur="" _ran=""
+            [ -f "$rps_file" ] || return 0
+            _rps_tmp="${rps_file}.tmp.$$"
+            : > "$_rps_tmp" 2>/dev/null || return 0
+            while IFS='|' read -r _rq _rorig _rapp; do
+                [ -n "$_rq" ] || continue
+                case "$_rq" in
+                    "${_mifp}/queues/rx-"*"/rps_cpus")
+                        if [ -w "$_rq" ]; then
+                            _rcur=$(tr -d ' \r\n' < "$_rq" 2>/dev/null | sed 's/^0*//')
+                            [ -z "$_rcur" ] && _rcur="0"
+                            _ran=$(printf '%s' "$_rapp" | sed 's/^0*//')
+                            [ -z "$_ran" ] && _ran="0"
+                            if [ "$_rcur" = "$_ran" ]; then
+                                if ! echo "${_rorig:-0}" > "$_rq" 2>/dev/null; then
+                                    printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
+                                fi
+                            fi
+                        else
+                            printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
+                        fi
+                        ;;
+                    *)
+                        printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
+                        ;;
+                esac
+            done < "$rps_file"
+            if [ "$_rps_tmp_ok" = "1" ]; then
+                if [ -s "$_rps_tmp" ]; then
+                    mv -f "$_rps_tmp" "$rps_file" 2>/dev/null || rm -f "$_rps_tmp" 2>/dev/null || true
+                else
+                    rm -f "$_rps_tmp" "$rps_file" 2>/dev/null || true
+                fi
+            else
+                rm -f "$_rps_tmp" 2>/dev/null || true
+            fi
+        }
         all_cpu_mask=$(awk -v n="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)" 'BEGIN{if(n>16)n=16; printf "%x", (2^n)-1}')
         for ifpath in /sys/class/net/*; do
             ifn="${ifpath##*/}"
             case "$ifn" in
                 eth*|wan*|lan[0-9]*|sfp*|en*)
-                    # Respect device_opt.sh MT798x HNAT/WED packet_steering=0 ownership (rps_cpus stays 0 on wired switch ports)
-                    [ "$_pkt_steer" = "0" ] && continue
-                    ;;
-                apcli*|ra*|rax*)
-                    if [ "$_pkt_steer" = "0" ] && [ -r /usr/lib/doanduy_offload.sh ] && ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_mtk_hnat ) >/dev/null 2>&1; then
-                        if [ -f "$rps_file" ]; then
-                            _rps_tmp="${rps_file}.tmp.$$"
-                            _rps_tmp_ok=1
-                            : > "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
-                            if [ "$_rps_tmp_ok" = "1" ]; then
-                                while IFS='|' read -r _rq _rorig _rapp; do
-                                    [ -n "$_rq" ] || continue
-                                    case "$_rq" in
-                                        "${ifpath}/queues/rx-"*"/rps_cpus")
-                                            if [ -w "$_rq" ]; then
-                                                _rcur=$(tr -d ' \r\n' < "$_rq" 2>/dev/null | sed 's/^0*//')
-                                                [ -z "$_rcur" ] && _rcur="0"
-                                                _ran=$(printf '%s' "$_rapp" | sed 's/^0*//')
-                                                [ -z "$_ran" ] && _ran="0"
-                                                if [ "$_rcur" = "$_ran" ]; then
-                                                    if ! echo "${_rorig:-0}" > "$_rq" 2>/dev/null; then
-                                                        printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
-                                                    fi
-                                                fi
-                                            else
-                                                printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
-                                            fi
-                                            ;;
-                                        *)
-                                            printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp" 2>/dev/null || _rps_tmp_ok=0
-                                            ;;
-                                    esac
-                                done < "$rps_file"
-                            fi
-                            if [ "$_rps_tmp_ok" = "1" ]; then
-                                if [ -s "$_rps_tmp" ]; then
-                                    mv -f "$_rps_tmp" "$rps_file" 2>/dev/null || rm -f "$_rps_tmp" 2>/dev/null || true
-                                else
-                                    rm -f "$_rps_tmp" "$rps_file" 2>/dev/null || true
-                                fi
-                            else
-                                rm -f "$_rps_tmp" 2>/dev/null || true
-                            fi
-                        fi
+                    # Keep rps=0 only when packet_steering=0 AND hardware offload (active HNAT or QCA NSS) handles the port
+                    if [ "$_pkt_steer" = "0" ] && { [ "$_mwan_hnat_on" = "1" ] || [ "$_mwan_nss_on" = "1" ]; }; then
+                        _mwan_restore_if_saved_rps "$ifpath"
                         continue
                     fi
                     ;;
-                usb*|wwan*|rmnet*|phy*-sta*|phy*-ap*|wlan*|wl*) ;;
+                apcli*|ra*|rax*)
+                    if [ "$_pkt_steer" = "0" ] && [ "$_mwan_hnat_on" = "1" ]; then
+                        _mwan_restore_if_saved_rps "$ifpath"
+                        continue
+                    fi
+                    ;;
+                phy*-sta*|phy*-ap*|wlan*|wl*|ath*)
+                    if [ "$_mwan_ath11k_nss" = "1" ]; then
+                        _mwan_restore_if_saved_rps "$ifpath"
+                        for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+                            [ -w "$q" ] && [ "$(tr -d ' \r\n' < "$q" 2>/dev/null)" != "0" ] && echo 0 > "$q" 2>/dev/null || true
+                        done
+                        continue
+                    fi
+                    ;;
+                usb*|wwan*|rmnet*) ;;
                 *) continue ;;
             esac
             for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -1699,31 +1716,74 @@ restore_mwan_rps_tuning() {
 }
 
 _mwan_quiesce_ecm() {
-    [ -x /etc/init.d/qca-nss-ecm ] || [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ] || return 0
-    local _ecm_run=0 _v4_st="" _v6_st=""
-    [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm running >/dev/null 2>&1 && _ecm_run=1
-    [ -r /sys/kernel/debug/ecm/front_end_ipv4_stop ] && _v4_st=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || true)
-    [ -r /sys/kernel/debug/ecm/front_end_ipv6_stop ] && _v6_st=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || true)
-    if [ "$_ecm_run" = "0" ]; then
-        if [ "$_v4_st" = "1" ] && [ "$_v6_st" = "1" ]; then
-            return 0
-        fi
-        if [ -f "$RUN_DIR/ecm_quiesced" ] && [ "$_v4_st" != "0" ] && [ "$_v6_st" != "0" ]; then
-            return 0
+    local _ecm_dbg="${DOANDUY_ECM_DBG_DIR:-/sys/kernel/debug/ecm}"
+    local _ecm_mod="${DOANDUY_ECM_MOD_DIR:-/sys/module/ecm}"
+    local _nss_redir="${DOANDUY_NSS_REDIRECT_PATH:-/proc/sys/dev/nss/general/redirect}"
+    local _ath_nss="${DOANDUY_ATH11K_NSS_PARAM:-/sys/module/ath11k/parameters/nss_offload}"
+    [ -x /etc/init.d/qca-nss-ecm ] || [ -d "$_ecm_mod" ] || [ -d "$_ecm_dbg" ] || return 0
+    local _v4_f="${_ecm_dbg}/front_end_ipv4_stop" _v6_f="${_ecm_dbg}/front_end_ipv6_stop" _def_f="${_ecm_dbg}/ecm_db/defunct_all"
+    local _v4_st="" _v6_st="" _paused_ok=0 _now_q=0 _qbk_until=0
+    if [ ! -d "$_ecm_mod" ] && [ ! -d "$_ecm_dbg" ]; then
+        return 0
+    fi
+    _now_q=$(mono_s 2>/dev/null || echo 0)
+    [ -r "$RUN_DIR/ecm_quiesce_backoff_until" ] && _qbk_until=$(tr -cd '0-9' < "$RUN_DIR/ecm_quiesce_backoff_until" 2>/dev/null || echo 0)
+    if [ -r "$_ath_nss" ] && [ "$(tr -d ' \r\n' < "$_ath_nss" 2>/dev/null)" = "1" ] && [ -w "$_nss_redir" ]; then
+        [ "$(tr -d ' \r\n' < "$_nss_redir" 2>/dev/null)" = "1" ] || echo 1 > "$_nss_redir" 2>/dev/null || true
+    fi
+    [ -r "$_v4_f" ] && _v4_st=$(tr -d ' \r\n' < "$_v4_f" 2>/dev/null || true)
+    [ -r "$_v6_f" ] && _v6_st=$(tr -d ' \r\n' < "$_v6_f" 2>/dev/null || true)
+    if [ "$_v4_st" = "1" ] && { [ ! -e "$_v6_f" ] || [ "$_v6_st" = "1" ]; } && [ -f "$RUN_DIR/ecm_quiesced" ]; then
+        rm -f "$RUN_DIR/ecm_quiesce_backoff_until" 2>/dev/null || true
+        return 0
+    fi
+    if [ "${_qbk_until:-0}" -gt 0 ] 2>/dev/null && [ "$_now_q" -lt "$_qbk_until" ] 2>/dev/null; then
+        return 1
+    fi
+    # Preferred: soft-pause ECM front-ends + required defunct_all (keeps ecm.ko loaded & ath11k NSS redirect alive, zero nf_conntrack flush!)
+    if [ -w "$_v4_f" ] && [ -w "$_def_f" ]; then
+        if echo 1 > "$_v4_f" 2>/dev/null; then
+            [ -w "$_v6_f" ] && echo 1 > "$_v6_f" 2>/dev/null || true
+            _v4_st=$(tr -d ' \r\n' < "$_v4_f" 2>/dev/null || true)
+            [ -r "$_v6_f" ] && _v6_st=$(tr -d ' \r\n' < "$_v6_f" 2>/dev/null || true)
+            if [ "$_v4_st" = "1" ] && { [ ! -e "$_v6_f" ] || [ "$_v6_st" = "1" ]; }; then
+                if echo 1 > "$_def_f" 2>/dev/null; then
+                    _paused_ok=1
+                fi
+            fi
         fi
     fi
-    if [ "$_ecm_run" = "1" ] || { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]'; } || [ -d /sys/kernel/debug/ecm ]; then
-        [ -w /sys/kernel/debug/ecm/front_end_ipv4_stop ] && echo 1 > /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || true
-        [ -w /sys/kernel/debug/ecm/front_end_ipv6_stop ] && echo 1 > /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || true
-        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
-        [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+    if [ "$_paused_ok" = "1" ]; then
+        if [ -r "$_ath_nss" ] && [ "$(tr -d ' \r\n' < "$_ath_nss" 2>/dev/null)" = "1" ] && [ -w "$_nss_redir" ]; then
+            echo 1 > "$_nss_redir" 2>/dev/null || true
+        fi
         echo "1" > "$RUN_DIR/ecm_quiesced" 2>/dev/null || true
-        log_evt "offload_ecm_stopped_for_mwan"
+        rm -f "$RUN_DIR/ecm_quiesce_backoff_until" 2>/dev/null || true
+        log_evt "offload_ecm_stopped_for_mwan mode=soft_pause"
+        return 0
     fi
+    # Fallback to init stop ONLY when debugfs soft-pause node does not exist at all (never flush conntrack on transient write error)
+    if [ ! -e "$_v4_f" ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+        /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+        if [ ! -d "$_ecm_mod" ]; then
+            echo "1" > "$RUN_DIR/ecm_quiesced" 2>/dev/null || true
+            rm -f "$RUN_DIR/ecm_quiesce_backoff_until" 2>/dev/null || true
+            log_evt "offload_ecm_stopped_for_mwan mode=init_stop"
+            return 0
+        fi
+    fi
+    printf '%s\n' "$((_now_q + 30))" > "$RUN_DIR/ecm_quiesce_backoff_until" 2>/dev/null || true
+    log_evt "WARN offload_ecm_quiesce_failed retry_in=30s"
+    return 1
 }
 
 _mwan_reconcile_ecm_policy() {
     local _ecm_tgt="${TARGET_ECM:-hold}" _mtk_inh="${TARGET_MTK_HNAT_INHIBIT:-hold}" _ecm_sv="" _now_e=0 _solo_t0=0 _hyst="${DOANDUY_ECM_SOLO_HYST_S:-60}" _hnat_rc=0
+    local _ecm_dbg="${DOANDUY_ECM_DBG_DIR:-/sys/kernel/debug/ecm}"
+    local _ecm_mod="${DOANDUY_ECM_MOD_DIR:-/sys/module/ecm}"
+    local _nss_redir="${DOANDUY_NSS_REDIRECT_PATH:-/proc/sys/dev/nss/general/redirect}"
+    local _ath_nss="${DOANDUY_ATH11K_NSS_PARAM:-/sys/module/ath11k/parameters/nss_offload}"
+    local _v4_f="${_ecm_dbg}/front_end_ipv4_stop" _v6_f="${_ecm_dbg}/front_end_ipv6_stop"
     # H2 & M4: reconcile MediaTek HNAT independently of Qualcomm ECM precedence & maintain live mtk_hnat_steering marker
     if [ -r /usr/lib/doanduy_offload.sh ]; then
         if [ "$_mtk_inh" = "1" ]; then
@@ -1736,17 +1796,22 @@ _mwan_reconcile_ecm_policy() {
         [ "$_hnat_rc" -eq 2 ] && apply_mwan_rps_tuning "reconcile"
     fi
     if [ "$_ecm_tgt" = "0" ]; then
-        rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
-        _mwan_quiesce_ecm
+        rm -f "$RUN_DIR/ecm_solo_since" "$RUN_DIR/ecm_restore_backoff_until" 2>/dev/null || true
+        if ! _mwan_quiesce_ecm; then
+            echo "1" > "$RUN_DIR/ecm_quiesce_pending" 2>/dev/null || true
+            return 1
+        fi
+        rm -f "$RUN_DIR/ecm_quiesce_pending" 2>/dev/null || true
         return 0
     fi
+    rm -f "$RUN_DIR/ecm_quiesce_pending" 2>/dev/null || true
     if [ "$_ecm_tgt" != "1" ]; then
         rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
         return 0
     fi
     # Solo WAN eligible: restore ECM when quiesced+saved_ecm=1 OR one-shot per-boot cold start (uptime<=300s) when ECM was never loaded & saved_ecm is unset/1
-    local _ecm_sv_rc=0 _ecm_cold_ok=0 _ecm_boot_f="$RUN_DIR/ecm_cold_boot_checked" _ecm_loaded=0 _ecm_up_s=0
-    if [ "${DOANDUY_MWAN_TEST_ECM_LOADED:-0}" = "1" ] || grep -q '^ecm ' /proc/modules 2>/dev/null; then
+    local _ecm_sv_rc=0 _ecm_cold_ok=0 _ecm_boot_f="$RUN_DIR/ecm_cold_boot_checked" _ecm_loaded=0 _ecm_up_s=0 _bk_until=0
+    if [ "${DOANDUY_MWAN_TEST_ECM_LOADED:-0}" = "1" ] || [ -d "$_ecm_mod" ] || grep -q '^ecm ' /proc/modules 2>/dev/null; then
         _ecm_loaded=1
     fi
     _ecm_up_s=$(mono_s 2>/dev/null || echo 0)
@@ -1770,6 +1835,10 @@ _mwan_reconcile_ecm_policy() {
         return 0
     fi
     _now_e=$(mono_s 2>/dev/null || echo 0)
+    [ -r "$RUN_DIR/ecm_restore_backoff_until" ] && _bk_until=$(tr -cd '0-9' < "$RUN_DIR/ecm_restore_backoff_until" 2>/dev/null || echo 0)
+    if [ "${_bk_until:-0}" -gt 0 ] 2>/dev/null && [ "$_now_e" -lt "$_bk_until" ] 2>/dev/null; then
+        return 0
+    fi
     [ -r "$RUN_DIR/ecm_solo_since" ] && _solo_t0=$(tr -cd '0-9' < "$RUN_DIR/ecm_solo_since" 2>/dev/null || echo 0)
     if [ "${_solo_t0:-0}" -eq 0 ] || [ "$_now_e" -lt "${_solo_t0:-0}" ]; then
         printf '%s\n' "$_now_e" > "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
@@ -1777,32 +1846,47 @@ _mwan_reconcile_ecm_policy() {
     fi
     [ $((_now_e - _solo_t0)) -ge "$_hyst" ] 2>/dev/null || return 0
     [ "$_ecm_cold_ok" -eq 1 ] && : > "$_ecm_boot_f" 2>/dev/null || true
-    local _ecm_ok=0 _prev_v4="1" _prev_v6="1"
+    local _ecm_ok=0 _prev_v4="1" _prev_v6="1" _rv4="" _rv6=""
     if [ "${DOANDUY_MWAN_TEST_HAS_ECM:-0}" = "1" ]; then
         [ "${DOANDUY_MWAN_TEST_ECM_START_FAIL:-0}" = "1" ] || _ecm_ok=1
-    elif [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; then
-        [ -r /sys/kernel/debug/ecm/front_end_ipv4_stop ] && _prev_v4=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || echo 1)
-        [ -r /sys/kernel/debug/ecm/front_end_ipv6_stop ] && _prev_v6=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || echo 1)
-        if /etc/init.d/qca-nss-ecm start >/dev/null 2>&1 && /etc/init.d/qca-nss-ecm running >/dev/null 2>&1; then
+    elif [ -d "$_ecm_mod" ] || { [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; }; then
+        if [ ! -d "$_ecm_mod" ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+            /etc/init.d/qca-nss-ecm start >/dev/null 2>&1 || true
+        fi
+        # Verify kernel module presence & explicit front_end_ipv4_stop=0 readback (NEVER /etc/init.d/qca-nss-ecm running!)
+        if [ -d "$_ecm_mod" ] && [ -w "$_v4_f" ]; then
             _ecm_ok=1
-            if [ -w /sys/kernel/debug/ecm/front_end_ipv4_stop ]; then
-                echo 0 > /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || _ecm_ok=0
+            [ -r "$_v4_f" ] && _prev_v4=$(tr -d ' \r\n' < "$_v4_f" 2>/dev/null || echo 1)
+            [ -r "$_v6_f" ] && _prev_v6=$(tr -d ' \r\n' < "$_v6_f" 2>/dev/null || echo 1)
+            echo 0 > "$_v4_f" 2>/dev/null || _ecm_ok=0
+            _rv4=$(tr -d ' \r\n' < "$_v4_f" 2>/dev/null || true)
+            [ "$_rv4" = "0" ] || _ecm_ok=0
+            if [ "$_ecm_ok" -eq 1 ] && [ -e "$_v6_f" ]; then
+                if [ -w "$_v6_f" ]; then
+                    echo 0 > "$_v6_f" 2>/dev/null || _ecm_ok=0
+                    _rv6=$(tr -d ' \r\n' < "$_v6_f" 2>/dev/null || true)
+                    [ "$_rv6" = "0" ] || _ecm_ok=0
+                else
+                    _ecm_ok=0
+                fi
             fi
-            if [ "$_ecm_ok" -eq 1 ] && [ -w /sys/kernel/debug/ecm/front_end_ipv6_stop ]; then
-                echo 0 > /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || _ecm_ok=0
+            if [ "$_ecm_ok" -eq 1 ] && [ -w "$_nss_redir" ]; then
+                if [ -r "$_ath_nss" ] && [ "$(tr -d ' \r\n' < "$_ath_nss" 2>/dev/null)" = "1" ]; then
+                    echo 1 > "$_nss_redir" 2>/dev/null || true
+                fi
             fi
             if [ "$_ecm_ok" -ne 1 ]; then
-                [ -w /sys/kernel/debug/ecm/front_end_ipv4_stop ] && echo "${_prev_v4:-1}" > /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || true
-                [ -w /sys/kernel/debug/ecm/front_end_ipv6_stop ] && echo "${_prev_v6:-1}" > /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || true
-                /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+                [ -w "$_v4_f" ] && echo "${_prev_v4:-1}" > "$_v4_f" 2>/dev/null || true
+                [ -w "$_v6_f" ] && echo "${_prev_v6:-1}" > "$_v6_f" 2>/dev/null || true
             fi
         fi
     fi
     if [ "$_ecm_ok" -eq 1 ]; then
-        rm -f "$RUN_DIR/ecm_quiesced" "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        rm -f "$RUN_DIR/ecm_quiesced" "$RUN_DIR/ecm_solo_since" "$RUN_DIR/ecm_restore_backoff_until" 2>/dev/null || true
         log_evt "offload_ecm_restored_for_solo_wan reason=${TARGET_ECM_REASON:-nss_solo_fastpath}"
     else
-        log_evt "WARN offload_ecm_restore_failed reason=${TARGET_ECM_REASON:-nss_solo_fastpath}"
+        printf '%s\n' "$((_now_e + 30))" > "$RUN_DIR/ecm_restore_backoff_until" 2>/dev/null || true
+        log_evt "WARN offload_ecm_restore_failed reason=${TARGET_ECM_REASON:-nss_solo_fastpath} retry_in=30s"
     fi
 }
 
@@ -1893,7 +1977,12 @@ prepare_mwan_system_state() {
         return 1
     fi
     LAST_OFFLOAD_ERR_TS=0
-    _mwan_reconcile_ecm_policy
+    if ! _mwan_reconcile_ecm_policy; then
+        LAST_OFFLOAD_ERR_TS=$(mono_s 2>/dev/null || echo 1)
+        POLICY_OK=0
+        echo "1" > "$RUN_DIR/need_update" 2>/dev/null || true
+        return 1
+    fi
     LAST_APPLIED_FLOW_SW="$TARGET_FLOW_SW"
     LAST_APPLIED_FLOW_HW="$TARGET_FLOW_HW"
     [ -f "$RUN_DIR/fw_reload_needed" ] && MWAN_FW_RELOAD_NEEDED=1
@@ -1902,16 +1991,25 @@ prepare_mwan_system_state() {
 }
 
 reconcile_mwan_offload_target() {
-    local _prev_sw="${LAST_APPLIED_FLOW_SW:-}" _prev_hw="${LAST_APPLIED_FLOW_HW:-}" _now_o=0
+    local _prev_sw="${LAST_APPLIED_FLOW_SW:-}" _prev_hw="${LAST_APPLIED_FLOW_HW:-}" _now_o=0 _ecm_ok=1
     compute_mwan_offload_target
-    _mwan_reconcile_ecm_policy
+    if ! _mwan_reconcile_ecm_policy; then
+        _ecm_ok=0
+        POLICY_OK=0
+        echo "1" > "$RUN_DIR/need_update" 2>/dev/null || true
+    fi
     if [ "$TARGET_FLOW_SW" != "$_prev_sw" ] || [ "$TARGET_FLOW_HW" != "$_prev_hw" ]; then
         _now_o=$(mono_s 2>/dev/null || echo 0)
         if [ "${LAST_OFFLOAD_ERR_TS:-0}" -gt 0 ] 2>/dev/null && [ "$_now_o" -ge "${LAST_OFFLOAD_ERR_TS:-0}" ] 2>/dev/null && [ $((_now_o - LAST_OFFLOAD_ERR_TS)) -lt 60 ]; then
-            return 0
+            return 1
         fi
-        prepare_mwan_system_state || true
+        if ! prepare_mwan_system_state; then
+            POLICY_OK=0
+            return 1
+        fi
     fi
+    [ "$_ecm_ok" = "1" ] || return 1
+    return 0
 }
 
 ensure_wan_ifaces_in_zone() {
@@ -2034,7 +2132,7 @@ EOF_FWZ
 }
 
 restore_mwan_system_state() {
-    rm -f "$RUN_DIR/mtk_hnat_steering" 2>/dev/null || true
+    rm -f "$RUN_DIR/mtk_hnat_steering" "$RUN_DIR/ecm_quiesce_pending" 2>/dev/null || true
     if [ -r /usr/lib/doanduy_offload.sh ]; then
         ( . /usr/lib/doanduy_offload.sh; DOANDUY_MWAN_RUN_DIR="$RUN_DIR" doanduy_reconcile_mtk_hnat mwan 0 ) >/dev/null 2>&1 || true
     fi
@@ -2042,6 +2140,7 @@ restore_mwan_system_state() {
     _restore_mwan_fw_locked() {
         fw_touched=0
         restore_ok=1
+        _ecm_restore_ok=1
         owned_ifaces=$(_mwan_uci_get_committed doanduy_mwan main.owned_wan_zone_iface 2>/dev/null || true)
         flow_owned=$(_mwan_uci_get_committed doanduy_mwan main.flow_owned 2>/dev/null || true)
         fw_pending=$(_mwan_uci_get_committed doanduy_mwan main.fw_reload_pending 2>/dev/null || true)
@@ -2101,9 +2200,38 @@ restore_mwan_system_state() {
                 printf 'set|@defaults[0].flow_offloading_hw|%s\n' "$hw" >> "$_rt"
                 fw_touched=1
             fi
-            if [ "$ecm_sv" = "1" ] && [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; then
-                rm -f "$RUN_DIR/ecm_quiesced" 2>/dev/null || true
-                /etc/init.d/qca-nss-ecm start >/dev/null 2>&1 || true
+            local _td_ecm_dbg="${DOANDUY_ECM_DBG_DIR:-/sys/kernel/debug/ecm}"
+            local _td_ecm_mod="${DOANDUY_ECM_MOD_DIR:-/sys/module/ecm}"
+            local _td_ecm_init="${DOANDUY_ECM_INIT:-/etc/init.d/qca-nss-ecm}"
+            local _td_nss_redir="${DOANDUY_NSS_REDIRECT_PATH:-/proc/sys/dev/nss/general/redirect}"
+            local _td_ath_nss="${DOANDUY_ATH11K_NSS_PARAM:-/sys/module/ath11k/parameters/nss_offload}"
+            if [ "$ecm_sv" = "1" ]; then
+                _ecm_restore_ok=0
+                if [ ! -d "$_td_ecm_mod" ] && [ -x "$_td_ecm_init" ]; then
+                    "$_td_ecm_init" start >/dev/null 2>&1 || true
+                fi
+                if [ -d "$_td_ecm_mod" ] && [ -f "${_td_ecm_dbg}/front_end_ipv4_stop" ] && [ -w "${_td_ecm_dbg}/front_end_ipv4_stop" ]; then
+                    _rs_ok=1
+                    echo 0 > "${_td_ecm_dbg}/front_end_ipv4_stop" 2>/dev/null || _rs_ok=0
+                    [ "$(tr -d ' \r\n' < "${_td_ecm_dbg}/front_end_ipv4_stop" 2>/dev/null || true)" = "0" ] || _rs_ok=0
+                    if [ "$_rs_ok" -eq 1 ] && [ -e "${_td_ecm_dbg}/front_end_ipv6_stop" ]; then
+                        if [ -f "${_td_ecm_dbg}/front_end_ipv6_stop" ] && [ -w "${_td_ecm_dbg}/front_end_ipv6_stop" ]; then
+                            echo 0 > "${_td_ecm_dbg}/front_end_ipv6_stop" 2>/dev/null || _rs_ok=0
+                            [ "$(tr -d ' \r\n' < "${_td_ecm_dbg}/front_end_ipv6_stop" 2>/dev/null || true)" = "0" ] || _rs_ok=0
+                        else
+                            _rs_ok=0
+                        fi
+                    fi
+                    [ "$_rs_ok" -eq 1 ] && _ecm_restore_ok=1
+                fi
+                if [ "$_ecm_restore_ok" -eq 1 ]; then
+                    if [ -r "$_td_ath_nss" ] && [ "$(tr -d ' \r\n' < "$_td_ath_nss" 2>/dev/null)" = "1" ] && [ -w "$_td_nss_redir" ]; then
+                        echo 1 > "$_td_nss_redir" 2>/dev/null || true
+                    fi
+                    rm -f "$RUN_DIR/ecm_quiesced" "$RUN_DIR/ecm_restore_backoff_until" 2>/dev/null || true
+                else
+                    log_evt "ERR restore_ecm_failed (preserving saved_ecm)"
+                fi
             fi
         fi
 
@@ -2129,23 +2257,24 @@ restore_mwan_system_state() {
         fi
         rm -f "$_rt" 2>/dev/null || true
 
-        # Clear recovery journal ONLY after firewall restore commit & reload both succeed!
+        # Clear recovery journal ONLY after firewall restore commit & reload both succeed; keep flow_owned+saved_ecm if ECM restore failed!
         if [ "$restore_ok" = "1" ]; then
             _mc=$(mktemp /tmp/dd_mwan_clr.XXXXXX 2>/dev/null || true)
             if [ -n "$_mc" ] && [ -f "$_mc" ]; then
                 {
                     printf 'delete|main.owned_wan_zone_iface|\n'
-                    printf 'delete|main.flow_owned|\n'
+                    [ "$_ecm_restore_ok" = "1" ] && printf 'delete|main.flow_owned|\n'
                     printf 'delete|main.saved_flow_sw|\n'
                     printf 'delete|main.saved_flow_hw|\n'
-                    printf 'delete|main.saved_ecm|\n'
+                    [ "$_ecm_restore_ok" = "1" ] && printf 'delete|main.saved_ecm|\n'
                     printf 'delete|main.fw_reload_pending|\n'
                 } > "$_mc"
                 _mwan_uci_apply_isolated doanduy_mwan "$_mc" 2>/dev/null || true
                 rm -f "$_mc" 2>/dev/null || true
             fi
             [ "$fw_touched" = "1" ] && log_evt "mwan_system_state_restored"
-            return 0
+            [ "$_ecm_restore_ok" = "1" ] && return 0
+            return 1
         fi
         return 1
     }
@@ -5675,7 +5804,7 @@ update_passive_throughput_and_weights() {
                     peak_hits=$((peak_hits + 1))
                     echo "$peak_hits" > "$RUN_DIR/wan_${idx}.peak_hits"
                     if [ "$peak_mbps" -eq 0 ] || [ "$eff_cur" -gt "$peak_mbps" ]; then
-                        peak_mbps=$(awk -v c="$eff_cur" -v p="$peak_mbps" 'BEGIN{if(p==0) printf "%d", c; else printf "%d", c*0.50 + p*0.50}')
+                        peak_mbps=$(awk -v c="$eff_cur" -v p="$peak_mbps" 'BEGIN{if(p==0) printf "%d", c; else printf "%d", c*0.75 + p*0.25}')
                         echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
                         echo "$now_wt" > "$RUN_DIR/wan_${idx}.peak_ts"
                         peak_ts="$now_wt"
@@ -5892,6 +6021,10 @@ EOF_WL4
             mv -f "$_q_tmp" "$tmp_bal"
         else
             rm -f "$_q_tmp"
+        fi
+        # Fail-closed against asymmetric routing: never steer across >1 WAN while ECM IPv4 acceleration failed to quiesce
+        if [ -f "$RUN_DIR/ecm_quiesce_pending" ] && [ -s "$tmp_bal" ]; then
+            head -n 1 "$tmp_bal" > "${tmp_bal}.ecmpin" && mv -f "${tmp_bal}.ecmpin" "$tmp_bal"
         fi
     fi
     BAL_COUNT=0; [ -f "$tmp_bal" ] && BAL_COUNT=$(wc -l < "$tmp_bal")
@@ -7629,7 +7762,9 @@ EOF_FL_W
             echo "        jump select_wan${idx}"
             echo "    }"
             echo "    chain pick_pin_wan${idx} {"
-            if [ -f "$RUN_DIR/up_list" ] && awk -F'|' -v s="$idx" '$1==s {f=1} END{exit !f}' "$RUN_DIR/up_list"; then
+            _pin_elig="$RUN_DIR/up_list"
+            [ -f "$RUN_DIR/ecm_quiesce_pending" ] && [ -s "$RUN_DIR/bal_list" ] && _pin_elig="$RUN_DIR/bal_list"
+            if [ -f "$_pin_elig" ] && awk -F'|' -v s="$idx" '$1==s {f=1} END{exit !f}' "$_pin_elig"; then
                 echo "        jump select_wan${idx}"
             else
                 echo "        jump pick_balanced"
@@ -8036,7 +8171,9 @@ EOF_WDEVS2
             pin_elems=$(format_ip_set "$(get_slot_pinned_ips "$iface")")
             [ -n "$pin_elems" ] && echo "add element ip doanduy_mwan dev_pin_wan${idx} { ${pin_elems} }"
             echo "flush chain ip doanduy_mwan pick_pin_wan${idx}"
-            if [ -f "$RUN_DIR/up_list" ] && awk -F'|' -v s="$idx" '$1==s {f=1} END{exit !f}' "$RUN_DIR/up_list"; then
+            _pin_elig_d="$RUN_DIR/up_list"
+            [ -f "$RUN_DIR/ecm_quiesce_pending" ] && [ -s "$RUN_DIR/bal_list" ] && _pin_elig_d="$RUN_DIR/bal_list"
+            if [ -f "$_pin_elig_d" ] && awk -F'|' -v s="$idx" '$1==s {f=1} END{exit !f}' "$_pin_elig_d"; then
                 echo "add rule ip doanduy_mwan pick_pin_wan${idx} jump select_wan${idx}"
             else
                 echo "add rule ip doanduy_mwan pick_pin_wan${idx} jump pick_balanced"
@@ -8565,7 +8702,7 @@ daemon_init_step() {
     rm -f "$RUN_DIR/game_latch" "$RUN_DIR/bank_latch"
     init_self_id
     [ -r /usr/lib/doanduy_passwall_sync.sh ] && /bin/sh /usr/lib/doanduy_passwall_sync.sh flags >/dev/null 2>&1 || true
-    prepare_mwan_system_state
+    prepare_mwan_system_state || POLICY_OK=0
     wake_idle_wan_ifaces
     auto_attach_orphan_uplinks
     discover_wans
@@ -8624,7 +8761,12 @@ EOF_INIT2
     if ! build_and_apply_nft; then
         echo "1" > "$RUN_DIR/need_full_rebuild"
     fi
-    reconcile_mwan_offload_target
+    if ! reconcile_mwan_offload_target; then
+        POLICY_OK=0
+        if ! build_and_apply_nft; then
+            echo "1" > "$RUN_DIR/need_full_rebuild"
+        fi
+    fi
     reconcile_wwan_cake_up_wans
     setup_dnsmasq_banking || true
     LAST_SLOT_DEV_SIG=$(_mwan_calc_slot_dev_sig)
@@ -8676,7 +8818,10 @@ daemon_tick_step() {
         LAST_PASSIVE_TS=0
         LAST_WEIGHT_UPDATE_TS=0
         LAST_TOPOLOGY_TS=0
-        prepare_mwan_system_state || true
+        if ! prepare_mwan_system_state; then
+            POLICY_OK=0
+            echo "1" > "$RUN_DIR/need_full_rebuild"
+        fi
         reconcile_wwan_cake_up_wans
         [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] && echo "1" > "$RUN_DIR/need_fw4_purge"
         if [ "$prev_ipv6" != "$IPV6_MODE" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
@@ -8717,7 +8862,10 @@ daemon_tick_step() {
     fi
 
     if [ "$force_topo" = "1" ]; then
-        _mwan_reconcile_ecm_policy
+        if ! _mwan_reconcile_ecm_policy; then
+            POLICY_OK=0
+            echo "1" > "$RUN_DIR/need_update"
+        fi
         cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
         if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
             if [ "$IPV6_MODE" = "block_leak" ] || [ "$(_mwan_calc_he_donor_only)" = "1" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
@@ -8979,8 +9127,14 @@ EOF_TK
     read_val "$RUN_DIR/pending_flush_slots" ""; eff_down_slots="$_rv"
 
     # Never retain a terminal all-down blackhole if evidence supporting all-down became invalid (e.g. probe child failed, conflict WAN came up on main table, or discovery failed)!
+    _prev_qpend=0; [ -f "$RUN_DIR/ecm_quiesce_pending" ] && _prev_qpend=1
     compute_active_picks
-    reconcile_mwan_offload_target
+    reconcile_mwan_offload_target || POLICY_OK=0
+    _prev_qpend_diff=0; [ -f "$RUN_DIR/ecm_quiesce_pending" ] && _prev_qpend_diff=1
+    if [ "$_prev_qpend_diff" != "$_prev_qpend" ]; then
+        compute_active_picks
+        echo "1" > "$RUN_DIR/need_update"
+    fi
     if [ "${BAL_COUNT:-0}" -gt 0 ] || ! can_publish_all_down_policy; then
         withdraw_all_down_blackhole "tick_evidence_check" || POLICY_OK=0
     fi

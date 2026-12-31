@@ -1955,3 +1955,124 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     echo "[PASS] r264/r265 M4-A + PID daemon identity + atomic snapshot fail-closed tests"
     echo "[PASS] r262 H1/H2/H3/M1/M2/M3/M4/L1 regression suite"
 )
+
+# r271: ECM soft-pause/soft-resume (no qca-nss-ecm running, preserves dev.nss.general.redirect=1, backoff on failure, upward 0.75/0.25 EWMA)
+(
+    set -eu
+    _r271=$(mktemp -d)
+    trap 'rm -rf "$_r271"' EXIT
+    mkdir -p "$_r271/run" "$_r271/ecm_dbg/ecm_db" "$_r271/ecm_mod" "$_r271/ath_nss"
+    printf '0\n' > "$_r271/ecm_dbg/front_end_ipv4_stop"
+    printf '0\n' > "$_r271/ecm_dbg/front_end_ipv6_stop"
+    printf '0\n' > "$_r271/ecm_dbg/ecm_db/defunct_all"
+    printf '0\n' > "$_r271/nss_redirect"
+    printf '1\n' > "$_r271/ath_nss/nss_offload"
+    cat > "$_r271/t.sh" << 'EOF_R271'
+set -eu
+RUN_DIR="$1/run"
+DOANDUY_ECM_DBG_DIR="$1/ecm_dbg"
+DOANDUY_ECM_MOD_DIR="$1/ecm_mod"
+DOANDUY_NSS_REDIRECT_PATH="$1/nss_redirect"
+DOANDUY_ATH11K_NSS_PARAM="$1/ath_nss/nss_offload"
+DOANDUY_ECM_SOLO_HYST_S=60
+mono_s() { echo "${MOCK_NOW:-100}"; }
+log_evt() { echo "$*" >> "$RUN_DIR/log"; }
+_mwan_uci_get_committed() { case "$2" in main.saved_ecm) echo "${MOCK_SV:-1}" ;; *) echo "" ;; esac; }
+apply_mwan_rps_tuning() { :; }
+EOF_R271
+    sed -n '/^_mwan_quiesce_ecm() {$/,/^}$/p' "$MWAN_BIN" >> "$_r271/t.sh"
+    sed -n '/^_mwan_reconcile_ecm_policy() {$/,/^}$/p' "$MWAN_BIN" >> "$_r271/t.sh"
+    cat >> "$_r271/t.sh" << 'EOF_R271B'
+# 1) Soft-pause writes v4=1, v6=1, defunct_all=1, keeps ecm_mod alive, restores nss_redirect=1
+TARGET_ECM=0; TARGET_MTK_HNAT_INHIBIT=hold; _mwan_reconcile_ecm_policy
+[ "$(cat "$DOANDUY_ECM_DBG_DIR/front_end_ipv4_stop")" = "1" ]
+[ "$(cat "$DOANDUY_ECM_DBG_DIR/front_end_ipv6_stop")" = "1" ]
+[ "$(cat "$DOANDUY_ECM_DBG_DIR/ecm_db/defunct_all")" = "1" ]
+[ "$(cat "$DOANDUY_NSS_REDIRECT_PATH")" = "1" ]
+[ -f "$RUN_DIR/ecm_quiesced" ]
+grep -q 'mode=soft_pause' "$RUN_DIR/log"
+# 2) Soft-resume after 60s hysteresis writes v4=0, v6=0 directly without calling init.d running
+TARGET_ECM=1; MOCK_NOW=200; _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_quiesced" ]
+MOCK_NOW=261; _mwan_reconcile_ecm_policy
+[ ! -f "$RUN_DIR/ecm_quiesced" ]
+[ "$(cat "$DOANDUY_ECM_DBG_DIR/front_end_ipv4_stop")" = "0" ]
+[ "$(cat "$DOANDUY_ECM_DBG_DIR/front_end_ipv6_stop")" = "0" ]
+grep -q 'offload_ecm_restored_for_solo_wan' "$RUN_DIR/log"
+# 3) Missing ecm module without init script sets 30s backoff instead of spamming every 3s
+echo 1 > "$RUN_DIR/ecm_quiesced"; rm -rf "$DOANDUY_ECM_MOD_DIR"
+MOCK_NOW=400; _mwan_reconcile_ecm_policy
+MOCK_NOW=461; _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_restore_backoff_until" ]
+[ "$(cat "$RUN_DIR/ecm_restore_backoff_until")" = "491" ]
+# 4) Missing defunct_all MUST fail closed (no fake ecm_quiesced, sets ecm_quiesce_pending + 30s quiesce backoff)
+rm -f "$RUN_DIR/ecm_quiesced" "$RUN_DIR/ecm_quiesce_backoff_until" "$RUN_DIR/ecm_quiesce_pending" "$DOANDUY_ECM_DBG_DIR/ecm_db/defunct_all"
+mkdir -p "$DOANDUY_ECM_MOD_DIR"; printf '0\n' > "$DOANDUY_ECM_DBG_DIR/front_end_ipv4_stop"
+TARGET_ECM=0; MOCK_NOW=600
+if _mwan_reconcile_ecm_policy; then echo "FAIL: missing defunct_all reported pause ok" >&2; exit 1; fi
+[ ! -f "$RUN_DIR/ecm_quiesced" ]
+[ -f "$RUN_DIR/ecm_quiesce_pending" ]
+[ "$(cat "$RUN_DIR/ecm_quiesce_backoff_until")" = "630" ]
+# 5) Missing front_end_ipv4_stop on restore MUST keep ecm_quiesced and set restore backoff
+rm -f "$RUN_DIR/ecm_restore_backoff_until" "$DOANDUY_ECM_DBG_DIR/front_end_ipv4_stop"
+echo 1 > "$RUN_DIR/ecm_quiesced"
+TARGET_ECM=1; MOCK_NOW=700; _mwan_reconcile_ecm_policy
+[ ! -f "$RUN_DIR/ecm_quiesce_pending" ]
+MOCK_NOW=761; _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_quiesced" ]
+[ "$(cat "$RUN_DIR/ecm_restore_backoff_until")" = "791" ]
+EOF_R271B
+    busybox ash "$_r271/t.sh" "$_r271"
+    # 6) ecm_quiesce_pending clamps compute_active_picks to 1 WAN so steering cannot split across 2 WANs while ECM is active
+    mkdir -p "$_r271/sys_net/wwan0/statistics" "$_r271/sys_net/dd_dw_1/statistics"
+    echo "UP" > "$_r271/run/wan_1.state"; echo "UP" > "$_r271/run/wan_2.state"
+    echo "0" > "$_r271/run/wan_1.dup_standby"; echo "0" > "$_r271/run/wan_2.dup_standby"
+    echo "0" > "$_r271/run/wan_1.self_loop"; echo "0" > "$_r271/run/wan_2.self_loop"
+    echo "1" > "$_r271/run/ecm_quiesce_pending"
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    RUN_DIR="$_r271/run" MWAN_SYS_NET="$_r271/sys_net" WEIGHT_MODE="manual" MODE="balance" BANK_WAN="" GAME_WAN="" compute_active_picks
+    [ "$BAL_COUNT" = "1" ]
+    rm -f "$_r271/run/ecm_quiesce_pending"
+    RUN_DIR="$_r271/run" MWAN_SYS_NET="$_r271/sys_net" WEIGHT_MODE="manual" MODE="balance" BANK_WAN="" GAME_WAN="" compute_active_picks
+    [ "$BAL_COUNT" = "2" ]
+    # 7) Teardown restore failure MUST preserve main.saved_ecm and main.flow_owned (not delete them)
+    cat > "$_r271/td.sh" << 'EOF_R271_TD'
+set -eu
+RUN_DIR="$1/run"
+DOANDUY_ECM_DBG_DIR="$1/td_dbg"
+DOANDUY_ECM_MOD_DIR="$1/td_mod"
+DOANDUY_ECM_INIT="$1/no_init"
+mkdir -p "$DOANDUY_ECM_DBG_DIR/front_end_ipv4_stop" "$DOANDUY_ECM_MOD_DIR"
+restore_mwan_rps_tuning() { :; }
+with_firewall_lock() { "$@"; }
+fw4_reload_safe() { return 0; }
+_mwan_tx_published_rc() { [ "$1" = "0" ]; }
+log_evt() { echo "$*" >> "$RUN_DIR/td_log"; }
+_mwan_uci_get_committed() {
+  case "$1:$2" in
+    doanduy_mwan:main.flow_owned) echo "1" ;;
+    doanduy_mwan:main.saved_ecm) echo "1" ;;
+    doanduy_mwan:main.saved_flow_sw) echo "0" ;;
+    doanduy_mwan:main.saved_flow_hw) echo "0" ;;
+    firewall:@defaults[0].flow_offloading) echo "0" ;;
+    firewall:@defaults[0].flow_offloading_hw) echo "0" ;;
+    *) echo "" ;;
+  esac
+}
+_mwan_uci_apply_isolated() {
+  [ "$1" = "doanduy_mwan" ] && cat "$2" > "$RUN_DIR/td_ops"
+  return 0
+}
+EOF_R271_TD
+    sed -n '/^restore_mwan_system_state() {$/,/^}$/p' "$MWAN_BIN" >> "$_r271/td.sh"
+    cat >> "$_r271/td.sh" << 'EOF_R271_TD2'
+if restore_mwan_system_state; then echo "FAIL: read-only front_end_ipv4_stop returned 0 on teardown" >&2; exit 1; fi
+! grep -q 'delete|main.saved_ecm|' "$RUN_DIR/td_ops"
+! grep -q 'delete|main.flow_owned|' "$RUN_DIR/td_ops"
+grep -q 'restore_ecm_failed' "$RUN_DIR/td_log"
+EOF_R271_TD2
+    busybox ash "$_r271/td.sh" "$_r271"
+    grep -q 'c\*0\.75 + p\*0\.25' "$MWAN_BIN"
+    echo "[PASS] r271 ECM soft-pause/soft-resume + nss_redirect + backoff + steering clamp + teardown saved_ecm + 0.75/0.25 EWMA tests"
+)

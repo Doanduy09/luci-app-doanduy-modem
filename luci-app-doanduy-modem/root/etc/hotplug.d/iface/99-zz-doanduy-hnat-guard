@@ -6,6 +6,10 @@ case "${ACTION:-}" in
 	*) exit 0 ;;
 esac
 . /usr/lib/doanduy_offload.sh
-doanduy_reconcile_mtk_hnat >/dev/null 2>&1 || true
+_hnat_rc=0
+doanduy_reconcile_mtk_hnat >/dev/null 2>&1 || _hnat_rc=$?
+if [ "$_hnat_rc" -eq 2 ] && [ -x /usr/bin/device_opt.sh ]; then
+	/usr/bin/device_opt.sh reconcile_rps >/dev/null 2>&1 || true
+fi
 doanduy_reconcile_lan_ra_default >/dev/null 2>&1 || true
 exit 0

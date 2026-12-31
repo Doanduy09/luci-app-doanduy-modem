@@ -5716,7 +5716,11 @@ EOF_BHO
 
 _mesh_sync_mtk_hnat_now() {
 	[ -r /usr/lib/doanduy_offload.sh ] || return 0
-	( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat ) >/dev/null 2>&1 || true
+	local _hrc=0
+	( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat ) >/dev/null 2>&1 || _hrc=$?
+	if [ "$_hrc" -eq 2 ] && [ -x /usr/bin/device_opt.sh ]; then
+		/usr/bin/device_opt.sh reconcile_rps >/dev/null 2>&1 || true
+	fi
 	return 0
 }
 
@@ -5752,6 +5756,29 @@ _mesh_apply_tun_rps() {
 	[ "$_rmask" != "0" ] || return 0
 	for _rq in "${MESH_SYS_NET:-/sys/class/net}/${_tif}"/queues/rx-*/rps_cpus; do
 		[ -w "$_rq" ] && echo "$_rmask" > "$_rq" 2>/dev/null || true
+	done
+}
+
+# Remove dangling controller dd_l2_n* tunnels & stale /32 routes after demoting temp_master -> l2_node.
+# Preserves dd_l2_tun, dd_mesh_l2_guard, dd_dw_*, and dd_bh_*.
+_mesh_purge_stale_ctrl_tunnels() {
+	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
+	local _snet="${MESH_SYS_NET:-/sys/class/net}" _bh_dev="${FLAT_BH_DEV:-br-meshbh}" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _pfx="${FLAT_L2_TUN_PREFIX:-dd_l2_}"
+	[ -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" ] && return 0
+	[ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.temp_master_active 2>/dev/null || echo 0)" = "1" ] && return 0
+	local _cur_role="" _td="" _tbn="" _toct=""
+	command -v get_active_role >/dev/null 2>&1 && _cur_role=$(get_active_role 2>/dev/null || true)
+	[ "$_cur_role" = "node" ] || return 0
+	for _td in "${_snet}"/${_pfx}n[0-9]*; do
+		[ -e "$_td" ] || continue
+		_tbn=$(basename "$_td")
+		_toct="${_tbn#${_pfx}n}"
+		case "$_toct" in ''|*[!0-9]*) continue ;; esac
+		rm -f "/tmp/doanduy_mesh_tun_miss_n${_toct}" 2>/dev/null || true
+		ip route del "${_bh_pfx}.${_toct}/32" dev "$_bh_dev" 2>/dev/null || true
+		ip link set dev "$_tbn" nomaster 2>/dev/null || true
+		ip link set dev "$_tbn" down 2>/dev/null || true
+		ip link del dev "$_tbn" 2>/dev/null || true
 	done
 }
 
@@ -8977,14 +9004,30 @@ _mesh_guard_mtk_wed_rps() {
 		[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && return 0
 		[ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ] && return 0
 	fi
-	local _wif="" _q="" _dirty=0
+	local _hnat_st="unknown" _ht_raw="" _nc=1 _wif="" _q="" _dirty=0
+	if [ -r /sys/kernel/debug/hnat/hook_toggle ]; then
+		_ht_raw=$(tr 'A-Z' 'a-z' < /sys/kernel/debug/hnat/hook_toggle 2>/dev/null | tr -d ' \t\r\n')
+		case "$_ht_raw" in
+			*enabled*|1|on|true) _hnat_st="enabled" ;;
+			*disabled*|0|off|false) _hnat_st="disabled" ;;
+		esac
+	fi
+	[ "$_hnat_st" = "unknown" ] && return 0
+	_nc=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 	for _wif in /sys/class/net/ra* /sys/class/net/apcli*; do
 		[ -d "$_wif" ] || continue
 		for _q in "${_wif}"/queues/rx-*/rps_cpus; do
 			[ -r "$_q" ] || continue
-			if [ -n "$(tr -d '0,\n\r ' < "$_q" 2>/dev/null)" ]; then
-				_dirty=1
-				break 2
+			if [ "$_hnat_st" = "enabled" ]; then
+				if [ -n "$(tr -d '0,\n\r ' < "$_q" 2>/dev/null)" ]; then
+					_dirty=1
+					break 2
+				fi
+			elif [ "${_nc:-1}" -ge 2 ] 2>/dev/null; then
+				if [ -z "$(tr -d '0,\n\r ' < "$_q" 2>/dev/null)" ]; then
+					_dirty=1
+					break 2
+				fi
 			fi
 		done
 	done
@@ -8993,7 +9036,7 @@ _mesh_guard_mtk_wed_rps() {
 		mkdir -p "$(dirname "$_hplock")" 2>/dev/null || true
 		(
 			flock -n 6 2>/dev/null || exit 0
-			DOANDUY_IN_HP_LOCK=1 /usr/bin/device_opt.sh apply_boot 6>&- >/dev/null 2>&1 || true
+			DOANDUY_IN_HP_LOCK=1 /usr/bin/device_opt.sh reconcile_rps 6>&- >/dev/null 2>&1 || true
 		) 6>>"$_hplock"
 	fi
 }
@@ -12723,6 +12766,7 @@ apply_wired_node_role() {
 	local _my_role_ep=""
 	_my_role_ep=$(_bump_role_epoch)
 	command -v _mesh_teardown_ctrl_donor_peers >/dev/null 2>&1 && _mesh_teardown_ctrl_donor_peers || true
+	command -v _mesh_purge_stale_ctrl_tunnels >/dev/null 2>&1 && _mesh_purge_stale_ctrl_tunnels || true
 	rm -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || true
 	if [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.temp_master_active 2>/dev/null || echo 0)" = "1" ]; then
 		local _wn_tmops=""
@@ -13130,6 +13174,7 @@ apply_wired_node_role() {
 	fi
 	if [ "$_use_flat_l2" = "1" ] && [ -n "$_brsec" ]; then
 		_mesh_teardown_l2_tunnels "${FLAT_L2_NODE_TUN:-dd_l2_tun}"
+		command -v _mesh_purge_stale_ctrl_tunnels >/dev/null 2>&1 && _mesh_purge_stale_ctrl_tunnels || true
 		if [ "$_need_wan_dis" = "1" ] || [ "$_has_lres" = "1" ] || [ -n "$(_mesh_uci_get_committed network mesh_uplink 2>/dev/null)" ] || \
 		   [ "$cur_lan_ip" != "$_flat_lan_ip" ] || [ "$(_mesh_uci_get_committed network lan.gateway 2>/dev/null || true)" != "$target_gw" ] || \
 		   ! _mesh_list_has_tok network "$_brsec" ports "$wan_dev"; then
@@ -13574,6 +13619,7 @@ apply_node_role() {
 		fi
 		rm -f /tmp/doanduy_mesh_applied_wifi_hash 2>/dev/null || true
 	fi
+	command -v _mesh_purge_stale_ctrl_tunnels >/dev/null 2>&1 && _mesh_purge_stale_ctrl_tunnels || true
 	clear_mesh_mgmt_aliases
 	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 	set_bridge_stp_prio 32768
@@ -16407,19 +16453,34 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		} | sort -u
 	}
 	if [ "$role" = "controller" ] && [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_BH_DEV:-br-meshbh}" ]; then
-		local _bh_arps="" _bh_ip="" _bh_mac="" _bh_oct="" _bh_arp_cnt=0 _bh_sweep_f="${_p_rdir}/bh_last_sweep_ts" _bh_now=0 _bh_last_sw=0
+		local _bh_arps="" _bh_ip="" _bh_mac="" _bh_oct="" _bh_arp_cnt=0 _bh_sweep_f="${_p_rdir}/bh_last_sweep_ts" _bh_pwds_f="${_p_rdir}/bh_prev_wds_cnt" _bh_now=0 _bh_last_sw=0 _bh_prev_wds=0 _bh_do_full=0 _bh_win_open=0
 		_bh_arps=$(_mesh_collect_bh_arps)
 		[ -n "$_bh_arps" ] && _bh_arp_cnt=$(printf '%s\n' "$_bh_arps" | awk 'NF>0{c++} END{print c+0}')
 		_bh_now=$(command -v mono_now >/dev/null 2>&1 && mono_now || awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s 2>/dev/null || echo 0)
 		[ -r "$_bh_sweep_f" ] && _bh_last_sw=$(tr -cd '0-9' < "$_bh_sweep_f" 2>/dev/null || echo 0)
+		[ -r "$_bh_pwds_f" ] && _bh_prev_wds=$(tr -cd '0-9' < "$_bh_pwds_f" 2>/dev/null || echo 0)
 		if [ "${wds_cnt:-0}" -gt 0 ] || [ "${arp_cnt:-0}" -gt 0 ] || [ "${_bh_arp_cnt:-0}" -gt 0 ]; then
-			if [ "${wds_cnt:-0}" -gt "${_bh_arp_cnt:-0}" ] || [ "${_bh_last_sw:-0}" -eq 0 ] || [ "$_bh_now" -lt "${_bh_last_sw:-0}" ] || [ $((_bh_now - ${_bh_last_sw:-0})) -ge 60 ]; then
+			if command -v _mesh_is_join_window_open >/dev/null 2>&1 && _mesh_is_join_window_open; then _bh_win_open=1; fi
+			if [ -f "${PAIR_UNTIL_FILE:-/tmp/doanduy_mesh_pair_until}" ]; then _bh_win_open=1; fi
+			if [ "${_bh_last_sw:-0}" -eq 0 ] || [ "$_bh_now" -lt "${_bh_last_sw:-0}" ]; then
+				_bh_do_full=1
+			elif [ $((_bh_now - ${_bh_last_sw:-0})) -ge 300 ]; then
+				_bh_do_full=1
+			elif [ $((_bh_now - ${_bh_last_sw:-0})) -ge 30 ]; then
+				if [ "$_bh_win_open" = "1" ] || [ "${wds_cnt:-0}" -gt "${_bh_prev_wds:-0}" ]; then
+					_bh_do_full=1
+				fi
+			fi
+			if [ "$_bh_do_full" = "1" ] || [ "${wds_cnt:-0}" -le "${_bh_prev_wds:-0}" ]; then
+				printf '%s\n' "${wds_cnt:-0}" > "$_bh_pwds_f" 2>/dev/null || true
+			fi
+			if [ "$_bh_do_full" = "1" ]; then
 				printf '%s\n' "$_bh_now" > "$_bh_sweep_f" 2>/dev/null || true
 				for _bh_oct in $(seq 10 49); do
 					ping -c 1 -W 1 -I "${FLAT_BH_DEV:-br-meshbh}" "${FLAT_BH_PFX:-172.31.253}.${_bh_oct}" </dev/null >/dev/null 2>&1 8>&- 9>&- &
 				done
 			else
-				local _known_bh_octs=" " _kb_td="" _kb_sfx="" _kb_o=""
+				local _known_bh_octs=" " _kb_td="" _kb_sfx="" _kb_o="" _pm_ip="" _pm_o=""
 				while IFS='|' read -r _bh_ip _bh_mac; do
 					[ -n "$_bh_ip" ] || continue
 					_kb_o="${_bh_ip##*.}"
@@ -16438,6 +16499,21 @@ EOF_KB1
 						;;
 					esac
 				done
+				if [ -r "${PEER_IP_MAP_FILE:-/etc/config/doanduy_mesh_peer_map}" ]; then
+					while read -r _ _pm_ip _; do
+						case "$_pm_ip" in
+							[0-9]*.[0-9]*.[0-9]*.[0-9]*)
+								_pm_o="${_pm_ip##*.}"
+								case "$_pm_o" in ''|*[!0-9]*) ;; *)
+									if [ "$_pm_o" -ge 2 ] && [ "$_pm_o" -le 254 ]; then
+										case "$_known_bh_octs" in *" ${_pm_o} "*) ;; *) _known_bh_octs="${_known_bh_octs}${_pm_o} " ;; esac
+									fi
+									;;
+								esac
+								;;
+						esac
+					done < "${PEER_IP_MAP_FILE:-/etc/config/doanduy_mesh_peer_map}"
+				fi
 				for _bh_oct in $_known_bh_octs; do
 					ping -c 1 -W 1 -I "${FLAT_BH_DEV:-br-meshbh}" "${FLAT_BH_PFX:-172.31.253}.${_bh_oct}" </dev/null >/dev/null 2>&1 8>&- 9>&- &
 				done
@@ -18993,6 +19069,7 @@ reconcile_once() {
 					if [ ! -f "${NODE_PAUSED_FLAG:-/tmp/doanduy_mesh_node_paused}" ] || [ "$_l2_svc_cur" != "l2_node" ] || [ "$_l2_svc_now" -lt "$_l2_svc_last" ] || [ $((_l2_svc_now - _l2_svc_last)) -ge 15 ]; then
 						printf '%s\n' "$_l2_svc_now" > /tmp/doanduy_mesh_l2_svc_chk_ts 2>/dev/null || true
 						sync_node_services l2_node || true
+						command -v _mesh_purge_stale_ctrl_tunnels >/dev/null 2>&1 && _mesh_purge_stale_ctrl_tunnels || true
 						command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
 					fi
 					local _l2_keep_lost=0

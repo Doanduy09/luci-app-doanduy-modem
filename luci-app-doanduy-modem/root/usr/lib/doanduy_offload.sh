@@ -52,6 +52,34 @@ doanduy_has_active_qca_nss() {
 	return 1
 }
 
+# Check whether Qualcomm ECM routed IPv4 front-end is actively accelerating (not soft-paused).
+# Falls back to module/debugfs presence when front_end_ipv4_stop is absent (e.g. minimal mocks).
+doanduy_is_qca_ecm_frontend_active() {
+	local _r _v4 _mods
+	_r=$(_doanduy_offload_root)
+	if [ -r "${_r}/sys/kernel/debug/ecm/front_end_ipv4_stop" ]; then
+		_v4=$(tr -d ' \t\r\n' < "${_r}/sys/kernel/debug/ecm/front_end_ipv4_stop" 2>/dev/null || true)
+		case "$_v4" in
+			0) return 0 ;;
+			1) return 1 ;;
+		esac
+	fi
+	if [ -d "${_r}/sys/module/ecm" ] || [ -d "${_r}/sys/kernel/debug/ecm" ]; then
+		return 0
+	fi
+	_mods=$(_doanduy_list_modules)
+	[ -n "$_mods" ] && printf '%s\n' "$_mods" | grep -qE '^ecm$' && return 0
+	return 1
+}
+
+doanduy_has_ath11k_nss_offload() {
+	local _r _v
+	_r=$(_doanduy_offload_root)
+	[ -r "${_r}/sys/module/ath11k/parameters/nss_offload" ] || return 1
+	_v=$(tr -d ' \t\r\n' < "${_r}/sys/module/ath11k/parameters/nss_offload" 2>/dev/null || true)
+	[ "$_v" = "1" ]
+}
+
 doanduy_has_active_mtk_hnat() {
 	local _r _ht _mods _has_mod=0
 	_r=$(_doanduy_offload_root)
