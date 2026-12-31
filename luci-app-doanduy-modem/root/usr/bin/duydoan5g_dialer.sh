@@ -3,6 +3,203 @@
 # DOANDUY 5G Supervised Netifd Dialer (MBIM/QMI/DHCP)
 . /lib/functions.sh
 . /lib/netifd/netifd-proto.sh
+# Embedded udhcpc callback for proto=duydoan5g (no_device=1 requires explicit netdev in proto_init_update, never "*").
+# Runs BEFORE any dialer lock/PID initialization so udhcpc's overwritten $interface (=netdev) never creates bogus state.
+if [ "${DUYDOAN5G_UDHCPC_HOOK:-0}" = "1" ]; then
+    _dh_act="${1:-}"
+    _dh_if="${DUYDOAN5G_IFACE:-}"
+    _dh_nd="${DUYDOAN5G_NETDEV:-${interface:-}}"
+    _dh_gen="${DUYDOAN5G_GEN:-}"
+    _dh_tok="${DUYDOAN5G_DHCP_TOKEN:-}"
+    _dh_idx="${DUYDOAN5G_IFINDEX:-}"
+    _dh_met="${DUYDOAN5G_METRIC:-10}"
+    _dh_run="${WWAN_RUN_DIR:-/var/run/doanduy}"
+    _dh_ld="${WWAN_LOCK_DIR:-/var/lock}"
+    _dh_sys="${WWAN_SYSFS:-/sys}"
+    case "$_dh_act" in deconfig|bound|renew) ;; *) exit 0 ;; esac
+    case "$_dh_if" in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+    case "$_dh_nd" in ''|'*'|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+    _dh_safe_if=$(printf '%s' "$_dh_if" | tr -cd 'A-Za-z0-9_.-')
+    _dh_safe_nd=$(printf '%s' "$_dh_nd" | tr -cd 'A-Za-z0-9_.-')
+    mkdir -p "$_dh_run" "$_dh_ld" 2>/dev/null || true
+    _dh_cb_lk="${_dh_ld}/duydoan5g_dhcp_cb_${_dh_safe_if}.lock"
+    _dh_tok_f="${_dh_run}/dhcp4_active_tok_${_dh_safe_if}"
+    _dh_lease_f="${_dh_run}/dhcp4_lease_${_dh_safe_if}"
+    _dh_retry_f="${_dh_run}/dhcp4_withdraw_retry_${_dh_safe_if}"
+    _dh_id_f="${_dh_run}/duydoan5g_${_dh_safe_if}.id"
+    _dh_cl_f="${_dh_run}/claimed_netdev_${_dh_safe_nd}"
+    _dh_valid_ipv4() {
+        case "${1:-}" in *[!0-9.]*|.*|*.|*..*|"") return 1 ;; esac
+        printf '%s' "$1" | awk -F. 'NF==4{ok=1;for(i=1;i<=4;i++){if($i+0>255||length($i)>3)ok=0}exit !ok} {exit 1}'
+    }
+    _dh_parse_rfc3442() {
+        # Emit "target/mask|gw" per valid tuple; reject malformed entries.
+        set -- $1
+        local _max=128 _dst="" _gw="" _t="" _m=""
+        while [ $# -ge 2 ] && [ "$_max" -gt 0 ]; do
+            _dst="$1"; _gw="$2"; shift 2
+            case "$_dst" in */*) _t="${_dst%%/*}"; _m="${_dst##*/}" ;; *) continue ;; esac
+            case "$_m" in ''|*[!0-9]*) continue ;; esac
+            [ "$_m" -ge 0 ] && [ "$_m" -le 32 ] 2>/dev/null || continue
+            _dh_valid_ipv4 "$_t" || continue
+            _dh_valid_ipv4 "$_gw" || continue
+            printf '%s|%s|%s\n' "$_t" "$_m" "$_gw"
+            _max=$((_max - 1))
+        done
+    }
+    _dh_rc=0
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>>"$_dh_cb_lk"; } 2>/dev/null || exit 0
+            _wi=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _wi=$((_wi + 1))
+                [ "$_wi" -ge 30 ] && exit 0
+                usleep 100000 2>/dev/null || sleep 1
+            done
+        fi
+        # Revalidate active token, live owner PID+start_ticks+gen, claimed netdev, and ifindex under cb lock.
+        [ -r "$_dh_tok_f" ] || exit 0
+        _live_tok=$(tr -d '\r\n' < "$_dh_tok_f" 2>/dev/null || true)
+        [ -n "$_dh_tok" ] && [ "$_live_tok" = "$_dh_tok" ] || exit 0
+        if [ -r "$_dh_id_f" ]; then
+            IFS='|' read -r _id_p _id_t _id_g < "$_dh_id_f" 2>/dev/null || exit 0
+            [ -n "$_dh_gen" ] && [ "$_id_g" = "$_dh_gen" ] || exit 0
+            case "$_id_p" in ''|*[!0-9]*) exit 0 ;; esac
+            kill -0 "$_id_p" 2>/dev/null || exit 0
+            if [ -n "$_id_t" ] && [ "$_id_t" != "0" ] && [ -r "/proc/${_id_p}/stat" ]; then
+                _cur_t=$(sed 's/^.*)[[:space:]]*//' "/proc/${_id_p}/stat" 2>/dev/null | awk '{print $20}')
+                [ -n "$_cur_t" ] && [ "$_cur_t" = "$_id_t" ] || exit 0
+            fi
+        else
+            exit 0
+        fi
+        if [ -r "$_dh_cl_f" ]; then
+            IFS='|' read -r _cl_i _cl_p _cl_t _cl_g < "$_dh_cl_f" 2>/dev/null || exit 0
+            [ "$_cl_i" = "$_dh_if" ] && [ "$_cl_g" = "$_dh_gen" ] || exit 0
+        fi
+        if [ -n "$_dh_idx" ]; then
+            _cur_idx=$(tr -cd '0-9' < "${_dh_sys}/class/net/${_dh_nd}/ifindex" 2>/dev/null || true)
+            [ -n "$_cur_idx" ] && [ "$_cur_idx" = "$_dh_idx" ] || exit 0
+        fi
+        _dh_def_rt=$(uci -q get "network.${_dh_if}.defaultroute" 2>/dev/null || echo 1)
+        _dh_peerdns=$(uci -q get "network.${_dh_if}.peerdns" 2>/dev/null || echo 1)
+        _dh_uci_met=$(uci -q get "network.${_dh_if}.metric" 2>/dev/null || true)
+        _dh_use_met=""
+        [ -z "$_dh_uci_met" ] && _dh_use_met="$_dh_met"
+        case "$_dh_act" in
+            bound|renew)
+                _dh_valid_ipv4 "${ip:-}" || exit 0
+                _sub="${subnet:-255.255.255.0}"
+                _dh_valid_ipv4 "$_sub" || _sub="255.255.255.0"
+                proto_init_update "$_dh_nd" 1
+                proto_add_ipv4_address "$ip" "$_sub"
+                _ip_net=""; _gw_net=""; _NETWORK=""
+                if command -v ipcalc.sh >/dev/null 2>&1; then
+                    eval "$(ipcalc.sh "${ip}/${_sub}" 2>/dev/null | grep -E '^NETWORK=')"
+                    _ip_net="${NETWORK:-}"
+                elif command -v ipcalc >/dev/null 2>&1; then
+                    _NETWORK=""
+                    ipcalc "${ip}/${_sub}" >/dev/null 2>&1 && _ip_net="${NETWORK:-}"
+                fi
+                # RFC 3442 precedence: option 121 (staticroutes) > option 249 (msstaticroutes) > router; suppress $router when classless routes exist.
+                _cl_src=""
+                [ -n "${staticroutes:-}" ] && _cl_src="$staticroutes"
+                [ -z "$_cl_src" ] && [ -n "${msstaticroutes:-}" ] && _cl_src="$msstaticroutes"
+                _added_cl=0
+                if [ -n "$_cl_src" ]; then
+                    _cl_tuples=$(_dh_parse_rfc3442 "$_cl_src")
+                    while IFS='|' read -r _rt _rm _rg; do
+                        [ -n "$_rt" ] || continue
+                        if [ "$_rt" = "0.0.0.0" ] && [ "$_rm" = "0" ] && [ "$_dh_def_rt" = "0" ]; then
+                            _added_cl=1
+                            continue
+                        fi
+                        if [ -n "$_dh_use_met" ]; then
+                            proto_add_ipv4_route "$_rt" "$_rm" "$_rg" "$ip" "$_dh_use_met"
+                        else
+                            proto_add_ipv4_route "$_rt" "$_rm" "$_rg" "$ip"
+                        fi
+                        _added_cl=1
+                    done <<EOF_DD_CL
+$_cl_tuples
+EOF_DD_CL
+                fi
+                if [ "$_added_cl" -eq 0 ] && [ "$_dh_def_rt" != "0" ]; then
+                    for _rg in ${router:-}; do
+                        _dh_valid_ipv4 "$_rg" || continue
+                        _gw_net=""
+                        if command -v ipcalc.sh >/dev/null 2>&1; then
+                            eval "$(ipcalc.sh "${_rg}/${_sub}" 2>/dev/null | grep -E '^NETWORK=')"
+                            _gw_net="${NETWORK:-}"
+                        fi
+                        if [ -n "$_ip_net" ] && [ -n "$_gw_net" ] && [ "$_ip_net" != "$_gw_net" ]; then
+                            proto_add_ipv4_route "$_rg" 32 "" "$ip"
+                        fi
+                        if [ -n "$_dh_use_met" ]; then
+                            proto_add_ipv4_route 0.0.0.0 0 "$_rg" "$ip" "$_dh_use_met"
+                        else
+                            proto_add_ipv4_route 0.0.0.0 0 "$_rg" "$ip"
+                        fi
+                    done
+                fi
+                _has_dns=0
+                if [ "$_dh_peerdns" != "0" ]; then
+                    for _d in ${dns:-}; do
+                        _dh_valid_ipv4 "$_d" || continue
+                        proto_add_dns_server "$_d"
+                        _has_dns=1
+                    done
+                    if [ "$_has_dns" -eq 0 ]; then
+                        proto_add_dns_server 8.8.8.8
+                        proto_add_dns_server 1.1.1.1
+                    fi
+                    for _dom in ${domain:-}; do
+                        proto_add_dns_search "$_dom"
+                    done
+                fi
+                proto_add_data
+                [ -n "${lease:-}" ] && json_add_int leasetime "$lease"
+                [ -n "${serverid:-}" ] && json_add_string dhcpserver "$serverid"
+                proto_close_data
+                if proto_send_update "$_dh_if"; then
+                    rm -f "$_dh_retry_f" 2>/dev/null || true
+                    _lt="${_dh_lease_f}.tmp.$$"
+                    if printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$_dh_tok" "$_dh_gen" "$_dh_nd" "${_dh_idx:-0}" "$ip" "$_sub" "${router:-}" "${dns:-}" > "$_lt" 2>/dev/null; then
+                        mv -f "$_lt" "$_dh_lease_f" 2>/dev/null || rm -f "$_lt" 2>/dev/null || true
+                    else
+                        rm -f "$_lt" 2>/dev/null || true
+                    fi
+                else
+                    exit 1
+                fi
+                ;;
+            deconfig)
+                # Ignore initial startup deconfig before this launch has bound a lease.
+                [ -r "$_dh_lease_f" ] || exit 0
+                IFS='|' read -r _lf_tok _lf_gen _lf_nd _lf_rest < "$_dh_lease_f" 2>/dev/null || exit 0
+                [ "$_lf_tok" = "$_dh_tok" ] && [ "$_lf_gen" = "$_dh_gen" ] || exit 0
+                _keep_up=0
+                if ip -6 addr show dev "$_dh_nd" scope global 2>/dev/null | grep -q 'inet6 '; then
+                    _keep_up=1
+                elif command -v ubus >/dev/null 2>&1; then
+                    _v6a=$(ubus call "network.interface.${_dh_if}_6" status 2>/dev/null | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
+                    [ -n "$_v6a" ] && _keep_up=1
+                fi
+                proto_init_update "$_dh_nd" "$_keep_up"
+                rm -f "$_dh_lease_f" 2>/dev/null || true
+                if proto_send_update "$_dh_if"; then
+                    rm -f "$_dh_retry_f" 2>/dev/null || true
+                else
+                    printf '%s|%s\n' "$_dh_tok" "$(date +%s 2>/dev/null || echo 0)" > "$_dh_retry_f" 2>/dev/null || true
+                    exit 1
+                fi
+                ;;
+        esac
+        exit 0
+    ) || _dh_rc=$?
+    exit "$_dh_rc"
+fi
 for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh"; do
     [ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
 done
@@ -338,6 +535,175 @@ stop_pid_graceful() {
     kill -KILL "$p" 2>/dev/null || true
 }
 
+dd_retry_dhcp4_withdraw() {
+    local _safe_if="" _cb_lk="" _lf="" _rf="" _keep_up=0 _v6a=""
+    _safe_if=$(printf '%s' "${interface:-}" | tr -cd 'A-Za-z0-9_.-')
+    _cb_lk="${WWAN_LOCK_DIR:-/var/lock}/duydoan5g_dhcp_cb_${_safe_if}.lock"
+    _lf="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_lease_${_safe_if}"
+    _rf="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_withdraw_retry_${_safe_if}"
+    [ -r "$_rf" ] && [ ! -r "$_lf" ] || return 0
+    _keep_up=0
+    if ip -6 addr show dev "${IFNAME:-}" scope global 2>/dev/null | grep -q 'inet6 '; then
+        _keep_up=1
+    elif command -v ubus >/dev/null 2>&1; then
+        _v6a=$(ubus call "network.interface.${_safe_if}_6" status 2>/dev/null | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
+        [ -n "$_v6a" ] && _keep_up=1
+    fi
+    proto_init_update "${IFNAME:-}" "$_keep_up"
+    proto_send_update "$interface" && rm -f "$_rf" 2>/dev/null || return 1
+    return 0
+}
+
+dd_revoke_dhcp4_client() {
+    local _safe_if="" _cb_lk="" _tok_f="" _lf="" _rf="" _rev_rc=0
+    _safe_if=$(printf '%s' "${interface:-}" | tr -cd 'A-Za-z0-9_.-')
+    _cb_lk="${WWAN_LOCK_DIR:-/var/lock}/duydoan5g_dhcp_cb_${_safe_if}.lock"
+    _tok_f="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_active_tok_${_safe_if}"
+    _lf="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_lease_${_safe_if}"
+    _rf="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_withdraw_retry_${_safe_if}"
+    mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>>"$_cb_lk"; } 2>/dev/null || exit 1
+            _wi=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _wi=$((_wi + 1))
+                [ "$_wi" -ge 50 ] && exit 1
+                usleep 100000 2>/dev/null || sleep 1
+            done
+        fi
+        # Preserve and flush any pending failed-withdrawal retry under cb lock before revoking state.
+        if [ -r "$_rf" ] && [ ! -r "$_lf" ]; then
+            if command -v dd_retry_dhcp4_withdraw >/dev/null 2>&1 && dd_retry_dhcp4_withdraw; then
+                rm -f "$_tok_f" "$_lf" "$_rf" 2>/dev/null || true
+                exit 0
+            else
+                rm -f "$_tok_f" "$_lf" 2>/dev/null || true
+                exit 0
+            fi
+        fi
+        rm -f "$_tok_f" "$_lf" "$_rf" 2>/dev/null || true
+        exit 0
+    ) || _rev_rc=$?
+    stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START" 4
+    UDHCPC_PID=""; UDHCPC_START=""
+    return "$_rev_rc"
+}
+
+dd_teardown_dynamic_dhcpv6() {
+    local _v6_if="${interface}_6"
+    if command -v ubus >/dev/null 2>&1 && ubus list 2>/dev/null | grep -qx "network.interface.${_v6_if}"; then
+        ubus call "network.interface.${_v6_if}" down >/dev/null 2>&1 || true
+        ubus call "network.interface.${_v6_if}" remove >/dev/null 2>&1 || true
+    fi
+    rm -f "/tmp/doanduy_dynv6_${_v6_if}.cfg" 2>/dev/null || true
+}
+
+dd_release_claimed_netdev() {
+    local _nd="${1:-${IFNAME:-}}" _safe_nd="" _cf="" _lk="" _ci="" _cp="" _ct="" _cg=""
+    [ -n "$_nd" ] || return 0
+    _safe_nd=$(printf '%s' "$_nd" | tr -cd 'A-Za-z0-9_.-')
+    _cf="${WWAN_RUN_DIR:-/var/run/doanduy}/claimed_netdev_${_safe_nd}"
+    _lk="${WWAN_LOCK_DIR:-/var/lock}/doanduy_netdev_${_safe_nd}.lock"
+    [ -e "$_cf" ] || return 0
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>>"$_lk"; } 2>/dev/null || exit 0
+            _wi=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _wi=$((_wi + 1))
+                [ "$_wi" -ge 15 ] && exit 0
+                usleep 100000 2>/dev/null || sleep 1
+            done
+        fi
+        if [ -r "$_cf" ]; then
+            IFS='|' read -r _ci _cp _ct _cg < "$_cf" 2>/dev/null || true
+            if [ "$_ci" = "$interface" ] && [ "$_cp" = "$$" ] && [ "$_cg" = "${DIALER_GEN:-}" ]; then
+                rm -f "$_cf" 2>/dev/null || true
+            fi
+        fi
+    ) 2>/dev/null || true
+}
+
+# Lock-free wait arbitration: claim under leaf lock -> RELEASE lock -> tear down mwan_auto & wait <=2s -> REACQUIRE & revalidate!
+dd_claim_netdev_and_evict_mwan() {
+    local _nd="${1:-${IFNAME:-}}" _safe_nd="" _cf="" _lk="" _mwan_name="" _w=0 _cl_rc=0
+    [ -n "$_nd" ] || return 0
+    _safe_nd=$(printf '%s' "$_nd" | tr -cd 'A-Za-z0-9_.-')
+    _cf="${WWAN_RUN_DIR:-/var/run/doanduy}/claimed_netdev_${_safe_nd}"
+    _lk="${WWAN_LOCK_DIR:-/var/lock}/doanduy_netdev_${_safe_nd}.lock"
+    _mwan_name="mwan_auto_$(printf '%s' "$_nd" | sed 's/[^A-Za-z0-9_]/_/g')"
+    mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>>"$_lk"; } 2>/dev/null || exit 1
+            _wi=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _wi=$((_wi + 1))
+                [ "$_wi" -ge 15 ] && exit 1
+                usleep 100000 2>/dev/null || sleep 1
+            done
+        fi
+        if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$_nd" "$interface"; then
+            exit 2
+        fi
+        _ct="${_cf}.tmp.$$"
+        printf '%s|%s|%s|%s\n' "$interface" "$$" "${MY_START_TICKS:-0}" "${DIALER_GEN:-0}" > "$_ct" 2>/dev/null && mv -f "$_ct" "$_cf" 2>/dev/null || { rm -f "$_ct" 2>/dev/null || true; exit 1; }
+        exit 0
+    ) || _cl_rc=$?
+    [ "$_cl_rc" -eq 0 ] || return "$_cl_rc"
+    # Outside leaf lock: remove transient mwan_auto_* if active AND wait up to 2s even if only its udhcpc PID survives.
+    _mp=$(cat "/var/run/udhcpc-${_mwan_name}.pid" 2>/dev/null | tr -cd '0-9' || true)
+    _mwan_has_ubus=0
+    command -v ubus >/dev/null 2>&1 && ubus list 2>/dev/null | grep -qx "network.interface.${_mwan_name}" && _mwan_has_ubus=1
+    if [ "$_mwan_has_ubus" -eq 1 ] || { [ -n "$_mp" ] && kill -0 "$_mp" 2>/dev/null; }; then
+        if [ "$_mwan_has_ubus" -eq 1 ]; then
+            ubus call "network.interface.${_mwan_name}" down >/dev/null 2>&1 || true
+            ubus call "network.interface.${_mwan_name}" remove >/dev/null 2>&1 || true
+        fi
+        _w=0
+        while [ "$_w" -lt 20 ]; do
+            _mp=$(cat "/var/run/udhcpc-${_mwan_name}.pid" 2>/dev/null | tr -cd '0-9' || true)
+            _mwan_has_ubus=0
+            command -v ubus >/dev/null 2>&1 && ubus list 2>/dev/null | grep -qx "network.interface.${_mwan_name}" && _mwan_has_ubus=1
+            if [ "$_mwan_has_ubus" -eq 0 ] && { [ -z "$_mp" ] || ! kill -0 "$_mp" 2>/dev/null; }; then
+                break
+            fi
+            usleep 100000 2>/dev/null || { sleep 1; _w=$((_w + 9)); }
+            _w=$((_w + 1))
+        done
+        _mp=$(cat "/var/run/udhcpc-${_mwan_name}.pid" 2>/dev/null | tr -cd '0-9' || true)
+        _mwan_has_ubus=0
+        command -v ubus >/dev/null 2>&1 && ubus list 2>/dev/null | grep -qx "network.interface.${_mwan_name}" && _mwan_has_ubus=1
+        if [ "$_mwan_has_ubus" -eq 1 ] || { [ -n "$_mp" ] && kill -0 "$_mp" 2>/dev/null; }; then
+            logger -t duydoan5g "Failed to evict transient $_mwan_name (pid=${_mp:-none}) from $_nd within 2s; aborting claim" 2>/dev/null || true
+            dd_release_claimed_netdev "$_nd"
+            return 1
+        fi
+    fi
+    # Reacquire leaf lock and revalidate ownership before proceeding.
+    _cl_rc=0
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>>"$_lk"; } 2>/dev/null || exit 1
+            _wi=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _wi=$((_wi + 1))
+                [ "$_wi" -ge 15 ] && exit 1
+                usleep 100000 2>/dev/null || sleep 1
+            done
+        fi
+        IFS='|' read -r _ci _cp _ct _cg < "$_cf" 2>/dev/null || exit 2
+        [ "$_ci" = "$interface" ] && [ "$_cp" = "$$" ] && [ "$_cg" = "${DIALER_GEN:-0}" ] || exit 2
+        if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$_nd" "$interface"; then
+            rm -f "$_cf" 2>/dev/null || true
+            exit 2
+        fi
+        exit 0
+    ) || _cl_rc=$?
+    return "$_cl_rc"
+}
+
 cleanup_and_exit() {
     trap '' TERM INT HUP
     STOP_REQ=1
@@ -350,8 +716,9 @@ cleanup_and_exit() {
     fi
     [ -n "${qmap_mux:-}" ] && qmap_teardown_subif 2>/dev/null || true
     [ "${PASSTHROUGH_ACTIVE:-0}" = "1" ] && dd_passthrough_teardown "$interface" 2>/dev/null || true
-    stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START" 4
+    dd_revoke_dhcp4_client
     stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START" 4
+    dd_release_claimed_netdev "$IFNAME"
     if [ "$UMBIM_ACTIVE" = "1" ] && [ -n "$UMBIM_TID" ] && [ -c "$CTRL_DEV" ]; then
         mbim_close_session "$UMBIM_TID" || logger -t duydoan5g "Failed to close MBIM session cleanly on $IFNAME"
     fi
@@ -932,7 +1299,7 @@ detect_endpoint() {
         _mbim_retry_pending_pci_rescan
         IFNAME=""; CTRL_DEV=""; NET_DRV=""; MODE=""
         local entry d net drv has_dhcp_modem=0
-        local _best_cm_ctrl="" _best_cm_net="" _best_cm_drv="" _best_cm_mode="" _best_cm_auth="" _best_cm_pri=999 _cm_mode="" _cm_pri=50
+        local _best_cm_ctrl="" _best_cm_net="" _best_cm_drv="" _best_cm_mode="" _best_cm_auth="" _best_cm_pri=999 _best_cm_sim_absent=0 _cm_mode="" _cm_pri=50 _cand_sim_absent=0
 
         # Resolve each control endpoint to a data link on the same physical card (honoring lsusb/wwan_proto preference).
         for d in /dev/wwan*qmi* /dev/mhi_QMI* /dev/wwan*mbim* /dev/mhi_MBIM* /dev/cdc-wdm* /dev/qcqmi*; do
@@ -940,6 +1307,9 @@ detect_endpoint() {
             net=$(resolve_netdev_from_ctrl "$d") || continue
             local _du_slot="" _du_root="" _du_if="" _du_net2="" _du_auth_id="" _du_csys="" _du_csys2="" _du_c_id="" _du_n_id="" _du_drv2=""
             _du_slot=$(netdev_slot "$net" 2>/dev/null || true)
+            if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$net" "$interface"; then
+                continue
+            fi
             case "$user_device" in ""|auto|AUTO) _slot_already_claimed_by_other "$_du_slot" && continue ;; esac
             _du_csys=$(control_sysfs "$d" 2>/dev/null || true)
             [ -n "$_du_csys" ] && _du_c_id=$(dialer_stat_devino L "$_du_csys" 2>/dev/null || true)
@@ -1006,12 +1376,28 @@ detect_endpoint() {
                     pci:*:cm_mbim) _cm_pri=18 ;;
                 esac
             fi
+            _cand_sim_absent=0
             if [ "$_cm_pri" -lt "$_best_cm_pri" ]; then
-                _best_cm_pri="$_cm_pri"; _best_cm_ctrl="$d"; _best_cm_net="$net"
-                _best_cm_drv="$drv"; _best_cm_mode="$_cm_mode"; _best_cm_auth="$_du_auth_id"
+                if [ -n "${_du_slot:-}" ]; then
+                    _sa_f="${WWAN_RUN_DIR:-/var/run/doanduy}/sim_absent_slot_$(dd_slot_sane_key "$_du_slot")"
+                    if [ -r "$_sa_f" ]; then
+                        IFS='|' read -r _sa_ts _sa_gen < "$_sa_f" 2>/dev/null || true
+                        _live_cgen=""
+                        command -v dd_netdev_card_gen >/dev/null 2>&1 && _live_cgen=$(dd_netdev_card_gen "$net" 2>/dev/null || true)
+                        if [ -n "$_sa_gen" ] && [ -n "$_live_cgen" ] && [ "$_sa_gen" != "$_live_cgen" ]; then
+                            rm -f "$_sa_f" 2>/dev/null || true
+                        else
+                            case "$user_device" in ""|auto|AUTO) _cand_sim_absent=1; _cm_pri=$((_cm_pri + 70)) ;; esac
+                        fi
+                    fi
+                fi
+                if [ "$_cm_pri" -lt "$_best_cm_pri" ]; then
+                    _best_cm_pri="$_cm_pri"; _best_cm_ctrl="$d"; _best_cm_net="$net"
+                    _best_cm_drv="$drv"; _best_cm_mode="$_cm_mode"; _best_cm_auth="$_du_auth_id"; _best_cm_sim_absent="$_cand_sim_absent"
+                fi
             fi
         done
-        if [ -n "$_best_cm_ctrl" ] && [ "$wwan_proto" != "xmm" ] && [ "$wwan_proto" != "dhcp" ]; then
+        if [ -n "$_best_cm_ctrl" ] && [ "$wwan_proto" != "xmm" ] && [ "$wwan_proto" != "dhcp" ] && [ "$_best_cm_sim_absent" -eq 0 ]; then
             MODE="$_best_cm_mode"; CTRL_DEV="$_best_cm_ctrl"; IFNAME="$_best_cm_net"; NET_DRV="$_best_cm_drv"; USB_AUTH_ID="$_best_cm_auth"
             return 0
         fi
@@ -1038,6 +1424,9 @@ detect_endpoint() {
             case "$drv" in
                 iosm)
                     _ds=$(netdev_slot "$net" 2>/dev/null || true)
+                    if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$net" "$interface"; then
+                        continue
+                    fi
                     case "$user_device" in ""|auto|AUTO) _slot_already_claimed_by_other "$_ds" && continue ;; esac
                     local _iosm_ctrl="" _iosm_cand="" _iosm_csys="" _iosm_cslot=""
                     for _iosm_cand in "${DOANDUY_DEV_ROOT:-/dev}/${net}at"* "${DOANDUY_DEV_ROOT:-/dev}"/wwan*at*; do
@@ -1066,6 +1455,9 @@ detect_endpoint() {
                     ;;
                 cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|cdc_subset|ipheth)
                     _ds=$(netdev_slot "$net" 2>/dev/null || true)
+                    if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$net" "$interface"; then
+                        continue
+                    fi
                     [ -n "$_ds" ] && dhcp_slots="${dhcp_slots} ${_ds}"
                     case "$user_device" in ""|auto|AUTO) _slot_already_claimed_by_other "$_ds" && continue ;; esac
                     if matches_user_device "$net" "" "$_ds" || { [ -n "$_tty_sel_slot" ] && [ "$_tty_sel_slot" = "$_ds" ]; }; then
@@ -2759,56 +3151,65 @@ tune_wwan_datapath() {
 }
 
 mark_last_ip_dropped() {
-    local _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _ov4="" _ov6="" _od=""
+    local _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _ov4="" _ov6="" _od="" _ogen=""
     [ -r "$_lip_f" ] || return 0
-    IFS='|' read -r _ov4 _ov6 _od < "$_lip_f" 2>/dev/null || true
-    [ -n "${_ov4}${_ov6}" ] || return 0
+    IFS='|' read -r _ov4 _ov6 _od _ogen < "$_lip_f" 2>/dev/null || true
+    [ -n "${_ov4}${_ov6}${_ogen}" ] || return 0
     mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
-    printf '%s|%s|1\n' "$_ov4" "$_ov6" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
+    printf '%s|%s|1|%s\n' "$_ov4" "$_ov6" "$_ogen" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
 }
 
 flush_stale_datapath_on_ip_change() {
-    local old_v4="${1:-}" old_v6="${2:-}" new_v4="${3:-}" new_v6="${4:-}" was_drop="${5:-0}"
-    local need_flush=0
-    if [ "$was_drop" = "1" ] && [ -n "${old_v4}${old_v6}${new_v4}${new_v6}" ]; then
-        need_flush=1
-    elif [ -n "$old_v4" ] && [ "$old_v4" != "$new_v4" ]; then
-        need_flush=1
-    elif [ -n "$old_v6" ] && [ "$old_v6" != "$new_v6" ]; then
-        need_flush=1
+    local old_v4="${1:-}" old_v6="${2:-}" new_v4="${3:-}" new_v6="${4:-}" was_drop="${5:-0}" old_gen="${6:-}" new_gen="${7:-}"
+    local v4_chg=0 v6_chg=0 gen_chg=0
+    [ -n "$old_v4" ] && [ "$old_v4" != "$new_v4" ] && v4_chg=1
+    [ -n "$old_v6" ] && [ "$old_v6" != "$new_v6" ] && v6_chg=1
+    if [ -n "$old_gen" ] && [ -n "$new_gen" ] && [ "$old_gen" != "$new_gen" ]; then
+        gen_chg=1
+    elif [ -z "$old_gen" ] && [ -z "$new_gen" ] && [ "$was_drop" = "1" ] && [ -n "${old_v4}${old_v6}${new_v4}${new_v6}" ]; then
+        [ -n "${old_v4}${new_v4}" ] && v4_chg=1
+        [ -n "${old_v6}${new_v6}" ] && v6_chg=1
     fi
-    [ "$need_flush" -eq 1 ] || return 0
+    # Strict NO-OP when neither IP nor hardware generation changed (eliminates spurious 35s conntrack/flowtable resets!).
+    [ "$v4_chg" -eq 1 ] || [ "$v6_chg" -eq 1 ] || [ "$gen_chg" -eq 1 ] || return 0
     ip route flush cache 2>/dev/null || true
     if command -v conntrack >/dev/null 2>&1; then
-        if [ -n "$old_v4" ]; then
-            conntrack -D -f ipv4 -s "$old_v4" >/dev/null 2>&1 || true
-            conntrack -D -f ipv4 -q "$old_v4" >/dev/null 2>&1 || true
+        if [ "$v4_chg" -eq 1 ] || [ "$gen_chg" -eq 1 ]; then
+            if [ -n "$old_v4" ]; then
+                conntrack -D -f ipv4 -s "$old_v4" >/dev/null 2>&1 || true
+                conntrack -D -f ipv4 -q "$old_v4" >/dev/null 2>&1 || true
+            fi
+            if [ "$gen_chg" -eq 1 ] && [ -n "$new_v4" ] && [ "$new_v4" != "$old_v4" ]; then
+                conntrack -D -f ipv4 -s "$new_v4" >/dev/null 2>&1 || true
+                conntrack -D -f ipv4 -q "$new_v4" >/dev/null 2>&1 || true
+            fi
         fi
-        if [ "$was_drop" = "1" ] && [ -n "$new_v4" ] && [ "$new_v4" != "$old_v4" ]; then
-            conntrack -D -f ipv4 -s "$new_v4" >/dev/null 2>&1 || true
-            conntrack -D -f ipv4 -q "$new_v4" >/dev/null 2>&1 || true
-        fi
-        if [ -n "$old_v6" ]; then
-            conntrack -D -f ipv6 -s "$old_v6" >/dev/null 2>&1 || true
-            conntrack -D -f ipv6 -q "$old_v6" >/dev/null 2>&1 || true
+        if [ "$v6_chg" -eq 1 ] || [ "$gen_chg" -eq 1 ]; then
+            if [ -n "$old_v6" ]; then
+                conntrack -D -f ipv6 -s "$old_v6" >/dev/null 2>&1 || true
+                conntrack -D -f ipv6 -q "$old_v6" >/dev/null 2>&1 || true
+            fi
         fi
     fi
-    if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
-        nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
+    if [ "$v4_chg" -eq 1 ] || [ "$v6_chg" -eq 1 ] || [ "$gen_chg" -eq 1 ]; then
+        if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+            nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
+        fi
+        if [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ]; then
+            echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+        fi
     fi
-    if [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ]; then
-        echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
-    fi
-    logger -t duydoan5g "Flushed stale conntrack/flowtable on $interface ($IFNAME) after IP change/recovery (${old_v4:-none} -> ${new_v4:-none})"
+    logger -t duydoan5g "Flushed stale conntrack/flowtable on $interface ($IFNAME) after IP/card change (${old_v4:-none} -> ${new_v4:-none}, gen_chg=$gen_chg)"
 }
 
 publish_netifd_up() {
     local v4="$1" m4="$2" gw4="$3" v6="$4" m6="$5" gw6="$6" extra_dns="$7" v6_mtu="${8:-}"
     local d added_dns="" has_v4_dns=0 has_v6_dns=0 pre_v6_mtu=""
-    local _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _prev_v4="" _prev_v6="" _prev_drop="0" _live_v4="" _live_v6=""
+    local _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _prev_v4="" _prev_v6="" _prev_drop="0" _prev_gen="" _cur_gen="" _live_v4="" _live_v6=""
     if [ -r "$_lip_f" ]; then
-        IFS='|' read -r _prev_v4 _prev_v6 _prev_drop < "$_lip_f" 2>/dev/null || true
+        IFS='|' read -r _prev_v4 _prev_v6 _prev_drop _prev_gen < "$_lip_f" 2>/dev/null || true
     fi
+    command -v dd_netdev_card_gen >/dev/null 2>&1 && _cur_gen=$(dd_netdev_card_gen "$IFNAME" 2>/dev/null || true)
     _live_v4=$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
     _live_v6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet6 /{sub(/\/.*/,"",$2); print $2; exit}')
     [ -n "$_live_v4" ] && _prev_v4="$_live_v4"
@@ -2852,9 +3253,9 @@ publish_netifd_up() {
         [ "$has_v6_dns" = 1 ] || proto_add_dns_server "2001:4860:4860::8888"
     fi
     proto_send_update "$interface" || return 1
-    flush_stale_datapath_on_ip_change "$_prev_v4" "$_prev_v6" "$v4" "$v6" "${_prev_drop:-0}"
+    flush_stale_datapath_on_ip_change "$_prev_v4" "$_prev_v6" "$v4" "$v6" "${_prev_drop:-0}" "$_prev_gen" "$_cur_gen"
     mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
-    printf '%s|%s|0\n' "$v4" "$v6" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
+    printf '%s|%s|0|%s\n' "$v4" "$v6" "$_cur_gen" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
     if [ -w /sys/kernel/debug/hnat/hook_toggle ] && grep -qE "^DRIVER=(cdc_mbim|qmi_wwan)$" "/sys/class/net/${IFNAME}/device/uevent" 2>/dev/null; then
         if [ ! -r /sys/kernel/debug/hnat/external_interface ] || awk -v n="$IFNAME" '$1=="ext" && $4==n{f=1} END{exit !f}' /sys/kernel/debug/hnat/external_interface 2>/dev/null; then
             if grep -q "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null; then
@@ -5626,12 +6027,17 @@ reexec_on_vanish() {
         return 0
     fi
     mark_last_ip_dropped 2>/dev/null || true
+    command -v dd_revoke_dhcp4_client >/dev/null 2>&1 && dd_revoke_dhcp4_client || stop_pid_graceful "${UDHCPC_PID:-}" "${UDHCPC_START:-}" 4
+    stop_pid_graceful "${ODHCP6C_PID:-}" "${ODHCP6C_START:-}" 4
+    UDHCPC_PID=""; UDHCPC_START=""
+    ODHCP6C_PID=""; ODHCP6C_START=""
     proto_init_update "$IFNAME" 0
     proto_send_update "$interface"
     if [ ! -s /etc/custom_at_port ] && [ -n "${AT_PORT:-}" ] && [ -r /tmp/master_sms_port ] && [ "$(tr -d ' \r\n\t' < /tmp/master_sms_port 2>/dev/null)" = "$AT_PORT" ]; then
         rm -f /tmp/master_sms_port
     fi
     logger -t duydoan5g "Interface $IFNAME or control device disappeared; detecting modem again"
+    command -v dd_release_claimed_netdev >/dev/null 2>&1 && dd_release_claimed_netdev "$IFNAME"
     sleep 2
     [ "$STOP_REQ" = "0" ] || exit 0
     rm -f "$UDHCPC_PID_FILE" "$ID_FILE" 2>/dev/null || true
@@ -5912,6 +6318,21 @@ wait_for_sim_if_missing() {
     proto_send_update "$interface"
 
     # Debounce park: REQUIRE >=3 consecutive NO_SIM observations over >=30s monotonic uptime (and NO upgrade_inhibit)!
+    # If an auto profile has a live USB phone/hostless uplink waiting, yield to it instead of parking!
+    if [ -n "${slot:-}" ]; then
+        _sa_cgen=""
+        command -v dd_netdev_card_gen >/dev/null 2>&1 && _sa_cgen=$(dd_netdev_card_gen "$IFNAME" 2>/dev/null || true)
+        printf '%s|%s\n' "$(mono_uptime_s)" "$_sa_cgen" > "${WWAN_RUN_DIR}/sim_absent_slot_$(dd_slot_sane_key "$slot")" 2>/dev/null || true
+    fi
+    case "${user_device:-}" in
+        ''|auto|AUTO)
+            if command -v dd_lsusb_detect_wwan >/dev/null 2>&1 && dd_lsusb_detect_wwan 2>/dev/null | awk -F'|' -v s="${slot:-}" '$1!=s && ($5=="phone_dhcp" || $5=="hostless_dhcp") {found=1} END{exit !found}'; then
+                logger -t duydoan5g "SIM absent on $slot ($interface); yielding auto profile to live USB phone/hostless uplink"
+                reexec_on_vanish "force_redetect"
+                return 0
+            fi
+            ;;
+    esac
     _now_u=$(mono_uptime_s)
     if [ "${DOANDUY_DIALER_SKIP_PARK:-0}" != "1" ] && \
        [ ! -e "${WWAN_RUN_DIR}/upgrade_inhibit" ] && \
@@ -5936,9 +6357,19 @@ wait_for_sim_if_missing() {
             _ticks=$((_ticks + 1))
         done
         [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ] && [ -c "$AT_PORT" ] || break
+        case "${user_device:-}" in
+            ''|auto|AUTO)
+                if command -v dd_lsusb_detect_wwan >/dev/null 2>&1 && dd_lsusb_detect_wwan 2>/dev/null | awk -F'|' -v s="${slot:-}" '$1!=s && ($5=="phone_dhcp" || $5=="hostless_dhcp") {found=1} END{exit !found}'; then
+                    logger -t duydoan5g "SIM absent on $slot ($interface); yielding auto profile to newly attached USB phone/hostless uplink"
+                    reexec_on_vanish "force_redetect"
+                    return 0
+                fi
+                ;;
+        esac
         _cp2=$(probe_cpin_cmee)
         if printf '%s' "$_cp2" | grep -qiE '\+CPIN:[[:space:]]*(READY|SIM PIN|SIM PUK)'; then
             rm -f "$_streak_f" 2>/dev/null || true
+            [ -n "${slot:-}" ] && rm -f "${WWAN_RUN_DIR}/sim_absent_slot_$(dd_slot_sane_key "$slot")" 2>/dev/null || true
             _sim_back=1
             break
         fi
@@ -6554,6 +6985,12 @@ run_at_dhcp_monitor() {
     dd_phase_set "DIAL" "dhcp_monitor"
 
     local check_cid="$MODEM_PDP_IDX" is_auto=0 had_initial_at=0 at_boot_retries=0 want_v4=1 want_v6=0 pdp_miss=0 dhcp_no_ip_ticks=0 cgp v4 v6 cur_sig last_sig="" prev_carrier="" cur_carrier=""
+    local _init_ifidx="" _cur_ifidx="" _init_cgen="" _cur_cgen="" _udhcpc_seq=0 _cur_dh_tok="" _safe_if="" _tok_f="" _lease_f="" _swapped=0
+    _safe_if=$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_.-')
+    _tok_f="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_active_tok_${_safe_if}"
+    _lease_f="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_lease_${_safe_if}"
+    [ -r "${WWAN_SYSFS:-/sys}/class/net/${IFNAME}/ifindex" ] && _init_ifidx=$(tr -cd '0-9' < "${WWAN_SYSFS:-/sys}/class/net/${IFNAME}/ifindex" 2>/dev/null || true)
+    command -v dd_netdev_card_gen >/dev/null 2>&1 && _init_cgen=$(dd_netdev_card_gen "$IFNAME" 2>/dev/null || true)
     [ -c "${AT_PORT:-}" ] && had_initial_at=1
     case "$pdptype" in
         ip|ipv4) want_v6=0 ;;
@@ -6586,24 +7023,110 @@ run_at_dhcp_monitor() {
         if [ "$is_auto" != "1" ] && [ "$had_initial_at" = "1" ] && [ ! -c "${AT_PORT:-}" ]; then
             break
         fi
+        if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$IFNAME" "$interface"; then
+            logger -t duydoan5g "Yielding $IFNAME on $interface — another UCI interface or dialer now owns it"
+            _swapped=1
+            break
+        fi
         if [ "$want_v4" = "1" ] && { [ -z "$UDHCPC_PID" ] || ! kill -0 "$UDHCPC_PID" 2>/dev/null; }; then
-            INTERFACE="$interface" /sbin/udhcpc -f -p "$UDHCPC_PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 7>&- 8>&- &
+            if [ -n "$UDHCPC_PID" ] && command -v dd_revoke_dhcp4_client >/dev/null 2>&1; then
+                if ! dd_revoke_dhcp4_client; then
+                    interruptible_sleep 1
+                    continue
+                fi
+            fi
+            _udhcpc_seq=$((_udhcpc_seq + 1))
+            _cur_dh_tok="${DIALER_GEN:-0}_u${_udhcpc_seq}"
+            _cb_lk="${WWAN_LOCK_DIR:-/var/lock}/duydoan5g_dhcp_cb_${_safe_if}.lock"
+            mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || true
+            if ! (
+                if command -v flock >/dev/null 2>&1; then
+                    { command exec 6>>"$_cb_lk"; } 2>/dev/null || exit 1
+                    _wi=0
+                    while ! flock -x -n 6 2>/dev/null; do
+                        _wi=$((_wi + 1))
+                        [ "$_wi" -ge 30 ] && exit 1
+                        usleep 100000 2>/dev/null || sleep 1
+                    done
+                fi
+                rm -f "$_lease_f" 2>/dev/null || true
+                printf '%s\n' "$_cur_dh_tok" > "${_tok_f}.tmp.$$" 2>/dev/null && mv -f "${_tok_f}.tmp.$$" "$_tok_f" 2>/dev/null || { rm -f "${_tok_f}.tmp.$$" 2>/dev/null || true; exit 1; }
+                exit 0
+            ); then
+                interruptible_sleep 1
+                continue
+            fi
+            DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE="$interface" DUYDOAN5G_NETDEV="$IFNAME" DUYDOAN5G_GEN="${DIALER_GEN:-0}" DUYDOAN5G_DHCP_TOKEN="$_cur_dh_tok" DUYDOAN5G_IFINDEX="$_init_ifidx" DUYDOAN5G_METRIC="${metric:-10}" INTERFACE="$interface" /sbin/udhcpc -f -p "$UDHCPC_PID_FILE" -i "$IFNAME" -s /usr/bin/duydoan5g_dialer.sh -O 121 -O 249 >/dev/null 2>&1 6>&- 7>&- 8>&- &
             UDHCPC_PID=$!
             UDHCPC_START=$(proc_start_ticks "$UDHCPC_PID")
         fi
-        interruptible_sleep 15
+        # Poll in 5x3s sub-steps (keeps 15s AT cadence while catching same-name usb0 hot-swap in <=3s!)
+        local _sp=0
+        while [ "$_sp" -lt 5 ] && [ "$STOP_REQ" = "0" ]; do
+            interruptible_sleep 3
+            [ "$STOP_REQ" = "0" ] || break
+            [ -d "${WWAN_SYSFS:-/sys}/class/net/$IFNAME" ] || break
+            if [ -n "$_init_ifidx" ]; then
+                [ -r "${WWAN_SYSFS:-/sys}/class/net/${IFNAME}/ifindex" ] && _cur_ifidx=$(tr -cd '0-9' < "${WWAN_SYSFS:-/sys}/class/net/${IFNAME}/ifindex" 2>/dev/null || true) || _cur_ifidx=""
+                if [ -n "$_cur_ifidx" ] && [ "$_cur_ifidx" != "$_init_ifidx" ]; then
+                    logger -t duydoan5g "DHCP netdev $IFNAME re-enumerated (ifindex $_init_ifidx -> $_cur_ifidx); redetecting"
+                    _swapped=1; break
+                fi
+            fi
+            if [ -n "$_init_cgen" ] && command -v dd_netdev_card_gen >/dev/null 2>&1; then
+                _cur_cgen=$(dd_netdev_card_gen "$IFNAME" 2>/dev/null || true)
+                if [ -n "$_cur_cgen" ] && [ "$_cur_cgen" != "$_init_cgen" ]; then
+                    logger -t duydoan5g "DHCP netdev $IFNAME device identity changed ($_init_cgen -> $_cur_cgen); redetecting"
+                    _swapped=1; break
+                fi
+            fi
+            if [ "$_sp" -eq 0 ] && [ "$want_v4" = "1" ] && [ -r "$_lease_f" ]; then
+                break
+            fi
+            _sp=$((_sp + 1))
+        done
+        [ "$_swapped" -eq 1 ] && break
         [ "$STOP_REQ" = "0" ] || break
-        local _dh_v4="" _dh_v6="" _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _pv4="" _pv6="" _pdrop="0"
-        _dh_v4=$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
+        _retry_f="${WWAN_RUN_DIR:-/var/run/doanduy}/dhcp4_withdraw_retry_${_safe_if}"
+        if [ "$want_v4" = "1" ] && [ -r "$_retry_f" ] && [ ! -r "$_lease_f" ]; then
+            _cb_lk="${WWAN_LOCK_DIR:-/var/lock}/duydoan5g_dhcp_cb_${_safe_if}.lock"
+            (
+                if command -v flock >/dev/null 2>&1; then
+                    { command exec 6>>"$_cb_lk"; } 2>/dev/null || exit 0
+                    _wi=0
+                    while ! flock -x -n 6 2>/dev/null; do
+                        _wi=$((_wi + 1))
+                        [ "$_wi" -ge 15 ] && exit 0
+                        usleep 100000 2>/dev/null || sleep 1
+                    done
+                fi
+                command -v dd_retry_dhcp4_withdraw >/dev/null 2>&1 && dd_retry_dhcp4_withdraw || true
+            ) 2>/dev/null || true
+        fi
+        local _dh_v4="" _dh_v6="" _dh_owned=0 _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _pv4="" _pv6="" _pdrop="0" _pgen="" _lf_tok="" _lf_gen="" _lf_nd="" _lf_idx="" _lf_ip="" _lf_rest="" _ub_l3=""
+        if [ "$want_v4" = "1" ] && [ -r "$_lease_f" ]; then
+            IFS='|' read -r _lf_tok _lf_gen _lf_nd _lf_idx _lf_ip _lf_rest < "$_lease_f" 2>/dev/null || true
+            if [ "$_lf_tok" = "$_cur_dh_tok" ] && [ "$_lf_nd" = "$IFNAME" ] && [ -n "$_lf_ip" ]; then
+                if ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | grep -Fq "inet ${_lf_ip}/"; then
+                    _dh_v4="$_lf_ip"
+                    _dh_owned=1
+                    if command -v ubus >/dev/null 2>&1; then
+                        _ub_l3=$(ubus call "network.interface.${interface}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+                        [ -n "$_ub_l3" ] && [ "$_ub_l3" != "$IFNAME" ] && _dh_owned=0
+                    fi
+                fi
+            fi
+        fi
         _dh_v6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet6 /{sub(/\/.*/,"",$2); print $2; exit}')
-        if [ -n "${_dh_v4}${_dh_v6}" ]; then
+        if { [ "$want_v4" = "1" ] && [ "$_dh_owned" -eq 1 ] && [ -n "$_dh_v4" ]; } || { [ "$want_v4" = "0" ] && [ -n "$_dh_v6" ]; }; then
             dhcp_no_ip_ticks=0
             if [ -r "$_lip_f" ]; then
-                IFS='|' read -r _pv4 _pv6 _pdrop < "$_lip_f" 2>/dev/null || true
+                IFS='|' read -r _pv4 _pv6 _pdrop _pgen < "$_lip_f" 2>/dev/null || true
             fi
-            flush_stale_datapath_on_ip_change "$_pv4" "$_pv6" "$_dh_v4" "$_dh_v6" "${_pdrop:-0}"
+            [ -z "$_pgen" ] && [ -n "$_init_cgen" ] && _pgen="$_init_cgen"
+            flush_stale_datapath_on_ip_change "$_pv4" "$_pv6" "$_dh_v4" "$_dh_v6" "${_pdrop:-0}" "$_pgen" "$_init_cgen"
             mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
-            printf '%s|%s|0\n' "$_dh_v4" "$_dh_v6" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
+            printf '%s|%s|0|%s\n' "$_dh_v4" "$_dh_v6" "$_init_cgen" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
             dd_phase_set "ONLINE" "connected"
             smart_record_golden_apn
             rm -f "$DIALING_FLAG" 2>/dev/null || true
@@ -6617,7 +7140,7 @@ run_at_dhcp_monitor() {
         fi
         detach_bridge_master
         clamp_mtu
-        cur_carrier=$(cat "/sys/class/net/$IFNAME/carrier" 2>/dev/null || true)
+        cur_carrier=$(cat "${WWAN_SYSFS:-/sys}/class/net/$IFNAME/carrier" 2>/dev/null || true)
         if [ "$prev_carrier" = "0" ] && [ "$cur_carrier" = "1" ]; then
             logger -t duydoan5g "Carrier recovered on $IFNAME; renewing DHCP"
             [ -n "$UDHCPC_PID" ] && kill -USR1 "$UDHCPC_PID" 2>/dev/null || true
@@ -6651,7 +7174,7 @@ run_at_dhcp_monitor() {
             [ "$pdp_miss" -lt 3 ] && continue
             pdp_miss=0
             if wait_for_sim_if_missing; then
-                stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START"
+                command -v dd_revoke_dhcp4_client >/dev/null 2>&1 && dd_revoke_dhcp4_client || stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START"
                 stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START"
                 UDHCPC_PID=""; UDHCPC_START=""
                 ODHCP6C_PID=""; ODHCP6C_START=""
@@ -6672,11 +7195,17 @@ run_at_dhcp_monitor() {
             last_sig="$cur_sig"
         fi
     done
-    stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START"
+    command -v dd_revoke_dhcp4_client >/dev/null 2>&1 && dd_revoke_dhcp4_client || stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START"
     stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START"
     UDHCPC_PID=""; UDHCPC_START=""
     ODHCP6C_PID=""; ODHCP6C_START=""
-    reexec_on_vanish
+    if [ "$_swapped" -eq 1 ]; then
+        command -v dd_teardown_dynamic_dhcpv6 >/dev/null 2>&1 && dd_teardown_dynamic_dhcpv6
+        command -v dd_release_claimed_netdev >/dev/null 2>&1 && dd_release_claimed_netdev "$IFNAME"
+        reexec_on_vanish "force_redetect"
+    else
+        reexec_on_vanish
+    fi
 }
 
 is_usb_phone_tether() {
@@ -6686,13 +7215,22 @@ is_usb_phone_tether() {
     local usb_root
     usb_root=$(find_usb_root_for_netdev 2>/dev/null || true)
     [ -n "$usb_root" ] && [ -d "$usb_root" ] || return 1
-    if find "$usb_root" -maxdepth 4 \( -name 'ttyUSB*' -o -name 'ttyACM*' -o -name 'cdc-wdm*' \) 2>/dev/null | grep -q .; then
+    if command -v dd_is_usb_phone_sysfs >/dev/null 2>&1; then
+        dd_is_usb_phone_sysfs "$usb_root" "$NET_DRV" "$USB_VID" "$USB_PID"
+        return $?
+    fi
+    if find "$usb_root" -maxdepth 4 \( -name 'cdc-wdm*' -o -name 'wwan*mbim*' -o -name 'wwan*qmi*' \) 2>/dev/null | grep -q .; then
         return 1
     fi
     case "$USB_VID" in
         0e8d|2c7c|2cb7|8087|1508|1519|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|0489|05c6|12d1|19d2|1bbb|2001|2357|2cd2|1546|2ecc|1286)
             return 1 ;;
+        04e8|18d1|2717|22d9|2d95|2a70|0fce|22b8|0bb4|1004|29a9)
+            return 0 ;;
     esac
+    if find "$usb_root" -maxdepth 4 \( -name 'ttyUSB*' -o -name 'ttyACM*' \) 2>/dev/null | grep -q .; then
+        return 1
+    fi
     return 0
 }
 
@@ -6702,15 +7240,12 @@ run_phone_dhcp_monitor() {
 }
 
 detect_endpoint || { rm -f "$UDHCPC_PID_FILE" "$PID_FILE" "$ID_FILE"; exit 1; }
-wake_hardware
-if is_usb_phone_tether; then
-    MODE="phone_dhcp"
-fi
 # All profiles for this card share one lock, even when it exposes QMI and MBIM.
 slot=$(netdev_slot "$IFNAME") || slot="net:$IFNAME"
 if [ -z "${LSUSB_REC_PROTO:-}" ] && command -v dd_lsusb_eval_slot >/dev/null 2>&1 && dd_lsusb_eval_slot "$slot"; then
     LSUSB_REC_PROTO="$DD_WWAN_PROTO"; LSUSB_VIDPID="$DD_WWAN_VIDPID"; LSUSB_DESC="$DD_WWAN_DESC"
     [ "$DD_WWAN_MODE" = "hostless_dhcp" ] && LSUSB_HOSTLESS_DHCP=1
+    [ "$DD_WWAN_MODE" = "phone_dhcp" ] && MODE="phone_dhcp"
 fi
 logger -t duydoan5g "[LSUSB] Xác định card WWAN slot=${slot} id=${LSUSB_VIDPID:-auto} (${LSUSB_DESC:-WWAN}) -> proto=${LSUSB_REC_PROTO:-auto} (pref=${wwan_proto}), mode=${MODE}, net=${IFNAME}, drv=${NET_DRV}"
 if dd_other_slot_active_fd_owner; then
@@ -6723,6 +7258,16 @@ if ! flock -x -n 7; then
     logger -t duydoan5g "Modem slot $slot is already in use"
     rm -f "$UDHCPC_PID_FILE" "$PID_FILE" "$ID_FILE"
     exit 1
+fi
+# Lock-free wait netdev arbitration BEFORE wake_hardware
+if ! dd_claim_netdev_and_evict_mwan "$IFNAME"; then
+    logger -t duydoan5g "Netdev $IFNAME on $interface is owned by another UCI interface or dialer; exiting cleanly"
+    rm -f "$UDHCPC_PID_FILE" "$PID_FILE" "$ID_FILE"
+    exit 0
+fi
+wake_hardware
+if is_usb_phone_tether; then
+    MODE="phone_dhcp"
 fi
 if [ -r "${WWAN_RUN_DIR}/dirty_${interface}" ]; then
     logger -t duydoan5g "Slot $slot ($interface) marked dirty from interrupted teardown — settling briefly before dial"
@@ -6832,6 +7377,7 @@ while [ "$STOP_REQ" = "0" ]; do
     fi
     if [ "$connected" = "0" ] && [ "$MBIM_RECON_MISSING_FAM" = "0" ]; then
         rm -f "$DIALING_FLAG"
+        [ -n "${slot:-}" ] && rm -f "${WWAN_RUN_DIR}/sim_absent_slot_$(dd_slot_sane_key "$slot")" 2>/dev/null || true
         dd_phase_set "ONLINE" "connected"
         smart_record_golden_apn
         fail_streak=0
@@ -6877,7 +7423,22 @@ while [ "$STOP_REQ" = "0" ]; do
         fi
         # Bounded same-card protocol fallback for wwan_proto=auto (max 2 switches / 15min, cooldown 15s->45s->120s)
         case "$LAST_FAIL_CAUSE" in
-            no_sim|sim_pin|sim_puk|reg_denied|low_signal) ;;
+            no_sim)
+                if [ -n "${slot:-}" ]; then
+                    _sa_cgen=""
+                    command -v dd_netdev_card_gen >/dev/null 2>&1 && _sa_cgen=$(dd_netdev_card_gen "$IFNAME" 2>/dev/null || true)
+                    printf '%s|%s\n' "$(mono_uptime_s)" "$_sa_cgen" > "${WWAN_RUN_DIR}/sim_absent_slot_$(dd_slot_sane_key "$slot")" 2>/dev/null || true
+                fi
+                case "${user_device:-}" in
+                    ''|auto|AUTO)
+                        if command -v dd_lsusb_detect_wwan >/dev/null 2>&1 && dd_lsusb_detect_wwan 2>/dev/null | awk -F'|' -v s="${slot:-}" '$1!=s && ($5=="phone_dhcp" || $5=="hostless_dhcp") {found=1} END{exit !found}'; then
+                            logger -t duydoan5g "Native modem reports no_sim on $slot ($interface); yielding auto profile to live USB phone/hostless uplink"
+                            reexec_on_vanish "force_redetect"
+                        fi
+                        ;;
+                esac
+                ;;
+            sim_pin|sim_puk|reg_denied|low_signal) ;;
             *)
                 if [ "$wwan_proto" = "auto" ] && [ -z "${qmap_mux:-}" ] && [ "$fail_streak" -ge 2 ]; then
                     _now_fb=$(mono_uptime_s)

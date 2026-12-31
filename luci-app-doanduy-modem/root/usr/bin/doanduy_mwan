@@ -2233,7 +2233,7 @@ auto_attach_orphan_uplinks() {
     dyn_file="${RUN_DIR}/auto_dyn_ifaces"
     ub_dump=$(ubus call network.interface dump 2>/dev/null)
 
-    # 1) Prune disappeared, carrier-down (>20s), or now-claimed-by-real-UCI dynamic interfaces
+    # 1) Prune disappeared, carrier-down (>20s), or now-claimed-by-real-UCI/dialer dynamic interfaces
     if [ -f "$dyn_file" ]; then
         real_l3_devs=" "
         for _rl in $(printf '%s' "$ub_dump" | awk '/"interface":/{gsub(/[",]/,"",$2); ifc=$2; next} /"l3_device":/{gsub(/[",]/,"",$2); if(ifc != "" && ifc !~ /^mwan_auto_/) print $2; ifc=""} /^	\}/{ifc=""}'); do
@@ -2243,6 +2243,30 @@ auto_attach_orphan_uplinks() {
         rm -f "$tmp_dyn"
         while IFS='|' read -r dn dd dts; do
             [ -z "$dn" ] || [ -z "$dd" ] && continue
+            _mwan_lk_p="/var/lock/doanduy_netdev_$(printf '%s' "$dd" | tr -cd 'A-Za-z0-9_.-').lock"
+            _mwan_rm_rsn=""
+            _mw_p_rc=0
+            (
+                if command -v flock >/dev/null 2>&1; then
+                    { command exec 6>>"$_mwan_lk_p"; } 2>/dev/null || exit 0
+                    _mw_i=0; while ! flock -x -n 6 2>/dev/null; do _mw_i=$((_mw_i + 1)); [ "$_mw_i" -ge 10 ] && exit 0; usleep 100000 2>/dev/null || sleep 1; done
+                fi
+                if [ -r "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" ]; then
+                    . "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" 2>/dev/null || true
+                    if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$dd" "$dn"; then
+                        exit 10
+                    fi
+                fi
+                exit 0
+            ) || _mw_p_rc=$?
+            [ "$_mw_p_rc" -eq 10 ] && _mwan_rm_rsn="claimed_by_dialer_or_uci"
+            if [ -n "$_mwan_rm_rsn" ]; then
+                ubus call "network.interface.${dn}" down >/dev/null 2>&1 || true
+                ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
+                rm -f "${RUN_DIR}/dyn_down_${dn}"
+                log_evt "auto_dyn_removed iface=$dn dev=$dd reason=$_mwan_rm_rsn"
+                continue
+            fi
             if [ ! -d "/sys/class/net/${dd}" ] || [ -e "/sys/class/net/${dd}/master" ]; then
                 ubus call "network.interface.${dn}" down >/dev/null 2>&1 || true
                 ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
@@ -2320,12 +2344,47 @@ auto_attach_orphan_uplinks() {
         safe_d=$(printf '%s' "$dev" | sed 's/[^A-Za-z0-9_]/_/g')
         dname="mwan_auto_${safe_d}"
         is_excluded_iface "$dname" && continue
+        # Yield cleanly and execute fast add_dynamic + dyn_file record INSIDE shared leaf lock (no TOCTOU window)
+        _mwan_att_lk="/var/lock/doanduy_netdev_$(printf '%s' "$dev" | tr -cd 'A-Za-z0-9_.-').lock"
         dyn_idx=$((dyn_idx + 1))
-        if ubus call network add_dynamic "{\"name\":\"${dname}\",\"ifname\":\"${dev}\",\"proto\":\"dhcp\",\"metric\":${dyn_idx},\"peerdns\":0,\"zone\":\"wan\"}" >/dev/null 2>&1; then
-            printf '%s|%s|%s\n' "$dname" "$dev" "$now_at" >> "$dyn_file"
-            claimed="${claimed}${dev} "
-            log_evt "auto_dyn_attached iface=$dname dev=$dev proto=dhcp zone=wan"
+        _mw_att_rc=0
+        (
+            if command -v flock >/dev/null 2>&1; then
+                { command exec 6>>"$_mwan_att_lk"; } 2>/dev/null || exit 11
+                _mw_j=0; while ! flock -x -n 6 2>/dev/null; do _mw_j=$((_mw_j + 1)); [ "$_mw_j" -ge 10 ] && exit 11; usleep 100000 2>/dev/null || sleep 1; done
+            fi
+            if [ -r "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" ]; then
+                . "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" 2>/dev/null || true
+                if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$dev" "$dname"; then
+                    exit 11
+                fi
+            fi
+            for _dd_s in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p"); do
+                [ "$(uci -q get "network.${_dd_s}.disabled" 2>/dev/null || echo 0)" = "1" ] && continue
+                [ "$(uci -q get "network.${_dd_s}.auto" 2>/dev/null || echo 1)" = "0" ] && continue
+                _dd_sd=$(uci -q get "network.${_dd_s}.device" 2>/dev/null || true)
+                case "$_dd_sd" in ''|auto|AUTO|"$dev") exit 11 ;; esac
+            done
+            if [ -r "${DOANDUY_STASH_LIB:-/usr/lib/doanduy_dialer_stash.sh}" ]; then
+                . "${DOANDUY_STASH_LIB:-/usr/lib/doanduy_dialer_stash.sh}" 2>/dev/null || true
+                if command -v dd_dialer_list_stashed >/dev/null 2>&1; then
+                    for _st_s in $(dd_dialer_list_stashed); do
+                        command -v dd_dialer_has_hostless_or_phone_uplink >/dev/null 2>&1 && dd_dialer_has_hostless_or_phone_uplink "$_st_s" "$dev" "" && exit 11
+                    done
+                fi
+            fi
+            if ubus call network add_dynamic "{\"name\":\"${dname}\",\"ifname\":\"${dev}\",\"proto\":\"dhcp\",\"metric\":${dyn_idx},\"peerdns\":0,\"zone\":\"wan\"}" >/dev/null 2>&1; then
+                printf '%s|%s|%s\n' "$dname" "$dev" "$now_at" >> "$dyn_file"
+                exit 0
+            fi
+            exit 12
+        ) || _mw_att_rc=$?
+        if [ "$_mw_att_rc" -ne 0 ]; then
+            dyn_idx=$((dyn_idx - 1))
+            continue
         fi
+        claimed="${claimed}${dev} "
+        log_evt "auto_dyn_attached iface=$dname dev=$dev proto=dhcp zone=wan"
     done
 }
 

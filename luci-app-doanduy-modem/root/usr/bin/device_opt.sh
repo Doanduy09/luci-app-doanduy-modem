@@ -192,8 +192,11 @@ detect_hw() {
 		dt_compat=$(tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2>/dev/null || true)
 	fi
 
-	local _off_cls="unknown"
-	[ -r /usr/lib/doanduy_offload.sh ] && . /usr/lib/doanduy_offload.sh && _off_cls=$(doanduy_detect_offload_class)
+	local _r="${DOANDUY_OPT_ROOT:-}" _off_cls="unknown"
+	if [ -r /usr/lib/doanduy_offload.sh ]; then
+		. /usr/lib/doanduy_offload.sh
+		_off_cls=$(DOANDUY_OFFLOAD_ROOT="${_r:-${DOANDUY_OFFLOAD_ROOT:-}}" doanduy_detect_offload_class)
+	fi
 
 	SOC_TYPE="generic"
 	SOC_LABEL="Generic Embedded ($HW_ARCH)"
@@ -271,15 +274,15 @@ detect_hw() {
 	FLOW_SW=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)
 	FLOW_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0)
 	NSS_ECM_ON=0
-	if [ -d /sys/module/ecm ] || { command -v lsmod >/dev/null 2>&1 && lsmod 2>/dev/null | grep -qE '^ecm([[:space:]]|$)'; }; then
+	if [ -d "${_r}/sys/module/ecm" ] || { [ -z "$_r" ] && command -v lsmod >/dev/null 2>&1 && lsmod 2>/dev/null | grep -qE '^ecm([[:space:]]|$)'; }; then
 		NSS_ECM_ON=1
-	elif [ ! -d /sys/module ] && [ -d /sys/kernel/debug/ecm ]; then
+	elif [ ! -d "${_r}/sys/module" ] && [ -d "${_r}/sys/kernel/debug/ecm" ]; then
 		NSS_ECM_ON=1
 	fi
 	MTK_HNAT_ON=0
-	if [ -r /sys/kernel/debug/hnat/hook_toggle ]; then
-		grep -qi "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null && MTK_HNAT_ON=1
-	elif [ -d /sys/kernel/debug/hnat ] || [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mediatek_hnat ] || [ -d /sys/module/mtk_hnat ]; then
+	if [ -r "${_r}/sys/kernel/debug/hnat/hook_toggle" ]; then
+		grep -qi "enabled" "${_r}/sys/kernel/debug/hnat/hook_toggle" 2>/dev/null && MTK_HNAT_ON=1
+	elif [ -d "${_r}/sys/kernel/debug/hnat" ] || [ -d "${_r}/sys/kernel/debug/mtkhnat" ] || [ -d "${_r}/sys/module/mtkhnat" ] || [ -d "${_r}/sys/module/mediatek_hnat" ] || [ -d "${_r}/sys/module/mtk_hnat" ]; then
 		MTK_HNAT_ON=1
 	fi
 	OFFLOAD_MODE="cpu"
@@ -294,6 +297,73 @@ detect_hw() {
 	elif [ "$FLOW_HW" = "1" ]; then
 		OFFLOAD_MODE="fw4_hw"
 	fi
+	HW_ACCEL_ACTIVE=0
+	HW_ACCEL_PPE_NUM=0
+	HW_ACCEL_FLOWS=0
+	HW_ACCEL_EXT_DEVS=""
+	HW_ACCEL_ENGINE="CPU Software Path"
+	local _wed_ver="" _wed_on=0 _wo_alive=0 _f4=0 _f6=0 _e1=""
+	if [ "$MTK_HNAT_ON" = "1" ]; then
+		HW_ACCEL_ACTIVE=1
+		HW_ACCEL_ENGINE="MediaTek HNAT"
+		if [ -r "${_r}/proc/warp_ctrl/warp0/wed" ]; then
+			_wed_ver=$(awk '/WED_VERSION:/{print $2; exit}' "${_r}/proc/warp_ctrl/warp0/wed" 2>/dev/null | tr -cd '0-9.')
+			[ -n "$_wed_ver" ] && _wed_on=1
+		fi
+		if [ "$_wed_on" -eq 0 ] && command -v doanduy_read_wed_state >/dev/null 2>&1; then
+			[ "$(DOANDUY_OFFLOAD_ROOT="${_r:-${DOANDUY_OFFLOAD_ROOT:-}}" doanduy_read_wed_state 2>/dev/null || true)" = "Y" ] && _wed_on=1
+		fi
+		[ "$_wed_on" -eq 1 ] && HW_ACCEL_ENGINE="${HW_ACCEL_ENGINE} + WED${_wed_ver:+ v${_wed_ver}}"
+		if [ -r "${_r}/proc/warp_ctrl/warp0/wo" ] && grep -q 'WO MCU status: Alive' "${_r}/proc/warp_ctrl/warp0/wo" 2>/dev/null; then
+			_wo_alive=1
+			HW_ACCEL_ENGINE="${HW_ACCEL_ENGINE} (WO Alive)"
+		fi
+		if [ -r "${_r}/sys/kernel/debug/hnat/hnat_stats" ]; then
+			HW_ACCEL_PPE_NUM=$(sed -n 's/.*PPE num=\([0-9][0-9]*\).*/\1/p' "${_r}/sys/kernel/debug/hnat/hnat_stats" 2>/dev/null | head -n 1)
+			HW_ACCEL_FLOWS=$(awk '{ if (match($0, /BIND state num=[0-9]+/)) { s=substr($0, RSTART+15, RLENGTH-15); sum += s+0 } } END { print sum+0 }' "${_r}/sys/kernel/debug/hnat/hnat_stats" 2>/dev/null || echo 0)
+		fi
+		if [ -r "${_r}/sys/kernel/debug/hnat/external_interface" ]; then
+			HW_ACCEL_EXT_DEVS=$(awk -F'= ' '/ext devices/{split($2,a," "); if (a[1]!="") out=(out==""?a[1]:out ", " a[1])} END{print out}' "${_r}/sys/kernel/debug/hnat/external_interface" 2>/dev/null || true)
+		fi
+	elif [ -f "${_r}/tmp/run/doanduy_mtk_hnat/inhibited" ]; then
+		HW_ACCEL_ENGINE="MediaTek HNAT (Tạm nhường Multi-WAN / Mesh Tunnel)"
+	elif [ "$NSS_ECM_ON" = "1" ]; then
+		HW_ACCEL_ACTIVE=1
+		HW_ACCEL_ENGINE="Qualcomm NSS + ECM"
+		if [ -r "${_r}/sys/module/ath11k/parameters/nss_offload" ] && [ "$(tr -d ' \r\n' < "${_r}/sys/module/ath11k/parameters/nss_offload" 2>/dev/null)" = "1" ]; then
+			HW_ACCEL_ENGINE="${HW_ACCEL_ENGINE} (Wi-Fi NSS)"
+		fi
+		if [ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" ] || [ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" ]; then
+			[ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" ] && _f4=$(tr -cd '0-9' < "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count" 2>/dev/null || echo 0)
+			[ -r "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" ] && _f6=$(tr -cd '0-9' < "${_r}/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count" 2>/dev/null || echo 0)
+			HW_ACCEL_FLOWS=$(( ${_f4:-0} + ${_f6:-0} ))
+		elif [ -r "${_r}/sys/kernel/debug/ecm/ecm_db/connection_count_simple" ]; then
+			HW_ACCEL_FLOWS=$(tr -cd '0-9' < "${_r}/sys/kernel/debug/ecm/ecm_db/connection_count_simple" 2>/dev/null || echo 0)
+		fi
+		if [ -z "$_r" ] && [ -x /sbin/cpuusage ]; then
+			_e1=$(/sbin/cpuusage 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9% :,./_-')
+			[ -n "$_e1" ] && HW_ACCEL_EXT_DEVS="$_e1"
+		fi
+	elif [ "$FLOW_HW" = "1" ] || [ "$FLOW_SW" = "1" ]; then
+		HW_ACCEL_ACTIVE=1
+		if [ "$SOC_TYPE" = "qualcomm_ppe" ] && [ "$FLOW_HW" = "1" ]; then
+			HW_ACCEL_ENGINE="Qualcomm PPE Hardware Offload"
+		elif [ "$FLOW_HW" = "1" ]; then
+			HW_ACCEL_ENGINE="Hardware PPE Flow Offload"
+			if command -v doanduy_read_wed_state >/dev/null 2>&1 && [ "$(DOANDUY_OFFLOAD_ROOT="${_r:-${DOANDUY_OFFLOAD_ROOT:-}}" doanduy_read_wed_state 2>/dev/null || true)" = "Y" ]; then
+				HW_ACCEL_ENGINE="${HW_ACCEL_ENGINE} + WED"
+			fi
+		else
+			HW_ACCEL_ENGINE="Software Flow Offload (fw4)"
+		fi
+		if [ -r "${_r}/sys/kernel/debug/mtk_ppe/bind" ]; then
+			HW_ACCEL_FLOWS=$(awk '/BND/{c++} END{print c+0}' "${_r}/sys/kernel/debug/mtk_ppe/bind" 2>/dev/null || echo 0)
+		elif [ -r "${_r}/proc/net/nf_conntrack" ]; then
+			HW_ACCEL_FLOWS=$(awk '/\[OFFLOAD\]/{c++} END{print c+0}' "${_r}/proc/net/nf_conntrack" 2>/dev/null || echo 0)
+		fi
+	fi
+	case "${HW_ACCEL_PPE_NUM:-0}" in ''|*[!0-9]*) HW_ACCEL_PPE_NUM=0 ;; esac
+	case "${HW_ACCEL_FLOWS:-0}" in ''|*[!0-9]*) HW_ACCEL_FLOWS=0 ;; esac
 	ZRAM_MB=$(awk 'NR>1 && $1 ~ /zram/ {sum += $3} END {printf "%d", sum/1024}' /proc/swaps 2>/dev/null || echo 0)
 	OPT_APPLIED=0
 	[ -f "$OPT_CONF" ] && OPT_APPLIED=1
@@ -334,6 +404,11 @@ cmd_status() {
 	json_add_boolean "nss_ecm" "$NSS_ECM_ON"
 	json_add_boolean "mtk_hnat" "$MTK_HNAT_ON"
 	json_add_string "offload_mode" "$OFFLOAD_MODE"
+	json_add_boolean "hw_accel_active" "$HW_ACCEL_ACTIVE"
+	json_add_string "hw_accel_engine" "$HW_ACCEL_ENGINE"
+	json_add_int "hw_accel_flows" "$HW_ACCEL_FLOWS"
+	json_add_int "hw_accel_ppe_num" "$HW_ACCEL_PPE_NUM"
+	json_add_string "hw_accel_ext_devs" "$HW_ACCEL_EXT_DEVS"
 	json_add_int "zram_mb" "${ZRAM_MB:-0}"
 	json_add_boolean "optimized" "$OPT_APPLIED"
 	json_dump
@@ -351,8 +426,23 @@ _write_rps_non_usb() {
 	)
 }
 
+_is_mtk_wifi_pci_irq() {
+	local _bdf="" _drv=""
+	_bdf=$(printf '%s\n' "$1" | awk '{print $NF}')
+	case "$_bdf" in
+		[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-9])
+			[ -e "/sys/bus/pci/devices/${_bdf}/driver" ] || return 1
+			_drv=$(basename "$(readlink -f "/sys/bus/pci/devices/${_bdf}/driver" 2>/dev/null || true)" 2>/dev/null || true)
+			case "$_drv" in
+				mt_rbus|mt_wifi|mt7915e|mt7996e|mt76*) return 0 ;;
+			esac
+			;;
+	esac
+	return 1
+}
+
 apply_soc_tuning() {
-	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id metric_rel drv_name max_q cur_q target_q cpudir
+	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id metric_rel drv_name max_q cur_q target_q cpudir _eth_q=0 _wf_q=0 _irq_act="" _sf=""
 
 	# 1. Select best ZRAM compressor in UCI for next boot (zstd on x86/Rockchip, lzo-rle on embedded)
 	if [ -r /sys/block/zram0/comp_algorithm ]; then
@@ -371,6 +461,7 @@ apply_soc_tuning() {
 
 	# 2. SoC-specific IRQ/RPS steering (avoid IPI storms & keep hardware fast-path clean)
 	if { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -eq 2 ]; then
+		[ -x /etc/init.d/mtk_smp ] && /etc/init.d/mtk_smp disable 2>/dev/null || true
 		if ! mwan_owns_offload; then
 			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
 				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
@@ -395,12 +486,14 @@ apply_soc_tuning() {
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
 				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
 				case "$irq_line" in
-					*mt7915e*|*mt_wifi*|*wed*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*15100000.ethernet*|*xhci-hcd*|*xhci_hcd*|*mtk_eth*|*mhi*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*15100000.ethernet*|*15110100.ethernet*|*mtk_eth*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*mt7915e*|*mt7981*|*mt_wifi*|*wed*|*ccif_wo*|*wo_isr*|*18000000.w*|*GICv3[[:space:]]*23[78][^0-9]*|*GICv3[[:space:]]*245[^0-9]*|*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*) _is_mtk_wifi_pci_irq "$irq_line" && echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 				esac
 			done < /proc/interrupts
 		fi
 	elif { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -ge 4 ]; then
+		[ -x /etc/init.d/mtk_smp ] && /etc/init.d/mtk_smp disable 2>/dev/null || true
 		if ! mwan_owns_offload; then
 			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
 				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
@@ -421,18 +514,54 @@ apply_soc_tuning() {
 			done
 		fi
 		if [ -r /proc/interrupts ]; then
+			_eth_q=0; _wf_q=0
 			while IFS= read -r irq_line; do
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
 				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
 				case "$irq_line" in
-					*wed0*|*mt7986*band0*|*mt7915e*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*wed1*|*mt7986*band1*|*mt_wifi*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*15100000.ethernet*|*mtk_eth*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*xhci-hcd*|*xhci_hcd*|*mhi*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*15100000.ethernet*|*15110100.ethernet*|*mtk_eth*)
+						case "$irq_line" in
+							*GICv3[[:space:]]*221[^0-9]*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*GICv3[[:space:]]*229[^0-9]*|*GICv3[[:space:]]*222[^0-9]*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*GICv3[[:space:]]*223[^0-9]*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*GICv3[[:space:]]*224[^0-9]*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+							*)
+								if [ $((_eth_q % 2)) -eq 0 ]; then
+									echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+								else
+									echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+								fi
+								_eth_q=$((_eth_q + 1))
+								;;
+						esac
+						;;
+					*ccif_wo*|*wo_isr*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*wed0*|*wed1*|*mt7915e*|*mt7981*|*mt7986*|*mt7996*|*mt_wifi*|*18000000.w*|*GICv3[[:space:]]*23[78][^0-9]*|*GICv3[[:space:]]*245[^0-9]*)
+						if [ $((_wf_q % 2)) -eq 0 ]; then
+							echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						else
+							echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						fi
+						_wf_q=$((_wf_q + 1))
+						;;
+					*)
+						if _is_mtk_wifi_pci_irq "$irq_line"; then
+							if [ $((_wf_q % 2)) -eq 0 ]; then
+								echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+							else
+								echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+							fi
+							_wf_q=$((_wf_q + 1))
+						fi
+						;;
 				esac
 			done < /proc/interrupts
 		fi
 	elif [ "$SOC_TYPE" = "qualcomm_ipq_nss" ]; then
+		if [ -x /etc/init.d/set-irq-affinity ] && [ -L /etc/rc.d/S99set-irq-affinity ]; then
+			/etc/init.d/set-irq-affinity disable 2>/dev/null || true
+		fi
 		if ! mwan_owns_offload; then
 			for ifpath in /sys/class/net/*; do
 				[ -e "$ifpath" ] || continue
@@ -448,28 +577,59 @@ apply_soc_tuning() {
 						;;
 					eth*|wan*)
 						_write_rps_non_usb "$ifpath" "$([ "$NSS_ECM_ON" = "1" ] && echo 0 || echo e)"
+						if [ "$NSS_ECM_ON" = "1" ]; then
+							for q in "${ifpath}"/queues/tx-*/xps_cpus; do
+								[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+							done
+						fi
 						;;
 				esac
 			done
 		elif [ -x /usr/bin/doanduy_mwan ]; then
 			/usr/bin/doanduy_mwan apply_rps >/dev/null 2>&1 || true
 		fi
+		[ -w /proc/sys/dev/nss/rps/enable ] && echo 1 > /proc/sys/dev/nss/rps/enable 2>/dev/null || true
+		if [ -w /proc/sys/dev/nss/rps/hash_bitmap ]; then
+			_c="${HW_CORES:-1}"; [ "$_c" -ge 1 ] 2>/dev/null || _c=1
+			echo "$(( (1 << _c) - 1 ))" > /proc/sys/dev/nss/rps/hash_bitmap 2>/dev/null || true
+		fi
+		if [ -r /sys/module/ath11k/parameters/nss_offload ] && [ "$(tr -d ' \r\n' < /sys/module/ath11k/parameters/nss_offload 2>/dev/null)" = "1" ]; then
+			for _sf in /sys/kernel/debug/ath11k/*/stats_disable; do
+				[ -w "$_sf" ] && echo 1 > "$_sf" 2>/dev/null || true
+			done
+		fi
+		if [ -x /etc/init.d/qca-nss-pbuf ] && [ -r /proc/sys/dev/nss/n2hcfg/extra_pbuf_core0 ] && [ "$(tr -cd '0-9' < /proc/sys/dev/nss/n2hcfg/extra_pbuf_core0 2>/dev/null || echo 1)" = "0" ]; then
+			( /etc/init.d/qca-nss-pbuf start ) </dev/null >/dev/null 2>&1 6>&- 8>&- 9>&- || true
+		fi
 		if [ -r /proc/interrupts ]; then
+			_c="${HW_CORES:-1}"; [ "$_c" -ge 1 ] 2>/dev/null || _c=1
+			_m0=$(printf '%x' "$(( 1 << (0 % _c) ))")
+			_m1=$(printf '%x' "$(( 1 << (1 % _c) ))")
+			_m2=$(printf '%x' "$(( 1 << (2 % _c) ))")
+			_m3=$(printf '%x' "$(( 1 << (3 % _c) ))")
+			_ml=$(printf '%x' "$(( 1 << ((_c - 1) % _c) ))")
+			_eth_q=0
 			while IFS= read -r irq_line; do
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
 				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
-				_c="${HW_CORES:-1}"; [ "$_c" -ge 1 ] 2>/dev/null || _c=1
-				_m0=$(printf '%x' "$(( 1 << (0 % _c) ))")
-				_m1=$(printf '%x' "$(( 1 << (1 % _c) ))")
-				_m2=$(printf '%x' "$(( 1 << (2 % _c) ))")
-				_m3=$(printf '%x' "$(( 1 << (3 % _c) ))")
-				_ml=$(printf '%x' "$(( 1 << ((_c - 1) % _c) ))")
-				case "$irq_line" in
-					*nss_queue0*|*nss*0*) echo "$_m0" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*nss_queue1*|*nss*1*) echo "$_m1" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*nss_queue2*|*nss*2*) echo "$_m2" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*nss_queue3*|*nss*3*) echo "$_m3" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*xhci-hcd*|*xhci_hcd*|*mhi*) echo "$_ml" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+				_irq_act=$(printf '%s\n' "$irq_line" | awk '{print $NF}')
+				case "$_irq_act" in
+					*nss_queue0*|*nss_empty_buf_queue0*) echo "$_m0" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue1*|*nss_empty_buf_queue1*) echo "$_m1" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue2*|*nss_empty_buf_queue2*) echo "$_m2" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue3*|*nss_empty_buf_queue3*) echo "$_m3" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*edma_txcmpl*|*edma_rxdesc*|*edma_rxfill*)
+						if [ $((_eth_q % 2)) -eq 0 ]; then
+							echo "$_m1" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						else
+							echo "$_m2" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						fi
+						_eth_q=$((_eth_q + 1))
+						;;
+					*reo2host*ring1*|*pci0*wlan*) echo "$_m1" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*reo2host*ring2*|*pci1*wlan*) echo "$_m2" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*reo2host*ring[34]*|*pci2*wlan*) echo "$([ "$_c" -eq 4 ] && printf '%s' "$_m2" || printf '%s' "$_m3")" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo "$_ml" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 				esac
 			done < /proc/interrupts
 		fi
@@ -493,12 +653,40 @@ apply_soc_tuning() {
 				esac
 			done
 		fi
+		if [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
+			for _sf in /sys/kernel/debug/ath12k/*/stats_disable; do
+				[ -w "$_sf" ] && echo 1 > "$_sf" 2>/dev/null || true
+			done
+		fi
 		if [ -r /proc/interrupts ]; then
+			_c="${HW_CORES:-1}"; [ "$_c" -ge 1 ] 2>/dev/null || _c=1
+			_m0=$(printf '%x' "$(( 1 << (0 % _c) ))")
+			_m1=$(printf '%x' "$(( 1 << (1 % _c) ))")
+			_m2=$(printf '%x' "$(( 1 << (2 % _c) ))")
+			_ml=$(printf '%x' "$(( 1 << ((_c - 1) % _c) ))")
+			_eth_q=0; _wf_q=0
 			while IFS= read -r irq_line; do
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
 				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
-				case "$irq_line" in
-					*xhci-hcd*|*xhci_hcd*|*mhi*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+				_irq_act=$(printf '%s\n' "$irq_line" | awk '{print $NF}')
+				case "$_irq_act" in
+					*edma_txcmpl*|*edma_rxdesc*)
+						if [ $((_eth_q % 2)) -eq 0 ]; then
+							echo "$_m0" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						else
+							echo "$_m1" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						fi
+						_eth_q=$((_eth_q + 1))
+						;;
+					*reo2host*|*pci*wlan*|*ath12k*)
+						if [ $((_wf_q % 2)) -eq 0 ]; then
+							echo "$_m1" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						else
+							echo "$_m2" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true
+						fi
+						_wf_q=$((_wf_q + 1))
+						;;
+					*xhci-hcd*|*xhci_hcd*|*mhi*|*t7xx*) echo "$_ml" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 				esac
 			done < /proc/interrupts
 		fi
@@ -656,6 +844,7 @@ cmd_apply() {
 	cat <<EOF > "$_opt_tmp"
 # DOANDUY 5G Hardware-Adaptive Sysctl (${RAM_TIER} / ${SOC_TYPE})
 net.netfilter.nf_conntrack_max = ${CFG_CONNTRACK}
+net.netfilter.nf_conntrack_tcp_be_liberal = 1
 net.core.rmem_default = ${CFG_RDEF}
 net.core.wmem_default = ${CFG_RDEF}
 net.core.rmem_max = ${CFG_BUF}

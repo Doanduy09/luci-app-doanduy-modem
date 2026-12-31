@@ -510,3 +510,46 @@ doanduy_reconcile_mtk_hnat() {
 	) || _rc=$?
 	return "$_rc"
 }
+
+# Dynamically align dhcp.lan.ra_default with live WAN IPv6 default-route availability:
+# 0 = IPv4-only WAN (never advertise fake IPv6 default GW -> zero 4-5s browser stalls)
+# 2 = WAN has IPv6 default route (NAT66 ULA works with zero odhcpd log spam)
+doanduy_reconcile_lan_ra_default() {
+	[ -f /etc/config/dhcp ] || return 0
+	[ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" = "l2_node" ] && return 0
+	[ -f /etc/config/doanduy_mesh_saved_svc ] && return 0
+	[ "$(uci -q get dhcp.lan.ignore 2>/dev/null || echo 0)" = "1" ] && return 0
+	[ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && return 0
+	[ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && return 0
+	local _want_ra="0" _cur_ra="" _lk="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}" _wi=0 _chg=0
+	ip -6 route show default 2>/dev/null | grep -q '^default ' && _want_ra="2"
+	_cur_ra=$(uci -q get dhcp.lan.ra_default 2>/dev/null || echo 0)
+	[ "$_cur_ra" = "$_want_ra" ] && return 0
+	mkdir -p "$(dirname "$_lk")" 2>/dev/null || true
+	(
+		if command -v flock >/dev/null 2>&1; then
+			{ command exec 6>>"$_lk"; } 2>/dev/null || exit 0
+			while ! flock -x -n 6 2>/dev/null; do
+				_wi=$((_wi + 1))
+				[ "$_wi" -ge 15 ] && exit 0
+				usleep 100000 2>/dev/null || sleep 1
+			done
+		fi
+		_cur_ra=$(uci -q get dhcp.lan.ra_default 2>/dev/null || echo 0)
+		[ "$_cur_ra" = "$_want_ra" ] && exit 0
+		if ! command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1 && [ -r /usr/lib/doanduy_uci_tx.sh ]; then
+			. /usr/lib/doanduy_uci_tx.sh 2>/dev/null || true
+		fi
+		if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+			doanduy_uci_tx_ops_argv dhcp "set lan.ra_default=${_want_ra}" >/dev/null 2>&1 || exit 1
+		else
+			uci -q set "dhcp.lan.ra_default=${_want_ra}" 2>/dev/null || exit 1
+			uci commit dhcp 2>/dev/null || exit 1
+		fi
+		exit 2
+	) || _chg=$?
+	if [ "$_chg" -eq 2 ] && [ -x /etc/init.d/odhcpd ]; then
+		( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /etc/init.d/odhcpd reload >/dev/null 2>&1 || true )
+	fi
+	return 0
+}

@@ -10206,9 +10206,14 @@ apply_controller_role() {
 		fi
 	fi
 
-	# Giữ dải 192.168.1.10..99 dành riêng cho các Router Phụ, DHCP cấp từ .100 trở lên; đảm bảo ULA + ra_default='2' để dứt spam odhcpd
+	# Giữ dải 192.168.1.10..99 dành riêng cho các Router Phụ, DHCP cấp từ .100 trở lên; ra_default theo trạng thái WAN IPv6 thực tế (0 khi chỉ có IPv4, 2 khi có default IPv6)
 	dhcp_start=$(_mesh_uci_get_committed dhcp lan.start 2>/dev/null || echo 100)
-	local cur_ra_def=$(_mesh_uci_get_committed dhcp lan.ra_default 2>/dev/null) cur_ula=$(_mesh_uci_get_committed network globals.ula_prefix 2>/dev/null) dhcp_fixed=0
+	local cur_ra_def=$(_mesh_uci_get_committed dhcp lan.ra_default 2>/dev/null) cur_ula=$(_mesh_uci_get_committed network globals.ula_prefix 2>/dev/null) dhcp_fixed=0 _want_rad="0"
+	if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" != "1" ] && \
+	   [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" != "1" ] && \
+	   ip -6 route show default 2>/dev/null | grep -q '^default '; then
+		_want_rad="2"
+	fi
 	if [ -z "$cur_ula" ] && [ -n "$(_mesh_uci_get_committed network duydoan_5g 2>/dev/null)" ]; then
 		local rhex=$(hexdump -vn 5 -e '"%02x"' /dev/urandom 2>/dev/null)
 		if [ ${#rhex} -ge 10 ]; then
@@ -10221,7 +10226,7 @@ apply_controller_role() {
 			fi
 		fi
 	fi
-	if _is_uci_bool_true "$cur_ignore" || [ "${dhcp_start:-100}" -lt 100 ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null)" ] || { [ "$cur_ra_def" = "1" ] && [ -n "$(_mesh_uci_get_committed network duydoan_5g 2>/dev/null)" ]; }; then
+	if _is_uci_bool_true "$cur_ignore" || [ "${dhcp_start:-100}" -lt 100 ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null)" ] || { [ "${cur_ra_def:-0}" != "$_want_rad" ] && [ -n "$(_mesh_uci_get_committed network duydoan_5g 2>/dev/null)" ]; }; then
 		_ctrl_dhcp_locked() {
 			local _dops="" _rbops="" _mops="" p_ign p_st p_ra p_dv6 p_raf p_rad _dhcp_exp="" _raf_batch="" _mu_batch="" _rf="" _bl="" _had_snap=0
 			[ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] && _had_snap=1
@@ -10281,7 +10286,7 @@ apply_controller_role() {
 			printf 'set lan.ignore=0\n' > "$_dops"
 			[ "${dhcp_start:-100}" -lt 100 ] && printf 'set lan.start=100\n' >> "$_dops"
 			if [ -n "$(_mesh_uci_get_committed network duydoan_5g 2>/dev/null)" ]; then
-				printf 'set lan.ra=server\nset lan.dhcpv6=server\ndelete lan.ra_flags\nset lan.ra_default=2\n' >> "$_dops"
+				printf 'set lan.ra=server\nset lan.dhcpv6=server\ndelete lan.ra_flags\nset lan.ra_default=%s\n' "$_want_rad" >> "$_dops"
 			fi
 			printf 'delete mesh_uplink\n' >> "$_dops"
 			if ! _mesh_uci_apply_isolated dhcp "$_dops"; then

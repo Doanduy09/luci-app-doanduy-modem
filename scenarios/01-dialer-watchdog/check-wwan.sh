@@ -508,4 +508,380 @@ EOF_UD
     )
 )
 
-echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, r186 dialer hardening, XMM ttyACM2/XDNS/NCM, per-slot AT lock, lsusb 4G/5G protocol matrix, and ambiguous link checks passed.'
+# r270 Regressions: embedded udhcpc netifd hook, cb-lock revocation race, lock-free netdev arbitration,
+# unified phone classifier (Samsung + ACM, 05c6 + ADB), 4-field last_ip zero-flush guard, stash auto=0/qmap_mux & swap teardown
+(
+    r270=$(mktemp -d)
+    trap 'rm -rf "$r270"' EXIT
+    mkdir -p "$r270/run" "$r270/lock" "$r270/sys/class/net/usb0" "$r270/cfg" "$r270/lib/netifd" "$r270/bin"
+    printf '42\n' > "$r270/sys/class/net/usb0/ifindex"
+    printf '1\n' > "$r270/sys/class/net/usb0/carrier"
+    cat << 'EOF_FN' > "$r270/lib/functions.sh"
+append() { local var="$1" value="$2" sep="${3:- }"; eval "export $var=\"\${$var:+\$$var$sep}\$value\""; }
+EOF_FN
+    cat << EOF_NP > "$r270/lib/netifd/netifd-proto.sh"
+proto_init_update() { printf 'INIT|%s|%s\n' "\$1" "\$2" >> "$r270/proto.log"; }
+proto_add_ipv4_address() { printf 'ADDR4|%s|%s\n' "\$1" "\$2" >> "$r270/proto.log"; }
+proto_add_ipv4_route() { printf 'RT4|%s|%s|%s|%s|%s\n' "\$1" "\$2" "\$3" "\$4" "\$5" >> "$r270/proto.log"; }
+proto_add_dns_server() { printf 'DNS|%s\n' "\$1" >> "$r270/proto.log"; }
+proto_add_dns_search() { printf 'DOM|%s\n' "\$1" >> "$r270/proto.log"; }
+proto_add_data() { :; }
+proto_close_data() { :; }
+json_add_int() { :; }
+json_add_string() { :; }
+proto_send_update() { printf 'SEND|%s\n' "\$1" >> "$r270/proto.log"; return "\${MOCK_SEND_RC:-0}"; }
+EOF_NP
+    cat << 'EOF_UCI' > "$r270/bin/uci"
+#!/bin/sh
+case "$*" in
+    *defaultroute*) printf '%s\n' "${MOCK_DEF_RT:-1}" ;;
+    *peerdns*) printf '%s\n' "${MOCK_PEERDNS:-1}" ;;
+    *metric*) printf '%s\n' "${MOCK_UCI_MET:-}" ;;
+    *show\ network*) [ -n "${MOCK_UCI_NET:-}" ] && printf '%s\n' "$MOCK_UCI_NET" ;;
+    *) [ -n "${MOCK_UCI_VAL:-}" ] && printf '%s\n' "$MOCK_UCI_VAL" ;;
+esac
+EOF_UCI
+    chmod 755 "$r270/bin/uci"
+    cat << 'EOF_IP' > "$r270/bin/ip"
+#!/bin/sh
+case "$*" in
+    *"-6 addr show"*) [ "${MOCK_HAS_V6:-0}" = "1" ] && echo "inet6 2001:db8::1/64 scope global" ;;
+    *"-4 addr show"*) [ -n "${MOCK_IP4:-}" ] && echo "inet ${MOCK_IP4}/24 scope global" ;;
+    *"route flush"*) exit 0 ;;
+esac
+EOF_IP
+    chmod 755 "$r270/bin/ip"
+    sed "s|/lib/functions.sh|$r270/lib/functions.sh|g; s|/lib/netifd/netifd-proto.sh|$r270/lib/netifd/netifd-proto.sh|g" luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh > "$r270/dialer_hook.sh"
+    chmod 755 "$r270/dialer_hook.sh"
+    _mypid="$$"
+    _my_t=$(sed 's/^.*)[[:space:]]*//' "/proc/${_mypid}/stat" 2>/dev/null | awk '{print $20}')
+    printf '%s|%s|genA\n' "$_mypid" "${_my_t:-0}" > "$r270/run/duydoan5g_duydoan_5g.id"
+    printf 'genA_u1\n' > "$r270/run/dhcp4_active_tok_duydoan_5g"
+    printf 'duydoan_5g|%s|%s|genA\n' "$_mypid" "${_my_t:-0}" > "$r270/run/claimed_netdev_usb0"
+
+    # 1) Startup deconfig (no lease yet) MUST be a strict no-op
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 interface=usb0 \
+        sh "$r270/dialer_hook.sh" deconfig
+    [ ! -s "$r270/proto.log" ]
+
+    # 2) Bound publishes explicit "usb0" (never "*") and RFC 3442 option 121 overrides 249 and router
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 DUYDOAN5G_METRIC=10 \
+        interface=usb0 ip=10.10.10.2 subnet=255.255.255.0 router=10.10.10.1 staticroutes="10.20.0.0/16 10.10.10.9" msstaticroutes="10.30.0.0/16 10.10.10.8" dns="1.1.1.1" domain="lan" \
+        sh "$r270/dialer_hook.sh" bound
+    grep -q '^INIT|usb0|1$' "$r270/proto.log"
+    grep -q '^RT4|10.20.0.0|16|10.10.10.9|10.10.10.2|10$' "$r270/proto.log"
+    if grep -q '10.30.0.0' "$r270/proto.log"; then echo "FAIL: option 249 leaked over 121" >&2; exit 1; fi
+    if grep -q '^RT4|0.0.0.0|0|10.10.10.1' "$r270/proto.log"; then echo "FAIL: router leaked over 121" >&2; exit 1; fi
+    grep -q '^SEND|duydoan_5g$' "$r270/proto.log"
+    grep -q '^genA_u1|genA|usb0|42|10.10.10.2|' "$r270/run/dhcp4_lease_duydoan_5g"
+
+    # 2b) Configured UCI metric omits 5th metric arg so netifd inherits metric/ip4table
+    : > "$r270/proto.log"
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" \
+        MOCK_UCI_MET=25 \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 DUYDOAN5G_METRIC=10 \
+        interface=usb0 ip=10.10.10.2 subnet=255.255.255.0 staticroutes="10.20.0.0/16 10.10.10.9" \
+        sh "$r270/dialer_hook.sh" renew
+    grep -q '^RT4|10.20.0.0|16|10.10.10.9|10.10.10.2|$' "$r270/proto.log"
+
+    # 3) defaultroute=0 suppresses RFC3442 /0 and peerdns=0 suppresses DNS
+    : > "$r270/proto.log"
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" \
+        MOCK_DEF_RT=0 MOCK_PEERDNS=0 \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 \
+        interface=usb0 ip=10.10.10.2 subnet=255.255.255.0 staticroutes="0.0.0.0/0 10.10.10.9" dns="8.8.4.4" \
+        sh "$r270/dialer_hook.sh" renew
+    if grep -q '^RT4|0.0.0.0|0|' "$r270/proto.log"; then echo "FAIL: defaultroute=0 emitted /0" >&2; exit 1; fi
+    if grep -q '^DNS|' "$r270/proto.log"; then echo "FAIL: peerdns=0 emitted DNS" >&2; exit 1; fi
+
+    # 4) Post-bound deconfig with active IPv6 keeps link-up=1; without IPv6 withdraws with link-up=0; failed send unlinks lease & records retry
+    : > "$r270/proto.log"
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" MOCK_HAS_V6=1 \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 interface=usb0 \
+        sh "$r270/dialer_hook.sh" deconfig
+    grep -q '^INIT|usb0|1$' "$r270/proto.log"
+    [ ! -e "$r270/run/dhcp4_lease_duydoan_5g" ]
+
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 \
+        interface=usb0 ip=10.10.10.2 subnet=255.255.255.0 sh "$r270/dialer_hook.sh" bound
+    : > "$r270/proto.log"
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" MOCK_HAS_V6=0 \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 interface=usb0 \
+        sh "$r270/dialer_hook.sh" deconfig
+    grep -q '^INIT|usb0|0$' "$r270/proto.log"
+    [ ! -e "$r270/run/dhcp4_lease_duydoan_5g" ]
+
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 \
+        interface=usb0 ip=10.10.10.2 subnet=255.255.255.0 sh "$r270/dialer_hook.sh" bound
+    : > "$r270/proto.log"
+    _ds_rc=0
+    PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" MOCK_HAS_V6=0 MOCK_SEND_RC=1 \
+        DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 interface=usb0 \
+        sh "$r270/dialer_hook.sh" deconfig || _ds_rc=$?
+    [ "$_ds_rc" -ne 0 ]
+    [ ! -e "$r270/run/dhcp4_lease_duydoan_5g" ]
+    [ -r "$r270/run/dhcp4_withdraw_retry_duydoan_5g" ]
+    rm -f "$r270/run/dhcp4_withdraw_retry_duydoan_5g"
+
+    # 5) Callback serialization: in-flight callback blocked by cb lock while token is revoked MUST NOT publish
+    : > "$r270/proto.log"
+    (
+        flock -x 6
+        (
+            PATH="$r270/bin:$PATH" WWAN_RUN_DIR="$r270/run" WWAN_LOCK_DIR="$r270/lock" WWAN_SYSFS="$r270/sys" \
+                DUYDOAN5G_UDHCPC_HOOK=1 DUYDOAN5G_IFACE=duydoan_5g DUYDOAN5G_NETDEV=usb0 DUYDOAN5G_GEN=genA DUYDOAN5G_DHCP_TOKEN=genA_u1 DUYDOAN5G_IFINDEX=42 \
+                interface=usb0 ip=10.10.10.5 subnet=255.255.255.0 sh "$r270/dialer_hook.sh" bound
+        ) &
+        _cb_pid=$!
+        usleep 200000 2>/dev/null || sleep 1
+        rm -f "$r270/run/dhcp4_active_tok_duydoan_5g" "$r270/run/dhcp4_lease_duydoan_5g"
+        flock -u 6
+        wait "$_cb_pid"
+    ) 6>>"$r270/lock/duydoan5g_dhcp_cb_duydoan_5g.lock"
+    [ ! -s "$r270/proto.log" ]
+    [ ! -e "$r270/run/dhcp4_lease_duydoan_5g" ]
+
+    # 6) Unified phone classifier: Samsung 04e8:6864 + ttyACM0, 05c6 + ADB ff/42/01, 05c6 without ADB, ipheth
+    (
+        . luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+        mkdir -p "$r270/psys/sam/sam:1.0/net/usb0" "$r270/psys/sam/sam:1.2/tty/ttyACM0"
+        printf '04e8\n' > "$r270/psys/sam/idVendor"; printf '6864\n' > "$r270/psys/sam/idProduct"
+        dd_is_usb_phone_sysfs "$r270/psys/sam" "rndis_host" "04e8" "6864"
+
+        mkdir -p "$r270/psys/qc_adb/qc_adb:1.0/net/usb0" "$r270/psys/qc_adb/qc_adb:1.2"
+        printf '05c6\n' > "$r270/psys/qc_adb/idVendor"; printf '9024\n' > "$r270/psys/qc_adb/idProduct"
+        printf 'ff\n' > "$r270/psys/qc_adb/qc_adb:1.2/bInterfaceClass"
+        printf '42\n' > "$r270/psys/qc_adb/qc_adb:1.2/bInterfaceSubClass"
+        printf '01\n' > "$r270/psys/qc_adb/qc_adb:1.2/bInterfaceProtocol"
+        dd_is_usb_phone_sysfs "$r270/psys/qc_adb" "rndis_host" "05c6" "9024"
+
+        mkdir -p "$r270/psys/qc_mod/qc_mod:1.0/net/usb0"
+        printf '05c6\n' > "$r270/psys/qc_mod/idVendor"; printf '9024\n' > "$r270/psys/qc_mod/idProduct"
+        if dd_is_usb_phone_sysfs "$r270/psys/qc_mod" "rndis_host" "05c6" "9024"; then
+            echo "FAIL: non-ADB 05c6 misclassified as phone" >&2; exit 1
+        fi
+        dd_is_usb_phone_sysfs "$r270/psys/qc_mod" "ipheth" "05ac" "12a8"
+    )
+
+    # 7) 4-field last_ip flush guard: same IP + same card_gen + was_drop=1 => ZERO conntrack/nft flushes; gen change => flush!
+    (
+        sed -n '/^flush_stale_datapath_on_ip_change() {$/,/^}$/p' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh > "$r270/flush.sh"
+        . "$r270/flush.sh"
+        interface="duydoan_5g"; IFNAME="usb0"
+        ip() { echo "ip:$*" >> "$r270/flush.log"; }
+        conntrack() { echo "ct:$*" >> "$r270/flush.log"; }
+        nft() { echo "nft:$*" >> "$r270/flush.log"; }
+        logger() { :; }
+        flush_stale_datapath_on_ip_change "10.1.1.2" "" "10.1.1.2" "" "1" "i42:u:2-1:04e8:6864:SN1:2.3" "i42:u:2-1:04e8:6864:SN1:2.3"
+        [ ! -s "$r270/flush.log" ]
+        flush_stale_datapath_on_ip_change "10.1.1.2" "" "10.1.1.2" "" "0" "i42:u:2-1:04e8:6864:SN1:2.3" "i43:u:2-1:04e8:6864:SN2:2.4"
+        grep -q '^ct:-D -f ipv4 -s 10.1.1.2' "$r270/flush.log"
+    )
+
+    # 8) Lock-free wait netdev arbitration: stateful eviction + fail-closed when mwan_auto refuses exit
+    (
+        sed -n '/^dd_claim_netdev_and_evict_mwan() {$/,/^}$/p' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh > "$r270/arb.sh"
+        sed -n '/^dd_release_claimed_netdev() {$/,/^}$/p' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh >> "$r270/arb.sh"
+        . luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+        . "$r270/arb.sh"
+        WWAN_RUN_DIR="$r270/run"; WWAN_LOCK_DIR="$r270/lock"; DOANDUY_UCI_CFG_DIR="$r270/cfg"
+        interface="duydoan_5g"; IFNAME="usb0"; MY_START_TICKS="${_my_t:-0}"; DIALER_GEN="genB"
+        logger() { :; }
+        printf '1\n' > "$r270/mwan_live"
+        ubus() {
+            case "$1" in
+                list) [ -e "$r270/mwan_live" ] && echo "network.interface.mwan_auto_usb0" ;;
+                call)
+                    ( flock -x -n 9 2>/dev/null ) 9>>"$r270/lock/doanduy_netdev_usb0.lock" || echo "LOCK_HELD_DURING_WAIT" > "$r270/arb.err"
+                    echo "evict:$*" >> "$r270/arb.log"
+                    [ "${3:-}" = "remove" ] && [ "${MOCK_MWAN_STUCK:-0}" != "1" ] && rm -f "$r270/mwan_live"
+                    ;;
+            esac
+        }
+        rm -f "$r270/run/claimed_netdev_usb0"
+        dd_claim_netdev_and_evict_mwan "usb0"
+        [ ! -e "$r270/arb.err" ]
+        grep -q '^evict:call network.interface.mwan_auto_usb0 remove$' "$r270/arb.log"
+        grep -q '^duydoan_5g|' "$r270/run/claimed_netdev_usb0"
+        dd_release_claimed_netdev "usb0"
+        [ ! -e "$r270/run/claimed_netdev_usb0" ]
+
+        # Fail-closed when mwan_auto_usb0 refuses to exit within 2s
+        printf '1\n' > "$r270/mwan_live"
+        if MOCK_MWAN_STUCK=1 dd_claim_netdev_and_evict_mwan "usb0"; then
+            echo "FAIL: stuck mwan_auto did not fail closed" >&2; exit 1
+        fi
+        [ ! -e "$r270/run/claimed_netdev_usb0" ]
+    )
+
+    # 9) doanduy_mwan prune keeps healthy unclaimed mwan_auto_usb1 while removing claimed mwan_auto_usb0
+    (
+        mkdir -p "$r270/mwan_run" "$r270/sys/class/net/usb1"
+        printf '1\n' > "$r270/sys/class/net/usb1/carrier"
+        printf 'duydoan_5g|%s|%s|genM\n' "$$" "${_my_t:-0}" > "$r270/run/claimed_netdev_usb0"
+        printf 'mwan_auto_usb0|usb0|10\nmwan_auto_usb1|usb1|10\n' > "$r270/mwan_run/auto_dyn_ifaces"
+        sed -n '/^auto_attach_orphan_uplinks() {$/,/^}$/p' luci-app-doanduy-modem/root/usr/bin/doanduy_mwan > "$r270/mwan_fn.sh"
+        . "$r270/mwan_fn.sh"
+        RUN_DIR="$r270/mwan_run"; WWAN_RUN_DIR="$r270/run"; DOANDUY_UCI_CFG_DIR="$r270/cfg"; LAN_DEVS="br-lan"; LAST_AUTO_ATTACH_TS=0
+        DOANDUY_MODEM_COMMON_LIB="$PWD/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh"
+        DOANDUY_STASH_LIB="$PWD/luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh"
+        mono_s() { echo 100; }
+        ensure_run_dir() { mkdir -p "$RUN_DIR"; }
+        is_safe_name() { return 0; }
+        is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+        _mwan_read_wired_mesh_dev() { echo ""; }
+        classify_wan_kind() { echo "usb_tether"; }
+        is_excluded_iface() { return 1; }
+        log_evt() { echo "$*" >> "$r270/mwan.log"; }
+        ubus() {
+            if [ "$1" = "call" ] && [ "$2" = "network.interface" ]; then
+                echo '{"interface":[]}'
+            else
+                echo "UBUS:$*" >> "$r270/mwan_ubus.log"
+            fi
+        }
+        # Stub /sys/class/net via sed only for this isolated function check
+        sed -i "s|/sys/class/net|$r270/sys/class/net|g; s|/var/lock/doanduy_netdev_|$r270/lock/doanduy_netdev_|g" "$r270/mwan_fn.sh"
+        . "$r270/mwan_fn.sh"
+        auto_attach_orphan_uplinks 1
+        grep -q 'UBUS:call network.interface.mwan_auto_usb0 remove' "$r270/mwan_ubus.log"
+        if grep -q 'mwan_auto_usb1 remove' "$r270/mwan_ubus.log"; then
+            echo "FAIL: healthy unclaimed mwan_auto_usb1 was pruned" >&2; exit 1
+        fi
+        grep -q '^mwan_auto_usb1|usb1|10$' "$r270/mwan_run/auto_dyn_ifaces"
+        if grep -q '^mwan_auto_usb0|' "$r270/mwan_run/auto_dyn_ifaces"; then
+            echo "FAIL: claimed mwan_auto_usb0 stayed in auto_dyn_ifaces" >&2; exit 1
+        fi
+    )
+
+    # 10) doanduy_dialer_stash.sh round-trip preserves auto=0 & qmap_mux=4 and elects at most one profile
+    (
+        mkdir -p "$r270/st_cfg" "$r270/st_sys/class/net/usb0" "$r270/st_sys/bus/usb/devices/2-1/2-1:1.0/net/usb0" "$r270/st_sys/bus/usb/drivers/rndis_host"
+        ln -sf "$r270/st_sys/bus/usb/drivers/rndis_host" "$r270/st_sys/bus/usb/devices/2-1/2-1:1.0/driver"
+        ln -sf "$r270/st_sys/bus/usb/devices/2-1/2-1:1.0" "$r270/st_sys/class/net/usb0/device"
+        printf '04e8\n' > "$r270/st_sys/bus/usb/devices/2-1/idVendor"
+        printf '6864\n' > "$r270/st_sys/bus/usb/devices/2-1/idProduct"
+        printf '1\n' > "$r270/st_sys/class/net/usb0/carrier"
+        cat << 'EOF_NET' > "$r270/st_cfg/network"
+config interface 'duydoan_5g'
+	option proto 'duydoan5g'
+	option apn 'v-internet'
+	option auto '0'
+	option qmap_mux '4'
+
+config interface 'duydoan_5g_b'
+	option proto 'duydoan5g'
+	option apn 'internet'
+	option auto '1'
+EOF_NET
+        cat << 'EOF_FW' > "$r270/st_cfg/firewall"
+config zone
+	option name 'wan'
+	list network 'wan'
+EOF_FW
+        . luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+        uci() {
+            _uc_dir="$r270/st_cfg"
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -c) _uc_dir="$2"; shift 2 ;;
+                    -q) shift ;;
+                    *) break ;;
+                esac
+            done
+            _uc_cmd="${1:-}"; shift || true
+            case "$_uc_cmd" in
+                show)
+                    _uc_pkg="${1:-}"; _uc_f="$_uc_dir/$_uc_pkg"
+                    [ -f "$_uc_f" ] || return 0
+                    awk -v p="$_uc_pkg" -v q="'" '
+                        /^config / { t=$2; n=$3; gsub(q,"",n); sec=(n!=""?n:"@sec"); print p "." sec "=" t; next }
+                        /^[[:space:]]*(option|list) / { k=$2; sub(/^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]+[[:space:]]+/,""); print p "." sec "." k "=" $0 }
+                    ' "$_uc_f"
+                    ;;
+                get)
+                    _uc_key="${1:-}"; _uc_pkg="${_uc_key%%.*}"; _uc_rest="${_uc_key#*.}"; _uc_sec="${_uc_rest%%.*}"; _uc_opt=""
+                    [ "$_uc_rest" != "$_uc_sec" ] && _uc_opt="${_uc_rest#*.}"
+                    _uc_f="$_uc_dir/$_uc_pkg"
+                    [ -f "$_uc_f" ] || return 1
+                    awk -v s="$_uc_sec" -v o="$_uc_opt" -v q="'" '
+                        /^config / { cur=$3; gsub(q,"",cur); typ=$2; if (cur==s && o=="") { print typ; f=1; exit } next }
+                        cur==s && o!="" && $1 ~ /^(option|list)$/ && $2==o { sub(/^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]+[[:space:]]+/,""); if (substr($0,1,1)==q) $0=substr($0,2); if (substr($0,length($0),1)==q) $0=substr($0,1,length($0)-1); print; f=1 }
+                        END { exit (f?0:1) }
+                    ' "$_uc_f"
+                    ;;
+                set|add_list)
+                    _uc_kv="${1:-}"; _uc_lhs="${_uc_kv%%=*}"; _uc_val="${_uc_kv#*=}"; _uc_pkg="${_uc_lhs%%.*}"; _uc_rest="${_uc_lhs#*.}"; _uc_sec="${_uc_rest%%.*}"; _uc_opt=""
+                    [ "$_uc_rest" != "$_uc_sec" ] && _uc_opt="${_uc_rest#*.}"
+                    _uc_f="$_uc_dir/$_uc_pkg"; touch "$_uc_f"
+                    if [ -z "$_uc_opt" ]; then
+                        printf "config %s '%s'\n" "$_uc_val" "$_uc_sec" >> "$_uc_f"
+                    else
+                        awk -v s="$_uc_sec" -v o="$_uc_opt" -v v="$_uc_val" -v c="$_uc_cmd" -v q="'" '
+                            /^config / { if (in_s && !done && c=="set") { printf "\toption %s %s%s%s\n", o, q, v, q; done=1 }; cur=$3; gsub(q,"",cur); in_s=(cur==s); print; next }
+                            in_s && c=="set" && $1=="option" && $2==o { printf "\toption %s %s%s%s\n", o, q, v, q; done=1; next }
+                            { print }
+                            END { if (in_s && !done) printf "\t%s %s %s%s%s\n", (c=="add_list"?"list":"option"), o, q, v, q }
+                        ' "$_uc_f" > "$_uc_f.t" && mv "$_uc_f.t" "$_uc_f"
+                    fi
+                    ;;
+                delete)
+                    _uc_lhs="${1:-}"; _uc_pkg="${_uc_lhs%%.*}"; _uc_rest="${_uc_lhs#*.}"; _uc_sec="${_uc_rest%%.*}"; _uc_opt=""
+                    [ "$_uc_rest" != "$_uc_sec" ] && _uc_opt="${_uc_rest#*.}"
+                    _uc_f="$_uc_dir/$_uc_pkg"; [ -f "$_uc_f" ] || return 0
+                    if [ -z "$_uc_opt" ]; then
+                        awk -v s="$_uc_sec" -v q="'" '/^config /{cur=$3; gsub(q,"",cur); skip=(cur==s)} !skip{print}' "$_uc_f" > "$_uc_f.t" && mv "$_uc_f.t" "$_uc_f"
+                    else
+                        awk -v s="$_uc_sec" -v o="$_uc_opt" -v q="'" '/^config /{cur=$3; gsub(q,"",cur); in_s=(cur==s)} !(in_s && $1 ~ /^(option|list)$/ && $2==o){print}' "$_uc_f" > "$_uc_f.t" && mv "$_uc_f.t" "$_uc_f"
+                    fi
+                    ;;
+                commit) : ;;
+            esac
+        }
+        DOANDUY_UCI_CFG_DIR="$r270/st_cfg" DOANDUY_STASH_LOCK="$r270/lock/stash.lock" WWAN_SYSFS="$r270/st_sys" DOANDUY_STASH_NO_RELOAD=1 \
+            . luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh
+        dd_dialer_park_iface "duydoan_5g" "no_sim"
+        dd_dialer_park_iface "duydoan_5g_b" "no_sim"
+        # Single-profile election skips auto=0 profile and unparks ONLY duydoan_5g_b
+        dd_dialer_try_unpark_for_uplink "usb0" "usb:2-1"
+        [ "$(uci -c "$r270/st_cfg" -q get network.duydoan_5g_b.proto)" = "duydoan5g" ]
+        [ -z "$(uci -c "$r270/st_cfg" -q get network.duydoan_5g.proto 2>/dev/null || true)" ]
+        # Direct unpark of auto=0 profile preserves auto=0 and qmap_mux=4
+        dd_dialer_unpark_iface "duydoan_5g"
+        [ "$(uci -c "$r270/st_cfg" -q get network.duydoan_5g.auto)" = "0" ]
+        [ "$(uci -c "$r270/st_cfg" -q get network.duydoan_5g.qmap_mux)" = "4" ]
+    )
+
+    # 11) run_at_dhcp_monitor same-name usb0 ifindex swap triggers dd_teardown_dynamic_dhcpv6 + reexec_on_vanish "force_redetect"
+    (
+        sed -n '/^run_at_dhcp_monitor() {$/,/^}$/p' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh > "$r270/swap_mon.sh"
+        . "$r270/swap_mon.sh"
+        mkdir -p "$r270/sw_sys/class/net/usb0" "$r270/sw_run" "$r270/sw_lock"
+        printf '42\n' > "$r270/sw_sys/class/net/usb0/ifindex"
+        printf '1\n' > "$r270/sw_sys/class/net/usb0/carrier"
+        WWAN_SYSFS="$r270/sw_sys"; WWAN_RUN_DIR="$r270/sw_run"; WWAN_LOCK_DIR="$r270/sw_lock"
+        STOP_REQ=0; MODE="phone_dhcp"; LSUSB_HOSTLESS_DHCP=0; AT_PORT=""; IFNAME="usb0"; interface="duydoan_5g"
+        mtu=1460; pdptype="ipv4"; MODEM_PDP_IDX=1; MODEM_VENDOR="phone"; MODEM_PLATFORM="rndis_host"
+        DIALER_GEN="genS"; DIALING_FLAG="$r270/sw_dial"; UDHCPC_PID=""; UDHCPC_START=""; ODHCP6C_PID=""; ODHCP6C_START=""; UDHCPC_PID_FILE="$r270/sw_ud.pid"
+        uci() { echo "interface"; }
+        detach_bridge_master() { :; }
+        ip() { :; }
+        dd_phase_set() { :; }
+        proc_start_ticks() { echo 123; }
+        stop_pid_graceful() { :; }
+        dd_revoke_dhcp4_client() { echo "REVOKE" >> "$r270/sw.log"; }
+        dd_teardown_dynamic_dhcpv6() { echo "TD_V6" >> "$r270/sw.log"; }
+        dd_release_claimed_netdev() { echo "REL:$1" >> "$r270/sw.log"; }
+        reexec_on_vanish() { echo "REEXEC:${1:-}" >> "$r270/sw.log"; }
+        interruptible_sleep() { printf '99\n' > "$r270/sw_sys/class/net/usb0/ifindex"; }
+        run_at_dhcp_monitor
+        grep -q '^TD_V6$' "$r270/sw.log"
+        grep -q '^REEXEC:force_redetect$' "$r270/sw.log"
+    )
+)
+
+echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, r186 dialer hardening, XMM ttyACM2/XDNS/NCM, per-slot AT lock, lsusb 4G/5G protocol matrix, r270 phone_dhcp/arbitration/flush regressions, and ambiguous link checks passed.'

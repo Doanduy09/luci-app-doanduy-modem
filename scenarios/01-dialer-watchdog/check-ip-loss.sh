@@ -192,4 +192,21 @@ fixture_tick=6045; monitor_wwan_lease iface_c || true
     grep -q 'nft flush flowtable inet fw4 ft' "$FLUSH_LOG"
 )
 
-echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, phase guard, pending session, one reset, manual down, device replacement, dual-WWAN per-interface isolation, vendor card reboot, stale dialing timeout, IP-reacquire marker, and conntrack/flowtable flush.'
+# S01-c5: Cross-slot device swap (old Quectel unplugged + new IPv4-only phone on usb0) MUST purge stale HAD_V6=1 state!
+(
+    printf 'NODE=/sys/devices/fixture/card_old\nID=usb:1-2:2c7c:0800:oldser\nHAD_V4=1\nHAD_V6=1\n' > "$fixture/reset-swap.state"
+    uci() { case "$3" in *.proto) echo duydoan5g ;; *.pdptype) echo ipv4v6 ;; esac; }
+    jsonfilter() { [ "$2" = '@.l3_device' ] && echo usb0; }
+    ip() { [ "$1" = "-4" ] && echo "inet 10.105.105.160/24"; }
+    wwan_physical_node() { [ "$1" = "/sys/class/net/usb0/device" ] && echo /sys/devices/fixture/card_phone || return 1; }
+    wwan_card_identity() { [ "$1" = "/sys/devices/fixture/card_phone" ] && echo "usb:2-1:04e8:6864:phoneser" || return 1; }
+    wd_card_ids_compatible() { [ "$1" = "$2" ]; }
+    wwan_has_global_address usb0 swap
+    [ ! -e "$fixture/reset-swap.state" ]
+    # Also confirm wd_profile_matches_card returns 1 (proven rebind) even when card_old is unplugged!
+    _pm_rc=0
+    wd_profile_matches_card swap /sys/devices/fixture/card_old "usb:1-2:2c7c:0800:oldser" '{"l3_device":"usb0"}' || _pm_rc=$?
+    [ "$_pm_rc" -eq 1 ]
+)
+
+echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, phase guard, pending session, one reset, manual down, device replacement, dual-WWAN per-interface isolation, vendor card reboot, stale dialing timeout, IP-reacquire marker, conntrack/flowtable flush, and cross-slot HAD_V6 purge.'

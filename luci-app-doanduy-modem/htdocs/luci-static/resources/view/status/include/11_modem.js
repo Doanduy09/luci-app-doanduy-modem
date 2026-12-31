@@ -11,6 +11,38 @@ var callOtaQuick = rpc.declare({
 	object: 'doanduy.ota',
 	method: 'status'
 });
+var callOptStatus = rpc.declare({
+	object: 'doanduy.opt',
+	method: 'status'
+});
+
+function renderHwAccelCell(opt) {
+	var o = opt || {},
+	    engine = String(o.hw_accel_engine || 'CPU Software Path'),
+	    isActive = !!o.hw_accel_active,
+	    isPaused = engine.indexOf('Tạm nhường') !== -1,
+	    badgeText = isActive ? 'ĐANG BẬT' : (isPaused ? 'TẠM NHƯỜNG' : 'PHẦN MỀM'),
+	    badgeColor = isActive ? '#16a34a' : (isPaused ? '#d97706' : '#64748b'),
+	    parts = [];
+
+	if (o.hw_accel_ppe_num > 0)
+		parts.push('%d PPE: %d luồng BIND'.format(o.hw_accel_ppe_num, o.hw_accel_flows || 0));
+	else if (isActive)
+		parts.push('%d luồng phần cứng'.format(o.hw_accel_flows || 0));
+
+	if (o.hw_accel_ext_devs)
+		parts.push('Giao diện: ' + String(o.hw_accel_ext_devs));
+	if (o.tcp_cc)
+		parts.push('TCP ' + String(o.tcp_cc).toUpperCase());
+
+	return E('td', { 'class': 'td left' }, [
+		E('span', {
+			'style': 'display:inline-block;padding:2px 7px;margin-right:8px;border-radius:10px;font-size:11px;font-weight:700;color:#fff;background:%s;'.format(badgeColor)
+		}, [ badgeText ]),
+		E('span', { 'style': 'font-weight:600;' }, [ engine ]),
+		parts.length ? E('span', { 'style': 'opacity:0.85;' }, [ ' • ' + parts.join(' • ') ]) : ''
+	]);
+}
 
 function progressbar(value, max, min, unit) {
 	var val = parseInt(value, 10) || 0,
@@ -35,7 +67,8 @@ return baseclass.extend({
 	load: function() {
 		return Promise.all([
 			L.resolveDefault(callModemInfo(), {}),
-			L.resolveDefault(callOtaQuick(), {})
+			L.resolveDefault(callOtaQuick(), {}),
+			L.resolveDefault(callOptStatus(), {})
 		]);
 	},
 
@@ -43,7 +76,37 @@ return baseclass.extend({
 		var table = E('table', { 'class': 'table' });
 		try {
 			var infos = (data && data[0] && Array.isArray(data[0].info)) ? data[0].info : [];
+			var optSt = (data && data[2]) ? data[2] : {};
 			var hasRows = false;
+
+			if (optSt && (optSt.hw_accel_engine || optSt.offload_mode)) {
+				table.appendChild(E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td left', 'width': '33%' }, [ _('Tăng tốc phần cứng') ]),
+					renderHwAccelCell(optSt)
+				]));
+				hasRows = true;
+
+				if (typeof document !== 'undefined' && typeof requestAnimationFrame === 'function') {
+					requestAnimationFrame(function() {
+						var sysTbls = document.querySelectorAll('#view .cbi-section table.table');
+						var sysTbl = null;
+						for (var k = 0; k < sysTbls.length; k++) {
+							if (sysTbls[k] !== table) { sysTbl = sysTbls[k]; break; }
+						}
+						if (!sysTbl) return;
+						var existing = document.getElementById('doanduy-hw-accel-row');
+						var rowNode = E('tr', { 'class': 'tr', 'id': 'doanduy-hw-accel-row' }, [
+							E('td', { 'class': 'td left', 'width': '33%' }, [ _('Tăng tốc phần cứng') ]),
+							renderHwAccelCell(optSt)
+						]);
+						if (existing && existing.parentNode) {
+							existing.parentNode.replaceChild(rowNode, existing);
+						} else {
+							sysTbl.appendChild(rowNode);
+						}
+					});
+				}
+			}
 
 			for (var idx = 0; idx < infos.length; idx++) {
 				var modemObj = infos[idx];

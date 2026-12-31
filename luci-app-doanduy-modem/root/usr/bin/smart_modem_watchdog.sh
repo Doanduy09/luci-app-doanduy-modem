@@ -729,21 +729,51 @@ check_internet_status() {
     v6_addr=$(ip -6 addr show dev "$dev" scope global 2>/dev/null)
 
     # Probe IPv4 and IPv6 independently so surviving IPv6 NEVER masks an IPv4 outage on dual-stack!
+    _wd_v4_owned=1
     if [ -n "$v4_addr" ]; then
-        code=$(curl --interface "$dev" -4 -sS --max-time 3 -o /dev/null -w '%{http_code}' \
-            http://connectivitycheck.gstatic.com/generate_204 2>/dev/null) || code=''
-        case "$code" in
-            204) v4_ok=2 ;;
-            200|301|302|303|307|308|511) v4_cap=1; captive=1 ;;
-            *)
-                for target in 1.1.1.1 9.9.9.9; do
-                    if ping -4 -I "$dev" -c 1 -W 1 "$target" >/dev/null 2>&1; then
-                        v4_ok=1
-                        break
+        _wd_mm=""
+        command -v read_iface_meta_field >/dev/null 2>&1 && _wd_mm=$(read_iface_meta_field "$iface" META_MODE)
+        case "$_wd_mm" in
+            phone_dhcp|at_dhcp)
+                _wd_lf="${WD_RUN_DIR:-/var/run/doanduy}/dhcp4_lease_${iface}"
+                _wd_tf="${WD_RUN_DIR:-/var/run/doanduy}/dhcp4_active_tok_${iface}"
+                _wd_idf="${WD_RUN_DIR:-/var/run/doanduy}/duydoan5g_${iface}.id"
+                _wd_act_tok=""
+                _wd_id_g=""
+                _wd_live_idx=""
+                [ -r "$_wd_tf" ] && _wd_act_tok=$(tr -d '\r\n' < "$_wd_tf" 2>/dev/null || true)
+                [ -r "$_wd_idf" ] && IFS='|' read -r _wd_id_p _wd_id_t _wd_id_g < "$_wd_idf" 2>/dev/null || true
+                [ -r "/sys/class/net/${dev}/ifindex" ] && _wd_live_idx=$(tr -cd '0-9' < "/sys/class/net/${dev}/ifindex" 2>/dev/null || true)
+                if [ -r "$_wd_lf" ]; then
+                    IFS='|' read -r _wl_tok _wl_gen _wl_nd _wl_idx _wl_ip _wl_rest < "$_wd_lf" 2>/dev/null || true
+                    if [ -z "$_wd_act_tok" ] || [ "$_wl_tok" != "$_wd_act_tok" ] || \
+                       [ -z "$_wd_id_g" ] || [ "$_wl_gen" != "$_wd_id_g" ] || \
+                       [ "$_wl_nd" != "$dev" ] || \
+                       [ -z "$_wd_live_idx" ] || [ -z "${_wl_idx:-}" ] || [ "$_wl_idx" = "0" ] || [ "$_wl_idx" != "$_wd_live_idx" ] || \
+                       [ -z "$_wl_ip" ] || ! ip -4 addr show dev "$dev" scope global 2>/dev/null | grep -Fq "inet ${_wl_ip}/"; then
+                        _wd_v4_owned=0
                     fi
-                done
+                else
+                    _wd_v4_owned=0
+                fi
                 ;;
         esac
+        if [ "$_wd_v4_owned" -eq 1 ]; then
+            code=$(curl --interface "$dev" -4 -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+                http://connectivitycheck.gstatic.com/generate_204 2>/dev/null) || code=''
+            case "$code" in
+                204) v4_ok=2 ;;
+                200|301|302|303|307|308|511) v4_cap=1; captive=1 ;;
+                *)
+                    for target in 1.1.1.1 9.9.9.9; do
+                        if ping -4 -I "$dev" -c 1 -W 1 "$target" >/dev/null 2>&1; then
+                            v4_ok=1
+                            break
+                        fi
+                    done
+                    ;;
+            esac
+        fi
     fi
 
     if [ -n "$v6_addr" ] && [ "$pdp_req" != "IP" ]; then
@@ -771,8 +801,10 @@ check_internet_status() {
     else
         local _lsf="/tmp/doanduy-lease-reset-${iface}.state"
         local _had_v4=0 _had_v6=0
-        [ -r "$_lsf" ] && grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _had_v4=1
-        [ -r "$_lsf" ] && grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _had_v6=1
+        if [ -r "$_lsf" ] && { ! command -v wd_lease_state_matches_dev >/dev/null 2>&1 || wd_lease_state_matches_dev "$iface" "$dev" "$_lsf"; }; then
+            grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _had_v4=1
+            grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _had_v6=1
+        fi
         if [ "$v4_ok" -gt 0 ]; then
             local _mw_blk_v6=0
             if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && \
@@ -806,7 +838,7 @@ check_internet_status() {
         fi
     fi
     # Tunnel-only SIM 0đ (blocks HTTP-80 & ICMP): prove real L3/L4/TLS cellular data-plane directly via --interface $dev!
-    if [ -n "$v4_addr" ] && [ -r /var/run/doanduy_mwan/pw_probe_target ]; then
+    if [ -n "$v4_addr" ] && [ "$_wd_v4_owned" -eq 1 ] && [ -r /var/run/doanduy_mwan/pw_probe_target ]; then
         local _is_tun=0 _pt="" _pt_ip="" _pt_port="" _pt_sni="" _tls_c=""
         for _tf in /var/run/doanduy_mwan/wan_*.tunnel_only; do
             [ -r "$_tf" ] && grep -qx '1' "$_tf" 2>/dev/null && _is_tun=1
@@ -1715,6 +1747,33 @@ wd_restore_intended_up() {
     return 1
 }
 
+wd_lease_state_matches_dev() {
+    local _if="$1" _dv="$2" _lsf="$3" _ls_n="" _ls_id="" _dv_n="" _dv_id=""
+    [ -r "$_lsf" ] || return 1
+    if [ -r "/tmp/duydoan5g_modem_meta_${_if}" ] && grep -qx "META_MODE='phone_dhcp'" "/tmp/duydoan5g_modem_meta_${_if}" 2>/dev/null; then
+        rm -f "$_lsf" 2>/dev/null || true
+        return 1
+    fi
+    [ -n "$_dv" ] || return 0
+    _ls_n=$(awk -F= '$1=="NODE"{sub(/^[^=]*=/,""); print; exit}' "$_lsf" 2>/dev/null || true)
+    _ls_id=$(awk -F= '$1=="ID"{sub(/^[^=]*=/,""); print; exit}' "$_lsf" 2>/dev/null || true)
+    if [ -e "/sys/class/net/${_dv}/device" ] || type wwan_physical_node >/dev/null 2>&1; then
+        _dv_n=$(wwan_physical_node "/sys/class/net/${_dv}/device" 2>/dev/null || true)
+    fi
+    if [ -n "$_ls_n" ] && [ -n "$_dv_n" ] && [ "$_ls_n" != "$_dv_n" ]; then
+        rm -f "$_lsf" 2>/dev/null || true
+        return 1
+    fi
+    if [ -n "$_ls_id" ] && [ -n "$_dv_n" ]; then
+        _dv_id=$(wwan_card_identity "$_dv_n" 2>/dev/null || true)
+        if [ -n "$_dv_id" ] && ! wd_card_ids_compatible "$_ls_id" "$_dv_id"; then
+            rm -f "$_lsf" 2>/dev/null || true
+            return 1
+        fi
+    fi
+    return 0
+}
+
 wwan_has_global_address() {
     local dev="$1" iface="${2:-}" pdp="" has4=0 has6=0
     case "$dev" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac
@@ -1735,8 +1794,10 @@ wwan_has_global_address() {
                 # Dual-stack: losing EITHER previously established family (IPv4 or IPv6) makes the lease incomplete!
                 local _lsf="/tmp/doanduy-lease-reset-${iface}.state"
                 local _hv4=0 _hv6=0
-                [ -r "$_lsf" ] && grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _hv4=1
-                [ -r "$_lsf" ] && grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _hv6=1
+                if wd_lease_state_matches_dev "$iface" "$dev" "$_lsf"; then
+                    grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _hv4=1
+                    grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _hv6=1
+                fi
                 if [ "$_hv4" -eq 1 ] && [ "$has4" -ne 1 ]; then return 1; fi
                 if [ "$_hv6" -eq 1 ] && [ "$has6" -ne 1 ]; then return 1; fi
                 [ "$has4" -eq 1 ] || [ "$has6" -eq 1 ]
@@ -1753,18 +1814,13 @@ wd_profile_matches_card() {
     local iface="$1" expected_node="$2" expected_id="$3" st_json="${4:-}"
     local _dev="" _lnode="" _lid="" _cur_id="" _saved_sl="" _uci_dev="" _dev_base="" _dev_sc="" _dev_node="" _meta_sl="" _dsys=""
     [ -n "$expected_node" ] && [ -n "$expected_id" ] || return 2
-    _cur_id=$(wwan_card_identity "$expected_node" 2>/dev/null || true)
-    if [ -z "$_cur_id" ]; then
-        # Physical slot currently absent / re-enumerating (idVendor/idProduct momentarily unreadable) -> UNRESOLVED (2), NOT proven rebind!
-        return 2
-    fi
-    wd_card_ids_compatible "$expected_id" "$_cur_id" || return 1
+    # Evaluate live bound l3_device FIRST so cross-slot replacement returns 1 (proven rebind) even when expected_node is unplugged!
     if [ -n "$st_json" ]; then
         _dev=$(printf '%s' "$st_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
         [ -z "$_dev" ] && _dev=$(printf '%s' "$st_json" | jsonfilter -e '@.device' 2>/dev/null || true)
         case "$_dev" in ''|*[!A-Za-z0-9_.-]*) _dev='' ;; esac
     fi
-    if [ -n "$_dev" ]; then
+    if [ -n "$_dev" ] && { [ -e "/sys/class/net/${_dev}/device" ] || type wwan_physical_node >/dev/null 2>&1; }; then
         _lnode=$(wwan_physical_node "/sys/class/net/${_dev}/device" 2>/dev/null || true)
         [ -n "$_lnode" ] || return 2
         [ "$_lnode" = "$expected_node" ] || return 1
@@ -1772,6 +1828,12 @@ wd_profile_matches_card() {
         [ -n "$_lid" ] || return 2
         wd_card_ids_compatible "$expected_id" "$_lid" || return 1
     fi
+    _cur_id=$(wwan_card_identity "$expected_node" 2>/dev/null || true)
+    if [ -z "$_cur_id" ]; then
+        # Physical slot currently absent / re-enumerating (idVendor/idProduct momentarily unreadable) -> UNRESOLVED (2), NOT proven rebind!
+        return 2
+    fi
+    wd_card_ids_compatible "$expected_id" "$_cur_id" || return 1
     _saved_sl=$(wd_resolve_iface_slot "$iface" "" "$expected_node" 2>/dev/null || true)
     _uci_dev=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
     [ -z "$_uci_dev" ] && _uci_dev=$(uci -q get "network.${iface}.ifname" 2>/dev/null || true)
@@ -4589,6 +4651,11 @@ process_watchdog_iface() {
         fi
         if watchdog_interface_enabled "$ACT_IFACE" "$if_json" && [ "$up_sec" -ge 90 ] && [ "$if_state" = "false" ] && [ "$if_pending" = "false" ] && [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && ! wd_sms_renew_busy; then
             if wd_iface_no_sim "$ACT_IFACE"; then
+                if command -v dd_dialer_has_hostless_or_phone_uplink >/dev/null 2>&1 && dd_dialer_has_hostless_or_phone_uplink "" >/dev/null 2>&1; then
+                    IFACE_NEXT_SLEEP=10
+                    save_iface_wd_state "$ACT_IFACE"
+                    return 0
+                fi
                 FAIL_STREAK=0
                 SILENT_FREEZE_CNT=0
                 HEALTHY_STREAK=0
@@ -4673,6 +4740,11 @@ process_watchdog_iface() {
         echo "$(date): [Dual-Stack Escalate] IPv4 mất kết nối liên tục trên ${ACT_IFACE} dù IPv6 còn sống -> chuyển sang phục hồi phiên/khởi động lại card!" >> "$LOG_FILE"
     fi
     if [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && wd_iface_no_sim "$ACT_IFACE"; then
+        if command -v dd_dialer_has_hostless_or_phone_uplink >/dev/null 2>&1 && dd_dialer_has_hostless_or_phone_uplink "" >/dev/null 2>&1; then
+            IFACE_NEXT_SLEEP=10
+            save_iface_wd_state "$ACT_IFACE"
+            return 0
+        fi
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
         HEALTHY_STREAK=0
@@ -5173,6 +5245,10 @@ while true; do
     JOURNAL_LIST=$(discover_journaled_ifaces)
     check_thermal_guard || true
     if ! has_physical_modem_present; then
+        _wd_hl_avail=0
+        if command -v dd_dialer_has_hostless_or_phone_uplink >/dev/null 2>&1 && dd_dialer_has_hostless_or_phone_uplink "" >/dev/null 2>&1; then
+            _wd_hl_avail=1
+        fi
         _nm_now=$(mono_sec)
         _nm_f="${WD_STATE_DIR}/no_modem_streak"
         _nm_cnt=0; _nm_since=$_nm_now
@@ -5183,7 +5259,8 @@ while true; do
         fi
         _nm_cnt=$((_nm_cnt + 1))
         printf '%s|%s\n' "$_nm_cnt" "$_nm_since" > "$_nm_f" 2>/dev/null || true
-        if [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && \
+        if [ "$_wd_hl_avail" -eq 0 ] && \
+           [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && \
            [ ! -e "${WD_RUN_DIR:-/var/run/doanduy}/upgrade_inhibit" ] && \
            [ "$_nm_cnt" -ge 3 ] && [ $((_nm_now - _nm_since)) -ge 30 ] && \
            [ "$_nm_now" -ge 180 ] && \
@@ -5208,7 +5285,11 @@ while true; do
         fi
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
-        sleep 45 8>&- &
+        _idle_slp=45
+        if [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && [ -n "$(dd_dialer_list_stashed)" ]; then
+            _idle_slp=15
+        fi
+        sleep "$_idle_slp" 8>&- &
         SLEEP_PID=$!
         wait "$SLEEP_PID" 2>/dev/null || true
         SLEEP_PID=""
@@ -5225,11 +5306,16 @@ while true; do
             if [ "${_wd_last_sp:-0}" -eq 0 ] || [ $((_wd_now_sp - _wd_last_sp)) -ge 20 ]; then
                 printf '%s\n' "$_wd_now_sp" > /tmp/doanduy_wd_stash_probe_ts 2>/dev/null || true
                 _wd_unparked_any=0
-                for _st_i in $_st_ifs; do
-                    if dd_dialer_probe_sim_present "" "$_st_i"; then
-                        dd_dialer_unpark_iface "$_st_i" >/dev/null 2>&1 && _wd_unparked_any=1 || true
-                    fi
-                done
+                if command -v dd_dialer_try_unpark_for_uplink >/dev/null 2>&1 && dd_dialer_try_unpark_for_uplink "" "" >/dev/null 2>&1; then
+                    _wd_unparked_any=1
+                else
+                    for _st_i in $_st_ifs; do
+                        if dd_dialer_probe_sim_present "" "$_st_i"; then
+                            dd_dialer_unpark_iface "$_st_i" >/dev/null 2>&1 && _wd_unparked_any=1 || true
+                            break
+                        fi
+                    done
+                fi
                 [ "$_wd_unparked_any" -eq 1 ] && IFACE_LIST=$(discover_watchdog_ifaces)
             fi
         fi
@@ -5243,8 +5329,9 @@ while true; do
     done
     IFACE_COUNT=0
     for ACT_IFACE in $IFACE_LIST; do IFACE_COUNT=$((IFACE_COUNT + 1)); done
-    if [ "$IFACE_COUNT" -le 1 ]; then
+        if [ "$IFACE_COUNT" -le 1 ]; then
         NEXT_SLEEP=45
+        [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && [ -n "$(dd_dialer_list_stashed)" ] && NEXT_SLEEP=15
         for ACT_IFACE in $IFACE_LIST; do
             process_watchdog_iface "$ACT_IFACE"
             [ "${IFACE_NEXT_SLEEP:-20}" -lt "$NEXT_SLEEP" ] && NEXT_SLEEP="$IFACE_NEXT_SLEEP"

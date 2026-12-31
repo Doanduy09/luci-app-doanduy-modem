@@ -290,14 +290,18 @@ if [ "$_has_modem_inst" -eq 1 ] && [ "$_dd_live_bearer_up" -eq 0 ]; then
     fi
 fi
 
-if [ "$_dd_monitor_only" -eq 0 ] && [ "$_has_modem_inst" -eq 1 ] && { [ "$_dd_live_bearer_up" -eq 1 ] || [ "$_dd_sim_ready_cnt" -gt 0 ] || [ "$_dd_pr_rc" -eq 0 ]; } && [ -z "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ] && [ -n "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
+_dd_hl_ready=0
+if command -v dd_dialer_has_hostless_or_phone_uplink >/dev/null 2>&1 && dd_dialer_has_hostless_or_phone_uplink "duydoan_5g" >/dev/null 2>&1; then
+    _dd_hl_ready=1
+fi
+if [ "$_dd_monitor_only" -eq 0 ] && { [ "$_has_modem_inst" -eq 1 ] || [ "$_dd_hl_ready" -eq 1 ]; } && { [ "$_dd_live_bearer_up" -eq 1 ] || [ "$_dd_sim_ready_cnt" -gt 0 ] || [ "$_dd_pr_rc" -eq 0 ] || [ "$_dd_hl_ready" -eq 1 ]; } && [ -z "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ] && [ -n "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
     DOANDUY_STASH_NO_RELOAD=1 dd_dialer_unpark_iface "duydoan_5g" >/dev/null 2>&1 || true
     _dd_prev_dd_proto=$(uci -q get network.duydoan_5g.proto 2>/dev/null || true)
     _dd_prev_dd_dis=$(uci -q get network.duydoan_5g.disabled 2>/dev/null || true)
 fi
 
 _dd_preserve_parked=0
-if [ "$_dd_monitor_only" -eq 0 ] && [ "$_dd_live_bearer_up" -eq 0 ] && [ ! -e /var/run/doanduy/upgrade_inhibit ] && { [ "$_has_modem_inst" -eq 0 ] || [ "$_dd_no_sim_now" -eq 1 ]; } && command -v dd_dialer_park_iface >/dev/null 2>&1; then
+if [ "$_dd_monitor_only" -eq 0 ] && [ "$_dd_live_bearer_up" -eq 0 ] && [ "$_dd_hl_ready" -eq 0 ] && [ ! -e /var/run/doanduy/upgrade_inhibit ] && { [ "$_has_modem_inst" -eq 0 ] || [ "$_dd_no_sim_now" -eq 1 ]; } && command -v dd_dialer_park_iface >/dev/null 2>&1; then
     _dd_preserve_parked=1
     _dd_park_reason="no_sim"
     [ "$_has_modem_inst" -eq 0 ] && _dd_park_reason="no_modem"
@@ -499,10 +503,16 @@ if [ -f /etc/config/network ] && [ "$is_l2_tunnel_node" -eq 0 ] && [ ! -f /etc/c
     fi
 fi
 if [ -f /etc/config/dhcp ] && [ "$is_l2_tunnel_node" -eq 0 ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ] && [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" != "l2_node" ] && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ]; then
+    _want_rad="0"
+    if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" != "1" ] && \
+       [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" != "1" ] && \
+       ip -6 route show default 2>/dev/null | grep -q '^default '; then
+        _want_rad="2"
+    fi
     if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
         _dd_dhcp_ops=$(mktemp /tmp/dd_def_dhcp.XXXXXX 2>/dev/null || true)
         if [ -n "$_dd_dhcp_ops" ] && [ -f "$_dd_dhcp_ops" ]; then
-            printf 'set lan.ra=server\nset lan.dhcpv6=server\ndelete lan.ndp\ndelete lan.ra_flags\nset lan.ra_default=2\n' > "$_dd_dhcp_ops" 2>/dev/null || true
+            printf 'set lan.ra=server\nset lan.dhcpv6=server\ndelete lan.ndp\ndelete lan.ra_flags\nset lan.ra_default=%s\n' "$_want_rad" > "$_dd_dhcp_ops" 2>/dev/null || true
             _dd_def_tx_commit dhcp "$_dd_dhcp_ops" 0 || net_commit_fail=1
             rm -f "$_dd_dhcp_ops" 2>/dev/null || true
         else
@@ -513,7 +523,7 @@ if [ -f /etc/config/dhcp ] && [ "$is_l2_tunnel_node" -eq 0 ] && [ ! -f /etc/conf
         uci -q set dhcp.lan.dhcpv6='server'
         uci -q delete dhcp.lan.ndp
         uci -q delete dhcp.lan.ra_flags
-        uci -q set dhcp.lan.ra_default='2'
+        uci -q set "dhcp.lan.ra_default=$_want_rad"
         uci commit dhcp || net_commit_fail=1
     fi
 fi
@@ -656,7 +666,26 @@ case "$INTERFACE" in
                     fi
                 fi
                 ifaces=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p")
-                [ -n "$ifaces" ] || exit 0
+                # Check explicit reservations across ALL profiles (including disabled / autostart=false pins!) before any auto/unpark fallback
+                has_explicit_pin=0
+                for iface in $ifaces; do
+                    _p_dev=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
+                    case "$_p_dev" in
+                        ''|auto|AUTO) ;;
+                        usb:*|pci:*) [ "$_p_dev" = "$ev_slot" ] && has_explicit_pin=1 ;;
+                        /dev/*) _p_sl=$(hp_ctrl_slot "$_p_dev" 2>/dev/null || true); [ -n "$_p_sl" ] && [ "$_p_sl" = "$ev_slot" ] && has_explicit_pin=1 ;;
+                        *) [ "$_p_dev" = "$INTERFACE" ] && has_explicit_pin=1 ;;
+                    esac
+                done
+                if [ -z "$ifaces" ]; then
+                    if [ "$has_explicit_pin" -eq 0 ] && [ -s /etc/config/doanduy_5g_stash ] && [ -r "${DOANDUY_STASH_LIB:-/usr/lib/doanduy_dialer_stash.sh}" ]; then
+                        . "${DOANDUY_STASH_LIB:-/usr/lib/doanduy_dialer_stash.sh}" 2>/dev/null || true
+                        if command -v dd_dialer_try_unpark_for_uplink >/dev/null 2>&1; then
+                            WWAN_SYSFS="$SYSFS" dd_dialer_try_unpark_for_uplink "$INTERFACE" "$ev_slot" >/dev/null 2>&1 4>&- 5>&- || true
+                        fi
+                    fi
+                    exit 0
+                fi
                 matched_iface=""
                 match_cnt=0
                 for iface in $ifaces; do
@@ -667,6 +696,42 @@ case "$INTERFACE" in
                         match_cnt=$((match_cnt + 1))
                     fi
                 done
+                # Safe auto-swap fallback: ONLY when 0 explicit pins AND 0 exact META_SLOT matches exist, allow 1 unambiguous enabled auto profile
+                # whose previous physical device/slot is confirmed GONE from sysfs (never touches disabled/autostart=false/ambiguous profiles — Tests 6a-6d safe!)
+                if [ "$match_cnt" -eq 0 ] && [ "$has_explicit_pin" -eq 0 ]; then
+                    _auto_cand=""
+                    _auto_cnt=0
+                    _foreign_owner=0
+                    if [ -r "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" ]; then
+                        . "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" 2>/dev/null || true
+                        command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1 && dd_netdev_owned_by_other_uci "$INTERFACE" "" && _foreign_owner=1
+                    fi
+                    if [ "$_foreign_owner" -eq 0 ]; then
+                        for iface in $ifaces; do
+                            [ "$(uci -q get "network.${iface}.disabled")" = "1" ] && continue
+                            [ "$(uci -q get "network.${iface}.auto")" = "0" ] && continue
+                            _ad=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
+                            case "$_ad" in ''|auto|AUTO) ;; *) continue ;; esac
+                            _ms=$(hp_meta_field "$iface" META_SLOT)
+                            _mi=$(hp_meta_field "$iface" META_IFNAME)
+                            [ -n "$_ms" ] || continue
+                            # Require previous slot & netdev to be gone from sysfs before allowing cross-slot auto swap
+                            _old_alive=0
+                            case "$_ms" in
+                                usb:*) [ -d "${SYSFS}/bus/usb/devices/${_ms#usb:}" ] && _old_alive=1 ;;
+                                pci:*) [ -d "${SYSFS}/bus/pci/devices/${_ms#pci:}" ] && _old_alive=1 ;;
+                            esac
+                            [ -n "$_mi" ] && [ "$_mi" != "$INTERFACE" ] && [ -e "${SYSFS}/class/net/${_mi}/device" ] && _old_alive=1
+                            [ "$_old_alive" -eq 0 ] || continue
+                            _auto_cand="$iface"
+                            _auto_cnt=$((_auto_cnt + 1))
+                        done
+                        if [ "$_auto_cnt" -eq 1 ]; then
+                            matched_iface="$_auto_cand"
+                            match_cnt=1
+                        fi
+                    fi
+                fi
                 # Reject zero matches (leave cold auto to netifd) AND reject ambiguous multi-profile matches!
                 [ "$match_cnt" -eq 1 ] || exit 0
                 st=$(ubus call "network.interface.${matched_iface}" status 2>/dev/null || true)

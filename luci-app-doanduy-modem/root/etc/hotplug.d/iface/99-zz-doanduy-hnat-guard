@@ -7,4 +7,5 @@ case "${ACTION:-}" in
 esac
 . /usr/lib/doanduy_offload.sh
 doanduy_reconcile_mtk_hnat >/dev/null 2>&1 || true
+doanduy_reconcile_lan_ra_default >/dev/null 2>&1 || true
 exit 0

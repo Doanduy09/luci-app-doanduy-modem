@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T13:02:04.488Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-31T02:02:54.025Z",
+      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -38,7 +38,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/iface/99-zz-doanduy-hnat-guard": {
-          "sha256": "9e7e390d5ba3f51a814813d06766479a8f79cca5cea21cb46983c59dca78852f",
+          "sha256": "b14b97b1df30e49d88100c0105222d797924ab3e2bc404622f0376f26bcd4f30",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/neigh/25-doanduy-access": {
@@ -74,7 +74,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh": {
-          "sha256": "0840da97909af5927c956c816acbd08583eff5cdca2fef32c73e1ad91a8ec7d2",
+          "sha256": "452e685c70762061c9704d585b7d09223a60b5f4cc0a564ef2022a7df055c554",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_catalog.sh": {
@@ -82,7 +82,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh": {
-          "sha256": "1919f2774994aa4577cd84b849708fc6d92fcda84d475c61bf3297a8656a921c",
+          "sha256": "180292d3f369de98ac60dade121597b4c3325def24b6f398f3d79c402a170936",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh": {
@@ -90,7 +90,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
-          "sha256": "6b6258c43c51045a4929fe714d8610431287bf8c4ba9729336786badf720ab59",
+          "sha256": "af7602d8f571b68c5ca0d96a61308078ddf7a239f927abec15d4d522e4785c9a",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
@@ -139,8 +139,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T14:59:52.507Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-31T02:02:58.576Z",
+      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -162,7 +162,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "1491cac2930496d71e48ee90bfe213d57a5181ce16d05a2aee2464dfe0fb792f",
+          "sha256": "89145e7910bb728a6be9b1bb317e48af3f362e807e02f1ffc4975882e6389895",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -174,7 +174,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "eaf776de715d80c60ab93e4049248aa6a4f76361bb2453dea94941ce35855f8b",
+          "sha256": "72c6ade3effce3e4e4983a22fa6e5858c1db845556cae7c1eed0b1372b101d2b",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -186,7 +186,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-ip-loss.sh": {
-          "sha256": "b6f69d3b2f07d627683bca68e12ccf33a3dc6f1fda4f1b3de19e4248ccb1f315",
+          "sha256": "60d4dfab861946abad959ee52646b1c63d6cfe96225e7a3ebfe13020d8ec6987",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-mbim.sh": {
@@ -198,7 +198,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-wwan.sh": {
-          "sha256": "3a3b09eec9a7c5e4b6d2907535ec5b709bb0a3c2e2d6c15f47f41de3e429f873",
+          "sha256": "792756620dc3ade0fffc501a4833c2b9cabf6261627e8372607aa61bc9c21973",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check.ps1": {
@@ -284,8 +284,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T03:48:20.990Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-31T02:02:58.841Z",
+      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -296,7 +296,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
-          "sha256": "8aa1c5a1cf10bb480dfdc0cbdf5c92643f71c33b8374a920d4a8da15a6574ac5",
+          "sha256": "5cf1b6f584144f966ebe8c85a79f236249b9dd7fc616eb459bd7dbe199a73943",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
@@ -429,8 +429,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T14:03:42.278Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-31T02:02:59.100Z",
+      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -440,7 +440,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
-          "sha256": "86d905ebda02bd05203d54733ef1b1869817093cc5f1124bed8024281a329337",
+          "sha256": "efd231f9aab240d03a37320968e1453a6a0ae06221776f563566277a7218d9f5",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
@@ -452,7 +452,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "93ccfc38960417dc7ea65a6dcc0b18b042de0c930cd2d5bf1a7b9347657f437f",
+          "sha256": "1f83a1df6faac2323c5d8309209e2ac725f7a08910c2461dc441d149c70a87e7",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh": {
@@ -488,7 +488,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/check-adshield-optimizer.sh": {
-          "sha256": "520ac0ffdf92b3fbeaae8d7eedf7168ffc307498ee276ac17b26436394903021",
+          "sha256": "ffd8f0a674b20d146286a030b3931ddb82563a7e8305bbb5c7faadef98f0d2e2",
           "mode": "100755"
         },
         "scenarios/05-adshield-optimizer/check.ps1": {
@@ -581,8 +581,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T14:03:42.686Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-31T02:02:59.797Z",
+      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -2508,7 +2508,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "263b225f4a37bc7e23d39560cda70e45c0342258eff91da322ad8ce3a9fb8c48",
+          "sha256": "76f8aad1e44f98202fef6b5ba63ec496a1b53afcf7306edac430a0fd3386c9cd",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua": {
@@ -2541,8 +2541,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T14:03:42.927Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-31T02:03:00.031Z",
+      "verified_on": "Debian 12/12 scenarios + live ASUS-AA88 04e8:6864 usb0 web-speed/HNAT-WED/200MB/hot-swap + gpt-6.3-astra GO",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -2568,15 +2568,15 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "263b225f4a37bc7e23d39560cda70e45c0342258eff91da322ad8ce3a9fb8c48",
+          "sha256": "76f8aad1e44f98202fef6b5ba63ec496a1b53afcf7306edac430a0fd3386c9cd",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "93ccfc38960417dc7ea65a6dcc0b18b042de0c930cd2d5bf1a7b9347657f437f",
+          "sha256": "1f83a1df6faac2323c5d8309209e2ac725f7a08910c2461dc441d149c70a87e7",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "af2e5427756ae352b81c972d0b7640d026f49d0ee9325d72392046b917d594ee",
+          "sha256": "e702088b179f5065b588997c4b36bb9bd3155f3ac413052a9df59892b695da55",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {

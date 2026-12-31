@@ -715,4 +715,23 @@ EOF_SRC_MAC
 	rm -rf "$_t5"
 )
 
-echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery & 14-case hardware offload matrix)."
+# r270: Live HNAT/WED telemetry in device_opt.sh status + tcp_be_liberal=1 in apply
+(
+	_t6=$(mktemp -d)
+	mkdir -p "$_t6/sys/kernel/debug/hnat" "$_t6/proc/warp_ctrl/warp0"
+	printf 'enabled\n' > "$_t6/sys/kernel/debug/hnat/hook_toggle"
+	printf 'PPE num=2\nPPE0: entry num=16384, BIND state num=16\nPPE1: entry num=16384, BIND state num=0\n' > "$_t6/sys/kernel/debug/hnat/hnat_stats"
+	printf 'ext devices [0] = ra0  (dev=0, ifindex=17)\next devices [1] = usb0  (dev=0, ifindex=25)\n' > "$_t6/sys/kernel/debug/hnat/external_interface"
+	printf 'WED_VERSION: 2.1\n' > "$_t6/proc/warp_ctrl/warp0/wed"
+	printf 'WO MCU status: Alive(abc)\n' > "$_t6/proc/warp_ctrl/warp0/wo"
+	_s6=$(DOANDUY_OPT_ROOT="$_t6" DOANDUY_JSHN_SH="$TMP_T/jshn.sh" TEST_UCI_STATE="$TMP_T/uci_opt.state" PATH="$TMP_T/bin:$PATH" sh "$DEV_OPT" status)
+	printf '%s' "$_s6" | grep -q '"hw_accel_active":true'
+	printf '%s' "$_s6" | grep -q '"hw_accel_flows":16'
+	printf '%s' "$_s6" | grep -q '"hw_accel_ppe_num":2'
+	printf '%s' "$_s6" | grep -q '"hw_accel_ext_devs":"ra0, usb0"'
+	printf '%s' "$_s6" | grep -q 'MediaTek HNAT + WED v2.1 (WO Alive)'
+	grep -q 'net.netfilter.nf_conntrack_tcp_be_liberal = 1' "$TMP_T/sysctl.d/99-zz-doanduy-opt.conf"
+	rm -rf "$_t6"
+)
+
+echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery, 14-case hardware offload matrix & r270 HNAT/NSS telemetry)."

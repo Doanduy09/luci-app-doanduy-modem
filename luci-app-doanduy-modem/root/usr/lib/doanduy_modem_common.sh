@@ -804,6 +804,124 @@ dd_lsusb_desc_for_vidpid() {
 	'
 }
 
+# Unified USB smartphone tethering classifier (shared by dd_lsusb_detect_wwan, duydoan5g_dialer, stash & hotplug).
+# Return 0 iff USB device is a phone tether (ipheth, OEM phone VID even with ttyACM*, or shared chipset VID with ADB ff/42/01).
+dd_is_usb_phone_sysfs() {
+	local _u_root="${1:-}" _drv="${2:-}" _vid="${3:-}" _pid="${4:-}"
+	local _ifd="" _ic="" _is="" _ip="" _has_adb=0 _has_ttyusb=0 _has_ttyacm=0
+	_vid=$(printf '%s' "$_vid" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	_pid=$(printf '%s' "$_pid" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	[ "$_drv" = "ipheth" ] && return 0
+	[ "$_vid" = "05ac" ] && return 0
+	[ -n "$_u_root" ] && [ -d "$_u_root" ] || return 1
+	[ -z "$_vid" ] && [ -r "$_u_root/idVendor" ] && _vid=$(tr 'A-F' 'a-f' < "$_u_root/idVendor" 2>/dev/null | tr -cd '0-9a-f')
+	[ -z "$_pid" ] && [ -r "$_u_root/idProduct" ] && _pid=$(tr 'A-F' 'a-f' < "$_u_root/idProduct" 2>/dev/null | tr -cd '0-9a-f')
+	case "$_drv" in
+		""|rndis_host|cdc_ether|cdc_ncm|cdc_subset) ;;
+		*) return 1 ;;
+	esac
+	if find "$_u_root" -maxdepth 4 \( -name 'cdc-wdm*' -o -name 'wwan*mbim*' -o -name 'wwan*qmi*' -o -name 'qcqmi*' \) 2>/dev/null | grep -q .; then
+		return 1
+	fi
+	case "$_vid" in
+		12d1|2ecc|1286|2c7c|2cb7|8087|1508|1519|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|413c|19d2|1bbb|2001|2357|2cd2|1546)
+			return 1 ;;
+	esac
+	case "$_vid" in
+		04e8|18d1|2717|22d9|2d95|2a70|0fce|22b8|0bb4|1004|29a9)
+			return 0 ;;
+	esac
+	for _ifd in "$_u_root"/*:*; do
+		[ -d "$_ifd" ] || continue
+		_ic=$(tr 'A-F' 'a-f' < "$_ifd/bInterfaceClass" 2>/dev/null | tr -cd '0-9a-f' || true)
+		_is=$(tr 'A-F' 'a-f' < "$_ifd/bInterfaceSubClass" 2>/dev/null | tr -cd '0-9a-f' || true)
+		_ip=$(tr 'A-F' 'a-f' < "$_ifd/bInterfaceProtocol" 2>/dev/null | tr -cd '0-9a-f' || true)
+		[ "${_ic}:${_is}:${_ip}" = "ff:42:01" ] && _has_adb=1
+	done
+	find "$_u_root" -maxdepth 4 -name 'ttyUSB*' 2>/dev/null | grep -q . && _has_ttyusb=1
+	find "$_u_root" -maxdepth 4 -name 'ttyACM*' 2>/dev/null | grep -q . && _has_ttyacm=1
+	case "$_vid" in
+		05c6|0e8d|1782|0489)
+			[ "$_has_adb" -eq 1 ] && [ "$_has_ttyusb" -eq 0 ] && return 0
+			return 1 ;;
+	esac
+	[ "$_has_ttyusb" -eq 0 ] && [ "$_has_ttyacm" -eq 0 ] && return 0
+	[ "$_has_adb" -eq 1 ] && [ "$_has_ttyusb" -eq 0 ] && return 0
+	return 1
+}
+
+# Build a sanitized per-enumeration netdev identity token (returns 1 on transiently unreadable sysfs).
+dd_netdev_card_gen() {
+	local _nd="${1:-}" _sys_r="${WWAN_SYSFS:-/sys}" _idx="" _devp="" _par="" _vid="" _pid="" _ser="" _bus="" _dnum="" _raw=""
+	[ -n "$_nd" ] && [ -d "${_sys_r}/class/net/${_nd}" ] || return 1
+	_idx=$(tr -cd '0-9' < "${_sys_r}/class/net/${_nd}/ifindex" 2>/dev/null || true)
+	[ -n "$_idx" ] || return 1
+	_devp=$(readlink -f "${_sys_r}/class/net/${_nd}/device" 2>/dev/null || true)
+	[ -n "$_devp" ] || return 1
+	_par=$(dd_physical_parent "$_devp" 2>/dev/null || true)
+	if [ -n "$_par" ] && [ -r "$_par/idVendor" ] && [ -r "$_par/idProduct" ]; then
+		_vid=$(tr 'A-F' 'a-f' < "$_par/idVendor" 2>/dev/null | tr -cd '0-9a-f')
+		_pid=$(tr 'A-F' 'a-f' < "$_par/idProduct" 2>/dev/null | tr -cd '0-9a-f')
+		[ -r "$_par/serial" ] && _ser=$(tr -cd 'A-Za-z0-9._-' < "$_par/serial" 2>/dev/null || true)
+		[ -r "$_par/busnum" ] && _bus=$(tr -cd '0-9' < "$_par/busnum" 2>/dev/null || true)
+		[ -r "$_par/devnum" ] && _dnum=$(tr -cd '0-9' < "$_par/devnum" 2>/dev/null || true)
+		_raw="i${_idx}:u:${_par##*/}:${_vid}:${_pid}:${_ser}:${_bus}.${_dnum}"
+	elif [ -n "$_par" ] && [ -r "$_par/vendor" ] && [ -r "$_par/device" ]; then
+		_vid=$(sed 's/^0x//' "$_par/vendor" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+		_pid=$(sed 's/^0x//' "$_par/device" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+		_raw="i${_idx}:p:${_par##*/}:${_vid}:${_pid}"
+	else
+		_raw="i${_idx}:d:${_devp##*/}"
+	fi
+	printf '%s\n' "$(printf '%s' "$_raw" | tr -cd 'A-Za-z0-9._:-')"
+}
+
+dd_netdev_lock_path() {
+	local _safe=""
+	_safe=$(printf '%s' "${1:-}" | tr -cd 'A-Za-z0-9_.-')
+	[ -n "$_safe" ] || _safe="none"
+	printf '%s/doanduy_netdev_%s.lock\n' "${WWAN_LOCK_DIR:-/var/lock}" "$_safe"
+}
+
+dd_claim_owner_alive() {
+	local _cf="${1:-}" _self="${2:-}" _c_if="" _c_pid="" _c_ticks="" _c_gen="" _cur_ticks=""
+	[ -r "$_cf" ] || return 1
+	IFS='|' read -r _c_if _c_pid _c_ticks _c_gen < "$_cf" 2>/dev/null || return 1
+	[ -n "$_c_if" ] || return 1
+	[ -n "$_self" ] && [ "$_c_if" = "$_self" ] && return 1
+	case "$_c_pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+	kill -0 "$_c_pid" 2>/dev/null || return 1
+	if [ -n "$_c_ticks" ] && [ "$_c_ticks" != "0" ] && [ -r "/proc/${_c_pid}/stat" ]; then
+		_cur_ticks=$(sed 's/^.*)[[:space:]]*//' "/proc/${_c_pid}/stat" 2>/dev/null | awk '{print $20}')
+		[ -n "$_cur_ticks" ] && [ "$_cur_ticks" = "$_c_ticks" ] || return 1
+	fi
+	return 0
+}
+
+# Return 0 iff netdev is explicitly owned by another enabled non-mwan_auto UCI interface or a live dialer claim.
+dd_netdev_owned_by_other_uci() {
+	local _nd="${1:-}" _self="${2:-}" _run_d="${WWAN_RUN_DIR:-/var/run/doanduy}" _cfg_d="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+	local _sec="" _dis="" _proto="" _dev="" _ifn="" _cf="" _uci_bin="uci"
+	[ -n "$_nd" ] || return 1
+	_cf="${_run_d}/claimed_netdev_$(printf '%s' "$_nd" | tr -cd 'A-Za-z0-9_.-')"
+	dd_claim_owner_alive "$_cf" "$_self" && return 0
+	[ "$_cfg_d" != "/etc/config" ] && _uci_bin="uci -c $_cfg_d"
+	for _sec in $($_uci_bin -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)=interface$/\1/p"); do
+		[ "$_sec" = "$_self" ] && continue
+		case "$_sec" in mwan_auto_*|loopback) continue ;; esac
+		_dis=$($_uci_bin -q get "network.${_sec}.disabled" 2>/dev/null || echo 0)
+		[ "$_dis" = "1" ] && continue
+		_proto=$($_uci_bin -q get "network.${_sec}.proto" 2>/dev/null || true)
+		_dev=$($_uci_bin -q get "network.${_sec}.device" 2>/dev/null || true)
+		_ifn=$($_uci_bin -q get "network.${_sec}.ifname" 2>/dev/null || true)
+		if [ "$_dev" = "$_nd" ] || [ "$_ifn" = "$_nd" ]; then
+			[ "$_proto" != "duydoan5g" ] && return 0
+			[ "$_proto" = "duydoan5g" ] && [ -r "$_cf" ] && dd_claim_owner_alive "$_cf" "$_self" && return 0
+		fi
+	done
+	return 1
+}
+
 dd_lsusb_detect_wwan() {
 	local _flt="${1:-}" _sys_root="${WWAN_SYSFS:-/sys}" _dev_root="${WWAN_DEV_ROOT:-${DOANDUY_DEV_ROOT:-/dev}}"
 	local _flt_slot="" _p_par="" _ls_out="" _seen_dirs=" " _seen_vp=" " _cand_dirs="" _d="" _rp="" _bcls=""
@@ -992,9 +1110,11 @@ dd_lsusb_detect_wwan() {
 			_rec_proto="dhcp"
 			_out_net="${_dhcp_net:-$_ncm_net}"
 			_out_drv="${_dhcp_drv:-$_ncm_drv}"
-			if [ "$_out_drv" = "ipheth" ]; then
+			if dd_is_usb_phone_sysfs "$_rp" "$_out_drv" "$_vid" "$_pid"; then
+				_best_at=""
 				_dial_mode="phone_dhcp"
 				_DD_META_VENDOR="phone"
+				_DD_META_GEN="5G"
 			elif [ "$_DD_META_VENDOR" = "fibocom" ] && [ "$_vid" = "0e8d" ] && [ -n "$_best_at" ]; then
 				_dial_mode="fm350_usb"
 			elif dd_is_hostless_dhcp_vidpid "$_vid" "$_pid" || [ -z "$_best_at" ]; then

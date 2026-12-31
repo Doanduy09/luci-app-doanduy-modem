@@ -71,7 +71,7 @@ dd_dialer_has_modem_hw() {
 		[ -e "${_nd}/device/driver" ] || continue
 		_drv=$(basename "$(readlink -f "${_nd}/device/driver" 2>/dev/null || true)" 2>/dev/null || true)
 		case "$_drv" in
-			qmi_wwan*|cdc_mbim*|cdc_ncm*|rndis_host*|sierra_net*|mhi_net*|mtk_t7xx*|iosm*|cdc_ether*) return 0 ;;
+			qmi_wwan*|cdc_mbim*|cdc_ncm*|rndis_host*|sierra_net*|mhi_net*|mtk_t7xx*|iosm*|cdc_ether*|ipheth*|huawei_cdc_ncm*|GobiNet*|cdc_subset*) return 0 ;;
 		esac
 	done
 	return 1
@@ -215,7 +215,7 @@ dd_dialer_park_iface() {
 		{
 			[ -n "$(_dd_uci -q get "${DD_STASH_UCI}.${iface}" 2>/dev/null || true)" ] && printf 'delete %s\n' "$iface"
 			printf 'set %s=stash\nset %s.schema=1\nset %s.reason=%s\n' "$iface" "$iface" "$iface" "$reason"
-			for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device wwan_proto auto disabled defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname; do
+			for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device wwan_proto auto disabled defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname qmap_mux auto_apn passthrough_mode passthrough_port passthrough_mgmt_ip; do
 				_v=$(_dd_uci -q get "${DD_NET_UCI}.${iface}.${_k}" 2>/dev/null || true)
 				[ -n "$_v" ] && printf 'set %s.%s=%s\n' "$iface" "$_k" "$_v"
 			done
@@ -272,6 +272,8 @@ dd_dialer_unpark_iface() {
 					[ -n "$(_dd_uci -q get "${DD_STASH_UCI}.${_if}.metric" 2>/dev/null || true)" ] || printf 'set %s.metric=10\n' "$_if"
 					if [ "$_was_dis" = "1" ] || [ "$_reason" = "user_disabled" ]; then
 						printf 'set %s.auto=0\nset %s.disabled=1\n' "$_if" "$_if"
+					elif [ "$(_dd_uci -q get "${DD_STASH_UCI}.${_if}.auto" 2>/dev/null || true)" = "0" ]; then
+						printf 'set %s.auto=0\n' "$_if"
 					else
 						printf 'set %s.auto=1\n' "$_if"
 					fi
@@ -338,4 +340,79 @@ dd_dialer_unpark_iface() {
 		done
 	fi
 	return 0
+}
+
+# Check whether an unclaimed USB phone tether or hostless DHCP modem satisfies a stashed profile.
+dd_dialer_has_hostless_or_phone_uplink() {
+	local target="${1:-}" ev_if="${2:-}" ev_slot="${3:-}" _reason="" _dis="" _auto="" _sel="" _rows="" _row=""
+	local _r_slot="" _r_bus="" _r_vp="" _r_proto="" _r_mode="" _r_net="" _r_ctrl="" _r_at="" _r_drv="" _r_ven="" _r_gen="" _r_sys="" _r_desc="" _car=""
+	if [ -n "$target" ]; then
+		_reason=$(_dd_uci -q get "${DD_STASH_UCI}.${target}.reason" 2>/dev/null || true)
+		_dis=$(_dd_uci -q get "${DD_STASH_UCI}.${target}.disabled" 2>/dev/null || true)
+		_auto=$(_dd_uci -q get "${DD_STASH_UCI}.${target}.auto" 2>/dev/null || true)
+		_sel=$(_dd_uci -q get "${DD_STASH_UCI}.${target}.device" 2>/dev/null || true)
+		[ "$_reason" = "user_disabled" ] && return 1
+		[ "$_dis" = "1" ] && return 1
+		[ "$_auto" = "0" ] && return 1
+	fi
+	if ! command -v dd_lsusb_detect_wwan >/dev/null 2>&1 && [ -r "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" ]; then
+		. "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" 2>/dev/null || true
+	fi
+	command -v dd_lsusb_detect_wwan >/dev/null 2>&1 || return 1
+	_rows=$(WWAN_SYSFS="$DD_STASH_SYS" dd_lsusb_detect_wwan "${ev_slot:-}" 2>/dev/null || true)
+	[ -n "$_rows" ] || return 1
+	while IFS='|' read -r _r_slot _r_bus _r_vp _r_proto _r_mode _r_net _r_ctrl _r_at _r_drv _r_ven _r_gen _r_sys _r_desc; do
+		[ "$_r_bus" = "usb" ] || continue
+		case "$_r_mode" in phone_dhcp|hostless_dhcp) ;; *) continue ;; esac
+		[ -n "$_r_net" ] && [ -d "${DD_STASH_SYS}/class/net/${_r_net}" ] || continue
+		[ -n "$ev_if" ] && [ "$_r_net" != "$ev_if" ] && continue
+		[ -n "$ev_slot" ] && [ "$_r_slot" != "$ev_slot" ] && continue
+		case "$_sel" in
+			''|auto|AUTO) ;;
+			usb:*|pci:*) [ "$_sel" = "$_r_slot" ] || continue ;;
+			/dev/*) continue ;;
+			*) [ "$_sel" = "$_r_net" ] || continue ;;
+		esac
+		if command -v dd_netdev_owned_by_other_uci >/dev/null 2>&1; then
+			dd_netdev_owned_by_other_uci "$_r_net" "${target:-}" && continue
+		fi
+		if [ "${DOANDUY_REQUIRE_CARRIER:-0}" = "1" ] && [ -r "${DD_STASH_SYS}/class/net/${_r_net}/carrier" ]; then
+			_car=$(tr -cd '01' < "${DD_STASH_SYS}/class/net/${_r_net}/carrier" 2>/dev/null || true)
+			[ "$_car" = "1" ] || continue
+		fi
+		return 0
+	done <<EOF_DD_HL
+$_rows
+EOF_DD_HL
+	return 1
+}
+
+# Elect and unpark AT MOST ONE best-matching stashed profile for an incoming USB phone/hostless uplink.
+dd_dialer_try_unpark_for_uplink() {
+	local ev_if="${1:-}" ev_slot="${2:-}" _st_ifs="" _if="" _sel="" _best_pin="" _best_auto="" _live_if=""
+	[ -s "${DD_STASH_CFG_DIR}/${DD_STASH_UCI}" ] || return 1
+	_st_ifs=$(dd_dialer_list_stashed)
+	[ -n "$_st_ifs" ] || return 1
+	for _live_if in $(_dd_uci -q show "$DD_NET_UCI" 2>/dev/null | sed -n "s/^${DD_NET_UCI}\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p"); do
+		[ "$(_dd_uci -q get "${DD_NET_UCI}.${_live_if}.disabled" 2>/dev/null || echo 0)" = "1" ] && continue
+		[ "$(_dd_uci -q get "${DD_NET_UCI}.${_live_if}.auto" 2>/dev/null || echo 1)" = "0" ] && continue
+		local _ld=""
+		_ld=$(_dd_uci -q get "${DD_NET_UCI}.${_live_if}.device" 2>/dev/null || true)
+		case "$_ld" in
+			''|auto|AUTO) return 1 ;;
+			*) { [ -n "$ev_slot" ] && [ "$_ld" = "$ev_slot" ]; } || { [ -n "$ev_if" ] && [ "$_ld" = "$ev_if" ]; } && return 1 ;;
+		esac
+	done
+	for _if in $_st_ifs; do
+		if dd_dialer_has_hostless_or_phone_uplink "$_if" "$ev_if" "$ev_slot"; then
+			_sel=$(_dd_uci -q get "${DD_STASH_UCI}.${_if}.device" 2>/dev/null || true)
+			case "$_sel" in
+				''|auto|AUTO) [ -z "$_best_auto" ] && _best_auto="$_if" ;;
+				*) [ -z "$_best_pin" ] && _best_pin="$_if" ;;
+			esac
+		fi
+	done
+	_if="${_best_pin:-$_best_auto}"
+	[ -n "$_if" ] || return 1
+	dd_dialer_unpark_iface "$_if"
 }
