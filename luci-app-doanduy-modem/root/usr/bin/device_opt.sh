@@ -553,8 +553,12 @@ _write_rps_non_usb() {
 		case "$(cd -P ./device 2>/dev/null && pwd -P)" in
 			*/usb[0-9]*/*) exit 0 ;;
 		esac
+		local _fc=0 _fcf=""
+		[ "$2" != "0" ] && _fc=2048
 		for q in ./queues/rx-*/rps_cpus; do
 			[ -w "$q" ] && echo "$2" > "$q" 2>/dev/null || true
+			_fcf="${q%rps_cpus}rps_flow_cnt"
+			[ -w "$_fcf" ] && echo "$_fc" > "$_fcf" 2>/dev/null || true
 		done
 	)
 }
@@ -816,12 +820,13 @@ apply_soc_tuning() {
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
 				case "$ifn" in
-					br-*|phy*|wlan*|ath*|eth*|wan*)
+					br-*|phy*|wlan*|ath*|eth*|wan*|lan*|sfp*)
 						_write_rps_non_usb "$ifpath" 0
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
+							[ -w "${q%rps_cpus}rps_flow_cnt" ] && echo 2048 > "${q%rps_cpus}rps_flow_cnt" 2>/dev/null || true
 						done
 						;;
 				esac
@@ -931,33 +936,47 @@ apply_soc_tuning() {
 		fi
 		local rps_hex
 		rps_hex=$(printf '%x' "${rps_dec:-0}")
-		for ifpath in /sys/class/net/*; do
-			ifn="${ifpath##*/}"
-			case "$ifn" in
-				br-*|phy*|wlan*|ra*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
-					_write_rps_non_usb "$ifpath" 0
-					;;
-				eth*|wan*)
-					if [ "$SOC_TYPE" = "x86_64" ] && command -v ethtool >/dev/null 2>&1; then
-						drv_name=$(basename "$(readlink -f "${ifpath}/device/driver" 2>/dev/null)" 2>/dev/null || true)
-						if [ "$drv_name" = "virtio_net" ]; then
-							max_q=$(ethtool -l "$ifn" 2>/dev/null | awk '/Pre-set maximums:/{s=1;next} /Current hardware settings:/{s=0} s && $1=="Combined:"{print $2; exit}')
-							cur_q=$(ethtool -l "$ifn" 2>/dev/null | awk '/Current hardware settings:/{s=1;next} s && $1=="Combined:"{print $2; exit}')
-							if [ "${max_q:-0}" -gt 1 ] 2>/dev/null && [ "${cur_q:-0}" -ge 1 ] 2>/dev/null; then
-								target_q="$max_q"
-								[ "$HW_CORES" -lt "$target_q" ] && target_q="$HW_CORES"
-								[ "$target_q" -gt "$cur_q" ] && ethtool -L "$ifn" combined "$target_q" >/dev/null 2>&1 || true
+		if ! mwan_owns_offload; then
+			if [ "${DOANDUY_RPS_ONLY:-0}" != "1" ] && [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
+			fi
+			for ifpath in /sys/class/net/*; do
+				[ -e "$ifpath" ] || continue
+				ifn="${ifpath##*/}"
+				case "$ifn" in
+					br-*|phy*|wlan*|ra*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
+						_write_rps_non_usb "$ifpath" 0
+						;;
+					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
+						if [ "${rps_dec:-0}" -gt 0 ]; then
+							for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+								[ -w "$q" ] && echo "$rps_hex" > "$q" 2>/dev/null || true
+								[ -w "${q%rps_cpus}rps_flow_cnt" ] && echo 2048 > "${q%rps_cpus}rps_flow_cnt" 2>/dev/null || true
+							done
+						fi
+						;;
+					eth*|wan*|lan*|sfp*|en*)
+						if [ "$SOC_TYPE" = "x86_64" ] && command -v ethtool >/dev/null 2>&1; then
+							drv_name=$(basename "$(readlink -f "${ifpath}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+							if [ "$drv_name" = "virtio_net" ]; then
+								max_q=$(ethtool -l "$ifn" 2>/dev/null | awk '/Pre-set maximums:/{s=1;next} /Current hardware settings:/{s=0} s && $1=="Combined:"{print $2; exit}')
+								cur_q=$(ethtool -l "$ifn" 2>/dev/null | awk '/Current hardware settings:/{s=1;next} s && $1=="Combined:"{print $2; exit}')
+								if [ "${max_q:-0}" -gt 1 ] 2>/dev/null && [ "${cur_q:-0}" -ge 1 ] 2>/dev/null; then
+									target_q="$max_q"
+									[ "$HW_CORES" -lt "$target_q" ] && target_q="$HW_CORES"
+									[ "$target_q" -gt "$cur_q" ] && ethtool -L "$ifn" combined "$target_q" >/dev/null 2>&1 || true
+								fi
 							fi
 						fi
-					fi
-					if [ "$SOC_TYPE" = "x86_64" ] && [ -d "${ifpath}/queues/rx-1" ]; then
-						_write_rps_non_usb "$ifpath" 0
-					elif [ "${rps_dec:-0}" -gt 0 ]; then
-						_write_rps_non_usb "$ifpath" "$rps_hex"
-					fi
-					;;
-			esac
-		done
+						if [ "$SOC_TYPE" = "x86_64" ] && [ -d "${ifpath}/queues/rx-1" ]; then
+							_write_rps_non_usb "$ifpath" 0
+						elif [ "${rps_dec:-0}" -gt 0 ]; then
+							_write_rps_non_usb "$ifpath" "$rps_hex"
+						fi
+						;;
+				esac
+			done
+		fi
 	fi
 
 
@@ -1070,6 +1089,9 @@ EOF
 	purge_legacy_mesh_bloat
 	# Tự động tắt nft_flow_offload trên Qualcomm IPQ NSS & MediaTek mt_wifi+HNAT để tránh đụng phần cứng (khóa chung từ kiểm tra quyền sở hữu đến nạp tường lửa)
 	_apply_offload_guard() {
+		if [ "$cc" = "bbr" ] && [ "$(uci -q get firewall.@defaults[0].tcpcca 2>/dev/null)" = "cubic" ]; then
+			_opt_tx_commit_pkg firewall "set @defaults[0].tcpcca=bbr" || true
+		fi
 		mwan_owns_offload && return 0
 		if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
 			if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then

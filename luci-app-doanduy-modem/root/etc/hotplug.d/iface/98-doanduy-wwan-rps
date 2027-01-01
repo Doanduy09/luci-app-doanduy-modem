@@ -231,6 +231,14 @@ live_ifindex=$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')
 for q in ./queues/rx-*/rps_cpus; do
     [ "$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')" = "$orig_ifindex" ] || exit 0
     [ -w "$q" ] && echo "$mask" > "$q" 2>/dev/null || true
+    [ -w "${q%rps_cpus}rps_flow_cnt" ] && echo 2048 > "${q%rps_cpus}rps_flow_cnt" 2>/dev/null || true
+done
+for _ldev in ./lower_*; do
+    [ -e "$_ldev" ] || continue
+    for q in "${_ldev}"/queues/rx-*/rps_cpus; do
+        [ -w "$q" ] && echo "$mask" > "$q" 2>/dev/null || true
+        [ -w "${q%rps_cpus}rps_flow_cnt" ] && echo 2048 > "${q%rps_cpus}rps_flow_cnt" 2>/dev/null || true
+    done
 done
 if [ "$(uci -q get doanduy_mwan.main.wwan_cake_en 2>/dev/null || echo 0)" = "1" ] && command -v tc >/dev/null 2>&1; then
     _cake_up=$(uci -q get doanduy_mwan.main.wwan_cake_up_mbps 2>/dev/null | tr -cd '0-9')

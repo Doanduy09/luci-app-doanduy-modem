@@ -9086,10 +9086,41 @@ optimize_hw_offload() {
 	fi
 	touch /tmp/doanduy_mesh_offload_done 2>/dev/null || true
 	command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
+	command -v _mesh_sync_bridger_blacklist >/dev/null 2>&1 && _mesh_sync_bridger_blacklist || true
+}
+
+_mesh_sync_bridger_blacklist() {
+	[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] || return 0
+	[ -f /etc/config/bridger ] || return 0
+	local _bl _dev _dn _chg=0 _ops=""
+	_bl=" $(uci -q get bridger.@defaults[0].blacklist 2>/dev/null || true) "
+	for _dev in br-meshbh /sys/class/net/dd_l2_* /sys/class/net/dd_bh_*; do
+		case "$_dev" in
+			br-meshbh) _dn="br-meshbh" ;;
+			*) [ -e "$_dev" ] || continue; _dn="${_dev##*/}" ;;
+		esac
+		case "$_bl" in
+			*" ${_dn} "*) ;;
+			*)
+				_bl="${_bl}${_dn} "
+				_ops="${_ops}add_list @defaults[0].blacklist=${_dn}
+"
+				_chg=1
+				;;
+		esac
+	done
+	[ "$_chg" = "1" ] || return 0
+	if command -v uci >/dev/null 2>&1; then
+		for _dn in $(printf '%s' "$_ops" | sed 's/^add_list @defaults\[0\]\.blacklist=//'); do
+			[ -n "$_dn" ] && uci -q add_list "bridger.@defaults[0].blacklist=${_dn}" 2>/dev/null || true
+		done
+		uci commit bridger 2>/dev/null || true
+		[ -x /etc/init.d/bridger ] && /etc/init.d/bridger reload >/dev/null 2>&1 || true
+	fi
 }
 
 _mesh_guard_mtk_wed_rps() {
-	[ -d /sys/module/mtk_warp ] || [ -d /sys/module/mt_wifi ] || return 0
+	[ -d /sys/module/mtk_warp ] || [ -d /sys/module/mt_wifi ] || [ -r /sys/kernel/debug/hnat/hook_toggle ] || return 0
 	[ -x /usr/bin/device_opt.sh ] || return 0
 	[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && return 0
 	if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null | tr -d ' \r\n')" != "l2_node" ]; then
@@ -9106,7 +9137,7 @@ _mesh_guard_mtk_wed_rps() {
 	fi
 	[ "$_hnat_st" = "unknown" ] && return 0
 	_nc=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
-	for _wif in /sys/class/net/ra* /sys/class/net/apcli*; do
+	for _wif in /sys/class/net/ra* /sys/class/net/apcli* /sys/class/net/phy*; do
 		[ -d "$_wif" ] || continue
 		for _q in "${_wif}"/queues/rx-*/rps_cpus; do
 			[ -r "$_q" ] || continue

@@ -909,7 +909,7 @@ apply_wwan_cake_for_dev() {
     [ "${WWAN_CAKE_EN:-0}" = "1" ] || return 0
     is_safe_name "$_cdev" || return 0
     case "$_cdev" in
-        wwan*|rmnet*|mhi_hwip*|usb[0-9]*)
+        wwan*|rmnet*|qmimux*|mhi_hwip*|usb[0-9]*)
             command -v tc >/dev/null 2>&1 || return 0
             [ -d "${MWAN_SYS_NET:-/sys/class/net}/${_cdev}" ] || return 0
             tc qdisc replace dev "$_cdev" root cake bandwidth "${_up}Mbit" besteffort nat dual-srchost >/dev/null 2>&1 || true
@@ -985,7 +985,7 @@ classify_wan_kind() {
         dd_dw*) echo "mesh_donor"; return ;;
         wg*) echo "wireguard"; return ;;
         ppp*) echo "pppoe"; return ;;
-        wwan*|rmnet*|mhi_hwip*|qmi*|mbim*) echo "5g_modem"; return ;;
+        wwan*|rmnet*|qmimux*|mhi_hwip*|qmi*|mbim*) echo "5g_modem"; return ;;
         wlan*|wl*|phy*|ra*|rax*|rai*|apcli*) echo "wifi_sta"; return ;;
     esac
     if [ -e "/sys/class/net/${dev}/wireless" ] || [ -d "/sys/class/net/${dev}/phy80211" ]; then
@@ -1762,12 +1762,20 @@ apply_mwan_rps_tuning() {
         [ -n "$mask" ] || exit 0
         rps_file="${RUN_DIR}/saved_rps"
         changed=0
-        local _pkt_steer _mwan_hnat_on=0 _mwan_nss_on=0 _mwan_ath11k_nss=0
+        local _pkt_steer _mwan_hnat_on=0 _mwan_nss_on=0 _mwan_ath11k_nss=0 _mwan_hw_ppe=0 _mwan_wed_on=0 _mwan_ocls="unknown" _mwan_fo_hw="0"
         _pkt_steer=$(uci -q get network.@globals[0].packet_steering 2>/dev/null || echo "")
+        _mwan_fo_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
         if [ -r /usr/lib/doanduy_offload.sh ]; then
             ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_mtk_hnat ) >/dev/null 2>&1 && _mwan_hnat_on=1
             ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_qca_nss ) >/dev/null 2>&1 && _mwan_nss_on=1
+            _mwan_ocls=$( ( . /usr/lib/doanduy_offload.sh; doanduy_detect_offload_class ) 2>/dev/null || echo unknown )
+            ( . /usr/lib/doanduy_offload.sh; [ "$(doanduy_read_wed_state 2>/dev/null || echo N)" = "Y" ] ) >/dev/null 2>&1 && _mwan_wed_on=1
         fi
+        case "$_mwan_ocls" in
+            qcom_ppe|mtk_ppe|airoha_ppe)
+                [ "$_mwan_fo_hw" = "1" ] && _mwan_hw_ppe=1
+                ;;
+        esac
         [ -r /sys/module/ath11k/parameters/nss_offload ] && [ "$(tr -d ' \r\n' < /sys/module/ath11k/parameters/nss_offload 2>/dev/null)" = "1" ] && _mwan_ath11k_nss=1
         _mwan_restore_if_saved_rps() {
             local _mifp="$1" _rps_tmp="" _rps_tmp_ok=1 _rq="" _rorig="" _rapp="" _rcur="" _ran=""
@@ -1812,8 +1820,8 @@ apply_mwan_rps_tuning() {
             ifn="${ifpath##*/}"
             case "$ifn" in
                 eth*|wan*|lan[0-9]*|sfp*|en*)
-                    # Keep rps=0 only when packet_steering=0 AND hardware offload (active HNAT or QCA NSS) handles the port
-                    if [ "$_pkt_steer" = "0" ] && { [ "$_mwan_hnat_on" = "1" ] || [ "$_mwan_nss_on" = "1" ]; }; then
+                    # Keep rps=0 only when packet_steering=0 AND hardware offload (active HNAT, QCA NSS, or HW PPE) handles the port
+                    if [ "$_pkt_steer" = "0" ] && { [ "$_mwan_hnat_on" = "1" ] || [ "$_mwan_nss_on" = "1" ] || [ "$_mwan_hw_ppe" = "1" ]; }; then
                         _mwan_restore_if_saved_rps "$ifpath"
                         continue
                     fi
@@ -1825,15 +1833,16 @@ apply_mwan_rps_tuning() {
                     fi
                     ;;
                 phy*-sta*|phy*-ap*|wlan*|wl*|ath*)
-                    if [ "$_mwan_ath11k_nss" = "1" ]; then
+                    if [ "$_mwan_ath11k_nss" = "1" ] || { [ "$_pkt_steer" = "0" ] && { [ "$_mwan_hnat_on" = "1" ] || { [ "$_mwan_hw_ppe" = "1" ] && { [ "$_mwan_ocls" = "qcom_ppe" ] || [ "$_mwan_wed_on" = "1" ]; }; }; }; }; then
                         _mwan_restore_if_saved_rps "$ifpath"
                         for q in "${ifpath}"/queues/rx-*/rps_cpus; do
                             [ -w "$q" ] && [ "$(tr -d ' \r\n' < "$q" 2>/dev/null)" != "0" ] && echo 0 > "$q" 2>/dev/null || true
+                            [ -w "${q%rps_cpus}rps_flow_cnt" ] && echo 0 > "${q%rps_cpus}rps_flow_cnt" 2>/dev/null || true
                         done
                         continue
                     fi
                     ;;
-                usb*|wwan*|rmnet*) ;;
+                usb*|wwan*|rmnet*|qmimux*|mhi_hwip*) ;;
                 *) continue ;;
             esac
             for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -7362,7 +7371,7 @@ purge_fw4_flowtable() {
         fi
         if fw4_reload_safe; then
             if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
-                for _ft_d in /sys/class/net/wwan* /sys/class/net/rmnet* /sys/class/net/mhi_hwip* /sys/class/net/usb*; do
+                for _ft_d in /sys/class/net/wwan* /sys/class/net/rmnet* /sys/class/net/qmimux* /sys/class/net/mhi_hwip* /sys/class/net/usb*; do
                     [ -d "$_ft_d" ] || continue
                     _ft_n="${_ft_d##*/}"
                     case "$(cat "$_ft_d/flags" 2>/dev/null || true)" in *[13579bdf]|*[13579BDF]) ;; *) continue ;; esac
