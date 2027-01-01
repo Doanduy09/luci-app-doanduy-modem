@@ -2885,8 +2885,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-01T14:34:05.441Z",
-      "verified_on": "debian-v3-modular-lab-16of16-codex63-2027-01-01",
+      "verified_at": "2027-01-01T15:22:50.456Z",
+      "verified_on": "debian-v3-opkg-hold-skip-2027-01-01",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -2912,7 +2912,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "890b803f877f2a4ee393834dcdc524e83e6efa10a92d92495d7cb74f66bc373d",
+          "sha256": "a286d89bd32302664febd5c2bca01ef15b7645fcd0baf5de9f06050625f5b6ae",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {

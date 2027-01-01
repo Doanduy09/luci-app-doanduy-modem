@@ -179,6 +179,31 @@ _opkg_installed_ver() {
 	return 0
 }
 
+_opkg_is_pkg_held() {
+	[ "$PKG_MGR" = "opkg" ] || return 1
+	local _opkg_out="" _opkg_db="${DOANDUY_OPKG_STATUS_FILE:-/usr/lib/opkg/status}"
+	if [ -e "$_opkg_db" ] || [ -L "$_opkg_db" ]; then
+		[ ! -L "$_opkg_db" ] && [ -f "$_opkg_db" ] && [ -r "$_opkg_db" ] && [ -s "$_opkg_db" ] || return 1
+		awk -v target="$1" '
+			BEGIN { pkg=""; held=0; found=0 }
+			function flush_rec() {
+				if (pkg == target) { found=1; exit (held ? 0 : 1) }
+				pkg=""; held=0
+			}
+			/^[[:space:]]*\r?$/ { flush_rec(); next }
+			/^Package:[[:space:]]*/ { p=$0; sub(/^Package:[[:space:]]*/, "", p); sub(/[[:space:]]*\r?$/, "", p); pkg=p; next }
+			/^Status:[[:space:]]*/ { s=$0; sub(/^Status:[[:space:]]*/, "", s); sub(/[[:space:]]*\r?$/, "", s); held=(s == "install hold installed"); next }
+			END { if (!found) { flush_rec(); exit 1 } }
+		' "$_opkg_db" 2>/dev/null
+		return $?
+	fi
+	_opkg_out=$(opkg status "$1" 2>/dev/null) || return 1
+	printf '%s\n' "$_opkg_out" | awk '
+		/^Status:[[:space:]]*/ { s=$0; sub(/^Status:[[:space:]]*/, "", s); sub(/[[:space:]]*\r?$/, "", s); held=(s == "install hold installed") }
+		END { exit (held ? 0 : 1) }
+	'
+}
+
 _apk_db_valid() {
 	local _adb="${DOANDUY_APK_DB_FILE:-/lib/apk/db/installed}"
 	[ ! -L "$_adb" ] && [ -f "$_adb" ] && [ -r "$_adb" ] && [ -s "$_adb" ] || return 1
@@ -1039,7 +1064,7 @@ cmd_upgrade_app() {
 	fi
 	if [ "${OTA_PROFILE_MODE:-monolith}" = "modular" ]; then
 		local _m_tmp="" _m_fmt="apk" _m_ord="doanduy-modem-common luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel luci-app-doanduy-mesh"
-		local _m_pkg="" _m_file="" _m_sha="" _m_size="" _m_url="" _m_dl_list="" _m_dl_pairs="" _m_planned_pkgs="" _m_pair="" _m_got_sha="" _m_got_sz="" _m_ver="" _m_cnt=0 _incomp_ver="" _unresolved_pkgs="" _m_unresolved="" _m_next_unresolved="" _m_upkg="" _got_pver="" _rc_inc=0
+		local _m_pkg="" _m_file="" _m_sha="" _m_size="" _m_url="" _m_dl_list="" _m_dl_pairs="" _m_planned_pkgs="" _m_pair="" _m_got_sha="" _m_got_sz="" _m_ver="" _m_cnt=0 _m_held_cnt=0 _incomp_ver="" _unresolved_pkgs="" _m_unresolved="" _m_next_unresolved="" _m_upkg="" _got_pver="" _rc_inc=0
 		_read_incomp_marker "$_m_incomp" || _rc_inc=$?
 		if [ "$_rc_inc" -eq 2 ]; then
 			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Cờ giao dịch OTA modular bị lỗi hoặc không đọc được!" "app" 0
@@ -1120,6 +1145,12 @@ cmd_upgrade_app() {
 		fi
 		for _m_pkg in $_m_ord; do
 			case " ${INSTALLED_DOANDUY_PKGS} " in *" ${_m_pkg} "*) ;; *) continue ;; esac
+			if [ "$force" -ne 1 ] && _opkg_is_pkg_held "$_m_pkg"; then
+				case " ${_m_unresolved} " in
+					*" ${_m_pkg} "*) ;;
+					*) _m_held_cnt=$((_m_held_cnt + 1)); continue ;;
+				esac
+			fi
 			local _m_file_raw=""
 			_m_file_raw=$(jsonfilter -i "$_m_tmp" -e "@.packages['${_m_pkg}'].${_m_fmt}.file" 2>/dev/null || true)
 			_m_file=""
@@ -1174,6 +1205,13 @@ cmd_upgrade_app() {
 			_m_cnt=$((_m_cnt + 1))
 		done
 		rm -f "$_m_tmp"
+		if [ "$_m_cnt" -eq 0 ] && [ "$_m_held_cnt" -gt 0 ]; then
+			rm -rf "$_m_stage_dir"
+			[ "$rom_pre" -eq 1 ] || set_job_state "idle" "Các mô-đun đang được giữ phiên bản (opkg hold)." "app" 100
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo "{\"ok\":true,\"changed\":false,\"held\":true,\"version\":\"${APP_VERSION}\"}"
+			return 0
+		fi
 		if [ "$_m_cnt" -eq 0 ]; then
 			rm -rf "$_m_stage_dir"
 			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không có gói modular nào để nâng cấp." "app" 0
