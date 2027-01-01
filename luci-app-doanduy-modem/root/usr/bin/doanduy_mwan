@@ -1134,13 +1134,13 @@ estimate_hw_prior_mbps() {
     kind="$1"; dev="$2"; d_rat="${3:-}"; d_hop="${4:-1}"; d_is_sh="${5:-1}"
     case "$kind" in
         5g_modem)
-            if [ "$d_rat" = "4g" ]; then echo "125"; else echo "300"; fi
+            if [ "$d_rat" = "4g" ]; then echo "70"; else echo "300"; fi
             ;;
         mesh_donor)
             _base=180
             case "$d_rat" in
                 5g) _base=300 ;;
-                4g) _base=125 ;;
+                4g) _base=70 ;;
                 wired)
                     _spd=$(cat "/sys/class/net/${dev}/speed" 2>/dev/null || echo "")
                     if is_uint "$_spd" && [ "$_spd" -ge 10 ] && [ "$_spd" -le 300 ]; then
@@ -1581,9 +1581,13 @@ compute_mwan_offload_target() {
     for _dw_d in "${MWAN_SYS_NET:-/sys/class/net}"/dd_dw_*; do
         [ -e "$_dw_d" ] && { _has_dd_dw=1; break; }
     done
-    if [ "$_has_dd_dw" = "1" ]; then
-        TARGET_FLOW_REASON="mesh_donor_gre"
-        TARGET_ECM_REASON="multiwan_donor_gre"
+    # Conntrack-pinned Multi-WAN marks stay compatible with NSS/ECM & MTK HNAT/PPE unless user sets inhibit_hw_offload=1
+    local _force_inh=0
+    _force_inh=$(uci -q get doanduy_mwan.main.inhibit_hw_offload 2>/dev/null || echo 0)
+    if [ "$_force_inh" = "1" ]; then
+        TARGET_FLOW_REASON="user_inhibit_hw_offload"
+        TARGET_ECM=0
+        TARGET_ECM_REASON="user_inhibit"
         TARGET_MTK_HNAT_INHIBIT=1
         return 0
     fi
@@ -1592,9 +1596,14 @@ compute_mwan_offload_target() {
         TARGET_ECM_REASON="no_up_wan"
         TARGET_MTK_HNAT_INHIBIT="hold"
     elif [ "${_up_w:-0}" -ge 2 ] 2>/dev/null || [ "${_bal_w:-0}" -ge 2 ] 2>/dev/null; then
-        TARGET_ECM=0
-        TARGET_ECM_REASON="multiwan_steering"
-        TARGET_MTK_HNAT_INHIBIT=1
+        if [ -x /etc/init.d/qca-nss-ecm ] || [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ] || [ "${DOANDUY_MWAN_TEST_HAS_ECM:-0}" = "1" ]; then
+            TARGET_ECM=1
+            TARGET_ECM_REASON="nss_mwan_conntrack_fastpath"
+        else
+            TARGET_ECM=0
+            TARGET_ECM_REASON="no_ecm"
+        fi
+        TARGET_MTK_HNAT_INHIBIT=0
     elif _mwan_has_pinned_clients; then
         TARGET_ECM=0
         TARGET_ECM_REASON="policy_steering"
@@ -1612,7 +1621,7 @@ compute_mwan_offload_target() {
             TARGET_ECM_REASON="no_ecm"
         fi
     fi
-    if [ "${MODE:-balance}" != "failover" ] && { [ -z "$_act_wans" ] || [ "${_act_wans:-0}" -ge 2 ] 2>/dev/null; }; then
+    if [ "${MODE:-balance}" != "failover" ] && [ "$_force_inh" = "1" ] && { [ -z "$_act_wans" ] || [ "${_act_wans:-0}" -ge 2 ] 2>/dev/null; }; then
         TARGET_FLOW_REASON="mwan_mark_balance"
         return 0
     fi
@@ -1635,7 +1644,7 @@ compute_mwan_offload_target() {
         has_ft=1
     fi
     [ "$has_ft" = "1" ] || return 0
-    if [ "${_act_wans:-1}" -le 1 ] 2>/dev/null && { [ "$_mwan_ocls" = "qcom_ppe" ] || [ "$_mwan_ocls" = "mtk_ppe" ] || [ "$_mwan_ocls" = "airoha_ppe" ] || \
+    if { [ "$_mwan_ocls" = "qcom_ppe" ] || [ "$_mwan_ocls" = "mtk_ppe" ] || [ "$_mwan_ocls" = "airoha_ppe" ] || \
        [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
        [ -d /sys/kernel/debug/qca-nss-ppe ] || [ -d /sys/module/qca_nss_ppe ] || [ -d /sys/module/qcom_ppe ]; }; then
         TARGET_FLOW_SW=1
@@ -5886,6 +5895,8 @@ update_passive_throughput_and_weights() {
             _rat_val=""
             if [ -r /tmp/duydoan5g_signal_cache_json ]; then
                 _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/duydoan5g_signal_cache_json 2>/dev/null | head -n1)
+            elif [ -r /tmp/modem_info.json ]; then
+                _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/modem_info.json 2>/dev/null | head -n1)
             elif [ -r /tmp/duydoan5g_rf_status.cache ]; then
                 _rat_val=$(sed -n "s/^C_RAT='\([^']*\)'/\1/p" /tmp/duydoan5g_rf_status.cache 2>/dev/null | head -n1)
             fi
@@ -6438,10 +6449,23 @@ EOF_ZS
                         if (min5==0 || cap[i]<min5) min5=cap[i]
                     }
                 }
-                if (cnt5 >= 2 && min5 > 0) {
-                    lim5 = int(min5 * 1.5 + 0.5)
-                    for (i=1; i<=n; i++) {
-                        if (is5g[i]==1 && esc[i]==0 && cap[i]>lim5) cap[i]=lim5
+                # Soft real-time shared-radio half-duplex airtime physics (0.85x & <=450M per shared wireless PHY; zero rigid % clamps!)
+                for (i=1; i<=n; i++) {
+                    if (issh[i]==1) {
+                        cap[i] = int(cap[i] * 0.85 + 0.5)
+                        if (cap[i] < 10) cap[i] = 10
+                        if (phy[i] != "") sh_pg_sum[phy[i]] += cap[i]
+                    }
+                }
+                for (p in sh_pg_sum) {
+                    if (sh_pg_sum[p] > 450) {
+                        for (i=1; i<=n; i++) {
+                            if (issh[i]==1 && phy[i]==p) {
+                                nv = int(cap[i] * 450 / sh_pg_sum[p] + 0.5)
+                                if (nv < 15) nv = 15
+                                cap[i] = nv
+                            }
+                        }
                     }
                 }
                 # Step B: Dedicated wireless PHY group cap <= 600M
@@ -6482,7 +6506,7 @@ EOF_ZS
                     wt[1] = 1
                 } else {
                     # Proportional allocation across B
-                    if (sh_n > 0 && hloc >= 1) {
+                    if (0 && sh_n > 0 && hloc >= 1) {
                         sh_max = int(B * 9 / 20)
                         if (sh_max < sh_n) sh_max = sh_n
                         sh_t = int(sum_sh * B / sum_all + 0.5)
@@ -6872,7 +6896,7 @@ mwan_weight_rebalance_needed() {
             d = (np >= op) ? (np - op) : (op - np)
             if (d > maxd) maxd = d
         }
-        if (el >= 300 && maxd >= 8.0) exit 0
+        if (el >= 20 && maxd >= 5.0) exit 0
         exit 1
     }'
 }

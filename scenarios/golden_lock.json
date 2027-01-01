@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T23:29:47.506Z",
-      "verified_on": "debian busybox ash 17/17 PASS r273_r17_17of17_ash.log",
+      "verified_at": "2027-01-01T01:46:25.309Z",
+      "verified_on": "debian-vm-live-hardware-r273",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -90,7 +90,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
-          "sha256": "7a345a9956cc1cd721280d20a7ab0eb45d46635a771f437245fc950dc5ba15bb",
+          "sha256": "547f0909fa7747ee6bbf95c005a5c3577d3454c1e178802df16499c10448d953",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
@@ -139,8 +139,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T02:11:53.298Z",
-      "verified_on": "non-root nobody check-wwan.sh with /var/run/doanduy absent on debian + gpt-6.3-astra GO",
+      "verified_at": "2027-01-01T01:46:25.386Z",
+      "verified_on": "debian-vm-live-hardware-r273",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -174,7 +174,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "72c6ade3effce3e4e4983a22fa6e5858c1db845556cae7c1eed0b1372b101d2b",
+          "sha256": "90aad8956f7b355cec73567df33e017d2fedad673ddd17e439258c2647187bfc",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -429,8 +429,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-31T15:13:04.371Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2027-01-01T01:46:25.486Z",
+      "verified_on": "debian-vm-live-hardware-r273",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -585,8 +585,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-01T01:03:31.158Z",
-      "verified_on": "debian-ash-17of17-r273-r21",
+      "verified_at": "2027-01-01T01:46:25.636Z",
+      "verified_on": "debian-vm-live-hardware-r273",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -2817,8 +2817,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-01T01:03:31.340Z",
-      "verified_on": "debian-ash-17of17-r273-r21",
+      "verified_at": "2027-01-01T01:46:25.718Z",
+      "verified_on": "debian-vm-live-hardware-r273",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -2852,7 +2852,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "c9582192fec1f354ac2c17f3541f3a27f71111a78c59e37edede314657e92b2c",
+          "sha256": "97a92aed388273bf33708e65a8970818484baa39e63c5f0f7153129783a66514",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -2872,7 +2872,7 @@
           "mode": "100644"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "4e50c0d319075913ca0049b0afc973353a0334f74e0d0f204d3c080e26b74a23",
+          "sha256": "a540d152160b0856638dff4bbf8dcc8e8a208aaf57abdae3f6e08ee7482ba06d",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

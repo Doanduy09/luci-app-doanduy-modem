@@ -305,7 +305,7 @@ _doanduy_wl_netdev_active() {
 doanduy_mesh_has_wireless_tunnel() {
 	local _r _p _d _ul _bp _bpn
 	_r=$(_doanduy_offload_root)
-	for _p in "${_r}/sys/class/net"/dd_l2_* "${_r}/sys/class/net"/dd_bh_* "${_r}/sys/class/net"/dd_dw_*; do
+	for _p in "${_r}/sys/class/net"/dd_l2_* "${_r}/sys/class/net"/dd_bh_*; do
 		[ -e "$_p" ] || continue
 		_d="${_p##*/}"
 		_ul=""

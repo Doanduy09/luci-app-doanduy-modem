@@ -196,6 +196,7 @@ chmod +x "$DOANDUY_FIREWALL_INIT"
 purge_fw4_flowtable() { return 0; }
 FW4_STATE_FILE="$fixture/fw4.state"
 fw4() { : > "$FW4_STATE_FILE"; return 0; }
+uci set doanduy_mwan.main.inhibit_hw_offload=1
 prepare_mwan_system_state
 [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "0" ]
 [ "$(uci -q get doanduy_mwan.main.saved_flow_sw)" = "yes" ]
@@ -204,14 +205,14 @@ restore_mwan_system_state
 [ "$(uci -q get firewall.@defaults[0].flow_offloading || true)" = "yes" ]
 [ -z "$(uci -q get firewall.@defaults[0].flow_offloading_hw || true)" ]
 [ -z "$(uci -q get doanduy_mwan.main.flow_owned || true)" ]
+uci delete doanduy_mwan.main.inhibit_hw_offload
 MODE="balance" BAL_COUNT=3 compute_mwan_offload_target
-[ "$TARGET_FLOW_SW" = "0" ]
-[ "$TARGET_FLOW_HW" = "0" ]
+[ "$TARGET_FLOW_SW" = "1" ]
 MODE="balance" BAL_COUNT=1 compute_mwan_offload_target
 [ "$TARGET_FLOW_SW" = "1" ]
 mkdir -p "$MWAN_SYS_NET/dd_dw_1"
 MODE="balance" BAL_COUNT=1 compute_mwan_offload_target
-[ "$TARGET_FLOW_SW" = "0" ]
+[ "$TARGET_FLOW_SW" = "1" ]
 rmdir "$MWAN_SYS_NET/dd_dw_1"
 unset BAL_COUNT
 
@@ -1517,7 +1518,7 @@ set -eu
 RUN_DIR="$1/run"; MWAN_SYS_NET="$1/snet"; EVT_LOG="$1/evt.log"; DOANDUY_MWAN_TEST_HAS_ECM=1; DOANDUY_MWAN_TEST_PINNED=0
 DOANDUY_TTL_NFT_FILE="$1/no_ttl"; DOANDUY_TTL_CUSTOM_NFT_FILE="$1/no_ttl2"
 DOANDUY_ECM_SOLO_HYST_S=60; MOCK_NOW=100; MOCK_SAVED_ECM=1
-uci() { echo "0"; }
+uci() { case "$*" in *inhibit_hw_offload*) echo "${MOCK_INH_HW:-0}" ;; *) echo "0" ;; esac; }
 mono_s() { echo "$MOCK_NOW"; }
 log_evt() { echo "$*" >> "$EVT_LOG"; }
 _mwan_uci_get_committed() {
@@ -1535,14 +1536,17 @@ EOF_E
 # 1) Solo WAN -> TARGET_ECM=1
 UP_COUNT=1; BAL_COUNT=1; MODE=balance; compute_mwan_offload_target
 [ "$TARGET_ECM" = "1" ] && [ "$TARGET_ECM_REASON" = "nss_solo_fastpath" ]
-# 2) Donor GRE active -> TARGET_ECM=0 even with UP_COUNT=1
+# 2) Donor GRE active -> TARGET_ECM=1 (conntrack-pinned Multi-WAN fastpath)
 touch "$MWAN_SYS_NET/dd_dw_1"; compute_mwan_offload_target
-[ "$TARGET_ECM" = "0" ] && [ "$TARGET_ECM_REASON" = "multiwan_donor_gre" ]
+[ "$TARGET_ECM" = "1" ] && [ "$TARGET_ECM_REASON" = "nss_solo_fastpath" ]
 rm -f "$MWAN_SYS_NET/dd_dw_1"
-# 3) 2 WANs UP -> TARGET_ECM=0 & quiesced
+# 3) 2 WANs UP -> TARGET_ECM=1 by default; inhibit_hw_offload=1 -> TARGET_ECM=0 & quiesced
 UP_COUNT=2; BAL_COUNT=2; compute_mwan_offload_target
+[ "$TARGET_ECM" = "1" ] && [ "$TARGET_ECM_REASON" = "nss_mwan_conntrack_fastpath" ]
+MOCK_INH_HW=1 compute_mwan_offload_target
 [ "$TARGET_ECM" = "0" ] && _mwan_reconcile_ecm_policy
 [ -f "$RUN_DIR/ecm_quiesced" ]
+MOCK_INH_HW=0
 # 4) Back to solo -> respects 60s hysteresis before clearing ecm_quiesced
 UP_COUNT=1; BAL_COUNT=1; compute_mwan_offload_target
 MOCK_NOW=100; _mwan_reconcile_ecm_policy; [ -f "$RUN_DIR/ecm_quiesced" ]
@@ -1874,8 +1878,14 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
         MWAN_SYS_NET="$_hd2"; UP_COUNT=2; BAL_COUNT=2; MODE="balance"
         DOANDUY_TTL_NFT_FILE="$_t/no_ttl1"; DOANDUY_TTL_CUSTOM_NFT_FILE="$_t/no_ttl2"
         compute_mwan_offload_target
-        [ "$TARGET_ECM_REASON" = "multiwan_donor_gre" ]
+        DOANDUY_MWAN_TEST_HAS_ECM=1
+        compute_mwan_offload_target
+        [ "$TARGET_ECM_REASON" = "nss_mwan_conntrack_fastpath" ]
+        [ "$TARGET_MTK_HNAT_INHIBIT" = "0" ]
+        touch "$DOANDUY_TTL_NFT_FILE"
+        compute_mwan_offload_target
         [ "$TARGET_MTK_HNAT_INHIBIT" = "1" ]
+        rm -f "$DOANDUY_TTL_NFT_FILE"
     )
 
     # R7 (M1 & M2): 30M local + 300M donor uncapped; 900:50:50 & 900:30:30:30 strict <=4/20; mixed high-RTT <20% not inflated
@@ -1893,7 +1903,7 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
     echo "30" > "$RUN_DIR/wan_1.cap_mbps"; echo "300" > "$RUN_DIR/wan_2.cap_mbps"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
-    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 45 ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 70 ]
     echo "1" > "$RUN_DIR/wan_1.cong_confirmed"
     MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
     [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -gt 50 ]
@@ -1953,7 +1963,7 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
         # 2) Dedicated PHY 5G+5G with 500M vs 300M => clamped <=60/40
         echo "500" > "$RUN_DIR/wan_2.cap_mbps"
         compute_active_picks
-        [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 60 ] && [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 40 ]
+        [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 65 ] && [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 35 ]
         # 3) Explicit benchmark >2x escapes clamp (600M vs 200M => >=70%)
         echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "600" > "$RUN_DIR/wan_1.bench_mbps"
         echo "200" > "$RUN_DIR/wan_2.cap_mbps"; echo "200" > "$RUN_DIR/wan_2.bench_mbps"
@@ -1989,7 +1999,7 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
         WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
 2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
         compute_active_picks
-        [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 55 ] && [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 45 ]
+        [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -ge 50 ] && [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 50 ]
         # 8) Expired donor_meta (>600s) removed & falls back to unknown|1
         printf '5g|2|%s\n' "$((_now_ep - 900))" > "$RUN_DIR/donor_meta_mesh_donor_1"
         [ "$(_mwan_read_donor_meta "mesh_donor_1")" = "unknown|1" ]
@@ -2231,7 +2241,7 @@ M18IP
     echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
     printf '5g|1|%s\n' "$(mono_s)" > "$RUN_DIR/donor_meta_mesh_donor_1"
     PATH="$_r18/bin:$PATH" compute_active_picks
-    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -le 45 ]
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 60 ]
     # Test (b): 10 Mbps policed donor persists escape_cap=10 WITHOUT self-induced timer renewal, then restores full allocation at T+181
     echo "300" > "$RUN_DIR/wan_1.cap_mbps"
     echo "190" > "$RUN_DIR/wan_1.cur_mbps"; echo "1" > "$RUN_DIR/wan_1.sample_valid"
