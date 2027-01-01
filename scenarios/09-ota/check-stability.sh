@@ -33,6 +33,7 @@ echo 'PASS wired pool, gateway, topology, preferred IP, missing tool and probe e
 	eval "$(sed -n '/^apply_wired_node_role() {$/,/^	local _my_role_ep=/p' "$root/bin/auto_mesh")
 	return 42
 	}"
+	ACTION_EPOCH_FILE="$tmp/no_act_ep"
 	is_r1_lan_tunnel_active() { return 1; }
 	get_mesh_cfg() { CFG_NODE_IP=""; WIRED_MESH_TOPO=""; }
 	get_mac_seed_oct() { echo 7; }

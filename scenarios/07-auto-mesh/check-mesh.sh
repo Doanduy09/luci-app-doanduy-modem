@@ -9372,6 +9372,9 @@ function loadMod(filePath, env) {
     const m = d.match(/\bas\s+(\w+)$/);
     vars.push(m ? m[1] : d.split('.').pop());
   }
+  for (const k of ['tabSms', 'tabModem', 'tabSentinel', 'smarthome', 'tabMesh', 'tabMwan', 'tabOta']) {
+    if (env[k] && !vars.includes(k)) vars.push(k);
+  }
   const fn = new Function('E', 'document', 'window', 'MutationObserver', 'confirm', 'setInterval', 'clearInterval', 'setTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch', '_', ...vars, body);
   return fn(
     env.E, env.document, env.window, env.MutationObserver, env.confirm || (() => true),

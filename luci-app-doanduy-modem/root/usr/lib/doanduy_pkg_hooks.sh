@@ -50,14 +50,15 @@ _dd_hash_stdin() {
 }
 
 _dd_compute_rpcd_manifest_hash() {
-	local _acl="/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json" _f="" _h=""
+	local _f="" _h="" _found=0
 	{
-		if [ -r "$_acl" ]; then
-			_h=$(_dd_hash_stdin < "$_acl")
-			printf 'ACL %s %s\n' "$_acl" "$_h"
-		else
-			printf 'ACL MISSING\n'
-		fi
+		for _f in $(ls -1 /usr/share/rpcd/acl.d/*doanduy*.json 2>/dev/null | sort); do
+			[ -r "$_f" ] || continue
+			_found=1
+			_h=$(_dd_hash_stdin < "$_f")
+			printf 'ACL %s %s\n' "$_f" "$_h"
+		done
+		[ "$_found" -eq 1 ] || printf 'ACL MISSING\n'
 		for _f in $(ls -1 /usr/libexec/rpcd/* 2>/dev/null | sort); do
 			[ -r "$_f" ] || continue
 			_h=$(_dd_hash_stdin < "$_f")
@@ -560,15 +561,17 @@ do_postinst() {
 		doanduy_crontab_update "dd_prerm_cleanup.sh" remove 2>/dev/null || true
 	fi
 
-	local _defaults_fail=0 _enq_rc=0
-	if [ -f /etc/uci-defaults/99-luci-app-doanduy-modem ]; then
-		if DOANDUY_POSTINST_RUNNING=1 /bin/sh /etc/uci-defaults/99-luci-app-doanduy-modem >/dev/null 2>&1 </dev/null; then
-			rm -f /etc/uci-defaults/99-luci-app-doanduy-modem
+	local _defaults_fail=0 _enq_rc=0 _df=""
+	for _df in /etc/uci-defaults/99-doanduy-* /etc/uci-defaults/99-luci-app-doanduy-modem; do
+		[ -f "$_df" ] || continue
+		case "$_df" in *.apk-new|*.pre-upgrade.bak) continue ;; esac
+		if DOANDUY_POSTINST_RUNNING=1 /bin/sh "$_df" >/dev/null 2>&1 </dev/null; then
+			rm -f "$_df"
 		else
 			_defaults_fail=1
-			logger -t luci-app-doanduy-modem -p daemon.err "postinst: uci-defaults 99-luci-app-doanduy-modem failed" 2>/dev/null || true
+			logger -t luci-app-doanduy-modem -p daemon.err "postinst: uci-defaults ${_df} failed" 2>/dev/null || true
 		fi
-	fi
+	done
 	_dd_sync_luci_caches || true
 	rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/preload/doanduy_net_ifaces_clean.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null || true
 	rm -f /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh /tmp/luci-indexcache* 2>/dev/null || true
@@ -1414,10 +1417,49 @@ EOF_CLEANUP
 	return 0
 }
 
+do_prerm_module() {
+	local _mod="$1"
+	case "$_mod" in
+		mwan)
+			[ -x /etc/init.d/doanduy_mwan ] && { /etc/init.d/doanduy_mwan stop >/dev/null 2>&1 || true; /etc/init.d/doanduy_mwan disable >/dev/null 2>&1 || true; }
+			[ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan cleanup >/dev/null 2>&1 || true
+			;;
+		dialer)
+			[ -x /etc/init.d/smart_modem_watchdog ] && { /etc/init.d/smart_modem_watchdog stop >/dev/null 2>&1 || true; /etc/init.d/smart_modem_watchdog disable >/dev/null 2>&1 || true; }
+			;;
+		sms)
+			command -v doanduy_crontab_update >/dev/null 2>&1 && doanduy_crontab_update "/usr/bin/daily_vip_renew.sh" remove 2>/dev/null || true
+			;;
+		adshield)
+			[ -x /usr/bin/adshield ] && /usr/bin/adshield off >/dev/null 2>&1 || true
+			[ -x /usr/bin/clean_dns.sh ] && /usr/bin/clean_dns.sh off >/dev/null 2>&1 || true
+			command -v doanduy_crontab_update >/dev/null 2>&1 && doanduy_crontab_update "/usr/bin/adshield update" remove 2>/dev/null || true
+			;;
+		sentinel)
+			[ -x /etc/init.d/cloud_cam_nvr ] && { /etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true; /etc/init.d/cloud_cam_nvr disable >/dev/null 2>&1 || true; }
+			[ -x /usr/bin/remote_web_tunnel.sh ] && /usr/bin/remote_web_tunnel.sh stop silent >/dev/null 2>&1 || true
+			[ -x /etc/init.d/doanduy_vm_tunnel ] && { /etc/init.d/doanduy_vm_tunnel stop >/dev/null 2>&1 || true; /etc/init.d/doanduy_vm_tunnel disable >/dev/null 2>&1 || true; }
+			;;
+		rf|smarthome|common)
+			;;
+	esac
+	_dd_clear_luci_caches
+	return 0
+}
+
 do_prerm() {
 	[ "${IPKG_NO_SCRIPT:-0}" = "1" ] && return 0
 	[ -n "${IPKG_INSTROOT:-}" ] && return 0
 	[ -n "${APK_INSTALL_ROOT:-}" ] && return 0
+
+	# Module-scoped removal: e.g. `doanduy_pkg_hooks.sh prerm mod adshield` (never tears down Mesh!)
+	if [ "${1:-}" = "mod" ] && [ -n "${2:-}" ]; then
+		if [ "${3:-}" = "upgrade" ] || [ "${PKG_UPGRADE:-0}" = "1" ]; then
+			return 0
+		fi
+		do_prerm_module "$2"
+		return $?
+	fi
 
 	_dd_ensure_run_dir || true
 	# Signal admission gate so any deferred rpcd refresh yields until this package transaction finishes

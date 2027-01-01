@@ -1,0 +1,418 @@
+{
+  "schema": 1,
+  "version": "3.0.0",
+  "meta_package": "luci-app-doanduy-modem",
+  "common_package": "doanduy-modem-common",
+  "core_package": "luci-app-doanduy-mesh",
+  "legacy_monolith_only": [
+    "root/etc/uci-defaults/99-luci-app-doanduy-modem",
+    "root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json",
+    "root/usr/share/luci/menu.d/luci-app-doanduy-modem.json",
+    "root/lib/upgrade/keep.d/luci-app-doanduy-modem"
+  ],
+  "upgrade_order": [
+    "doanduy-modem-common",
+    "luci-app-doanduy-mesh",
+    "luci-app-doanduy-dialer",
+    "luci-app-doanduy-sms",
+    "luci-app-doanduy-rf",
+    "luci-app-doanduy-mwan",
+    "luci-app-doanduy-adshield",
+    "luci-app-doanduy-smarthome",
+    "luci-app-doanduy-sentinel"
+  ],
+  "modules": {
+    "doanduy-modem-common": {
+      "short": "common",
+      "title": "DoanDuy Modem Shared AT/Bus Library (0 Daemon, 0 kmod)",
+      "uci_default_order": "05",
+      "wwan": true,
+      "optional": false,
+      "depends": [
+        "flock",
+        "coreutils",
+        "coreutils-timeout",
+        "coreutils-stat",
+        "jsonfilter",
+        "ubus"
+      ],
+      "conditional_depends": [],
+      "conflicts": [],
+      "paths": [
+        "root/usr/bin/modem_lock_run",
+        "root/usr/bin/doanduy-modem-port",
+        "root/usr/bin/restart_wwan",
+        "root/usr/lib/doanduy_modem_common.sh",
+        "root/usr/lib/doanduy_modem_vendors.sh",
+        "root/usr/lib/doanduy_modem_catalog.sh",
+        "root/usr/lib/doanduy_dialer_stash.sh",
+        "root/etc/hotplug.d/tty/98-doanduy-modem-unpark"
+      ],
+      "conffiles": [
+        "/etc/config/doanduy_5g_stash",
+        "/etc/config/doanduy_at_pins.dat",
+        "/etc/config/.custom_at_port_owner",
+        "/etc/config/doanduy_pwr_obligations",
+        "/etc/config/doanduy_apn_cache.dat"
+      ],
+      "keep_globs": []
+    },
+    "luci-app-doanduy-mesh": {
+      "short": "mesh",
+      "title": "DoanDuy Auto-Mesh Da Chip, NSS/HNAT/WED Optimizer & Dual-Channel OTA",
+      "uci_default_order": "10",
+      "wwan": false,
+      "optional": false,
+      "depends": [
+        "luci-base",
+        "rpcd",
+        "rpcd-mod-iwinfo",
+        "ubus",
+        "jsonfilter",
+        "curl",
+        "ca-bundle",
+        "lua",
+        "lua-cjson",
+        "luci-lib-nixio",
+        "coreutils",
+        "coreutils-timeout",
+        "coreutils-stat",
+        "flock",
+        "iw",
+        "conntrack",
+        "usign"
+      ],
+      "conditional_depends": [
+        "+(!PACKAGE_iwinfo-ucode):iwinfo",
+        "+(!PACKAGE_ip-full):ip-tiny",
+        "+(!PACKAGE_nftables-nojson):nftables-json",
+        "+PACKAGE_luci-base:ucode",
+        "+PACKAGE_luci-base:ucode-mod-fs",
+        "+PACKAGE_luci-base:ucode-mod-uci",
+        "+PACKAGE_luci-base:coreutils-base64",
+        "+PACKAGE_luci-base:iputils-arping",
+        "+PACKAGE_luci-base:ip-bridge",
+        "+PACKAGE_firewall4:kmod-nft-bridge"
+      ],
+      "conflicts": [],
+      "paths": [
+        "root/etc/config/doanduy_access",
+        "root/etc/config/doanduy_ota",
+        "root/etc/doanduy/ota.pub",
+        "root/etc/hotplug.d/dhcp/25-doanduy-access",
+        "root/etc/hotplug.d/iface/99-zz-doanduy-hnat-guard",
+        "root/etc/hotplug.d/neigh/25-doanduy-access",
+        "root/etc/hotplug.d/ntp/25-doanduy-access",
+        "root/etc/init.d/doanduy_access",
+        "root/etc/init.d/doanduy_auto",
+        "root/etc/init.d/doanduy_mesh",
+        "root/etc/init.d/doanduy_ota",
+        "root/etc/rc.button/BTN_0",
+        "root/etc/rc.button/BTN_9",
+        "root/usr/bin/auto_mesh",
+        "root/usr/bin/device_opt.sh",
+        "root/usr/bin/doanduy_access",
+        "root/usr/bin/doanduy_ota",
+        "root/usr/bin/doanduy_pkg_helper.sh",
+        "root/usr/bin/doanduy_profile_backup",
+        "root/usr/bin/logall",
+        "root/usr/bin/logchan",
+        "root/usr/lib/doanduy_cgi_guard.sh",
+        "root/usr/lib/doanduy_offload.sh",
+        "root/usr/lib/doanduy_pkg_hooks.sh",
+        "root/usr/lib/doanduy_uci_tx.sh",
+        "root/usr/lib/lua/doanduy/mesh_icon_cache.lua",
+        "root/usr/lib/lua/doanduy/mesh_udp_relay.lua",
+        "root/usr/lib/lua/doanduy/mesh_wifi.lua",
+        "root/usr/libexec/doanduy_evsw_watch.lua",
+        "root/usr/libexec/doanduy_mesh_button.sh",
+        "root/usr/libexec/rpcd/doanduy.mesh",
+        "root/usr/libexec/rpcd/doanduy.opt",
+        "root/usr/libexec/rpcd/doanduy.ota",
+        "root/www/cgi-bin/mesh_join",
+        "root/www/cgi-bin/mesh_ota",
+        "root/www/cgi-bin/mesh_probe",
+        "htdocs/luci-static/resources/doanduy/mesh_3d.js",
+        "htdocs/luci-static/resources/doanduy/mesh_cutout.js",
+        "htdocs/luci-static/resources/doanduy/mesh_router_matcher.js",
+        "htdocs/luci-static/resources/doanduy/net_ifaces_clean.js",
+        "htdocs/luci-static/resources/doanduy/tab_mesh.js",
+        "htdocs/luci-static/resources/doanduy/tab_ota.js",
+        "htdocs/luci-static/resources/preload/doanduy_net_ifaces_clean.js",
+        "htdocs/luci-static/resources/view/modem/control.js",
+        "htdocs/luci-static/resources/view/status/include/11_modem.js"
+      ],
+      "path_prefixes": [
+        "htdocs/luci-static/resources/doanduy/routers/"
+      ],
+      "conffiles": [
+        "/etc/config/doanduy_access",
+        "/etc/config/doanduy_ota",
+        "/etc/config/doanduy_mesh",
+        "/etc/config/doanduy_mesh_peer_map",
+        "/etc/config/doanduy_mesh_orig_wifi.json",
+        "/etc/config/doanduy_mesh_orig_net.json",
+        "/etc/config/doanduy_mesh_orig_dhcp.json",
+        "/etc/config/doanduy_mesh_paused_aps",
+        "/etc/config/doanduy_mesh_ap_roam_snap",
+        "/etc/config/doanduy_mesh_saved_svc",
+        "/etc/config/doanduy_mesh_wired_wan",
+        "/etc/sysctl.d/99-zz-doanduy-opt.conf"
+      ],
+      "keep_globs": []
+    },
+    "luci-app-doanduy-dialer": {
+      "short": "dialer",
+      "title": "DoanDuy 5G/LTE Auto-Dialer & 06:00-07:00 5G Recovery Watchdog",
+      "uci_default_order": "20",
+      "wwan": true,
+      "optional": true,
+      "depends": [
+        "luci-app-doanduy-mesh",
+        "doanduy-modem-common",
+        "uqmi",
+        "umbim",
+        "comgt",
+        "wwan",
+        "usb-modeswitch"
+      ],
+      "conditional_depends": [
+        "+PACKAGE_luci-base:tc-tiny",
+        "+PACKAGE_firewall4:kmod-sched-cake",
+        "+USB_SUPPORT:kmod-usb-acm",
+        "+USB_SUPPORT:kmod-usb-net-qmi-wwan",
+        "+USB_SUPPORT:kmod-usb-net-cdc-mbim",
+        "+USB_SUPPORT:kmod-usb-serial-option",
+        "+USB_SUPPORT:kmod-usb-net-cdc-ncm",
+        "+USB_SUPPORT:kmod-usb-net-rndis"
+      ],
+      "conflicts": [
+        "qmodem",
+        "luci-app-qmodem",
+        "luci-app-qmodem-next",
+        "quectel-cm-5g",
+        "quectel_CM_5G_M",
+        "quectel-CM-5G-M"
+      ],
+      "paths": [
+        "root/etc/hotplug.d/iface/98-doanduy-wwan-rps",
+        "root/etc/init.d/smart_modem_watchdog",
+        "root/lib/netifd/proto/duydoan5g.sh",
+        "root/usr/bin/duydoan5g_dialer.sh",
+        "root/usr/bin/smart_modem_watchdog.sh",
+        "htdocs/luci-static/resources/protocol/duydoan5g.js"
+      ],
+      "generated_files": [
+        "etc/hotplug.d/net/99_wwan_net.sh"
+      ],
+      "conffiles": [],
+      "keep_globs": []
+    },
+    "luci-app-doanduy-sms": {
+      "short": "sms",
+      "title": "DoanDuy SIM Manager, SMS USB/PCIe, USSD & Auto-Renew",
+      "uci_default_order": "30",
+      "wwan": true,
+      "optional": true,
+      "depends": [
+        "luci-app-doanduy-mesh",
+        "doanduy-modem-common",
+        "sms-tool",
+        "atinout"
+      ],
+      "conditional_depends": [
+        "+PACKAGE_luci-base:coreutils-stty"
+      ],
+      "conflicts": [],
+      "paths": [
+        "root/usr/bin/daily_vip_renew.sh",
+        "root/usr/bin/read_pcie_sms.lua",
+        "root/usr/lib/lua/doanduy/mbim_qmi_sms.lua",
+        "root/usr/libexec/rpcd/doanduy.sim",
+        "root/usr/libexec/rpcd/luci.sms-status",
+        "htdocs/luci-static/resources/doanduy/tab_sms.js"
+      ],
+      "conffiles": [
+        "/etc/config/allowed_iccids.dat",
+        "/etc/config/default_sim_iccid",
+        "/etc/config/sms_custom_time.dat",
+        "/etc/config/sms_renew_package.dat",
+        "/etc/config/sms_renew_dest.dat",
+        "/etc/config/sms_schedule_state.dat",
+        "/etc/config/doanduy_sms_tx_ledger",
+        "/etc/config/doanduy_sms_tg_mirror",
+        "/etc/config/sms_roll_history.dat",
+        "/etc/config/sim_last_sent.dat",
+        "/etc/config/emergency_phone.dat"
+      ],
+      "keep_globs": [
+        "/etc/config/doanduy_traffic/",
+        "/etc/config/doanduy_smart_sim*.conf"
+      ]
+    },
+    "luci-app-doanduy-rf": {
+      "short": "rf",
+      "title": "DoanDuy 5G RF Band/Cell Lock, AT Terminal, IMEI & TTL",
+      "uci_default_order": "35",
+      "wwan": true,
+      "optional": true,
+      "depends": [
+        "luci-app-doanduy-mesh",
+        "doanduy-modem-common",
+        "atinout"
+      ],
+      "conditional_depends": [
+        "+PACKAGE_luci-base:coreutils-stty"
+      ],
+      "conflicts": [],
+      "paths": [
+        "root/usr/bin/imei",
+        "root/usr/lib/lua/doanduy/band_mask.lua",
+        "root/usr/lib/lua/doanduy/sierra_openlock.lua",
+        "root/usr/libexec/rpcd/doanduy.rf",
+        "root/usr/libexec/rpcd/modem_ctrl",
+        "htdocs/luci-static/resources/doanduy/tab_modem.js"
+      ],
+      "conffiles": [
+        "/etc/config/original_imei.dat",
+        "/etc/custom_ttl.dat"
+      ],
+      "keep_globs": [
+        "/etc/config/band_lock_mode_*",
+        "/etc/config/cell_lock_*"
+      ]
+    },
+    "luci-app-doanduy-mwan": {
+      "short": "mwan",
+      "title": "DoanDuy Auto Multi-WAN Bonding (2-14 WAN) & PassWall Hub",
+      "uci_default_order": "50",
+      "wwan": false,
+      "optional": true,
+      "depends": [
+        "luci-app-doanduy-mesh"
+      ],
+      "conditional_depends": [
+        "+PACKAGE_firewall4:kmod-gre",
+        "+PACKAGE_luci-base:tc-tiny"
+      ],
+      "conflicts": [],
+      "paths": [
+        "root/etc/config/doanduy_mwan",
+        "root/etc/hotplug.d/iface/95-doanduy-mwan",
+        "root/etc/init.d/doanduy_mwan",
+        "root/usr/bin/doanduy_mwan",
+        "root/usr/lib/doanduy_passwall_sync.sh",
+        "root/usr/lib/lua/doanduy/passwall_vless.lua",
+        "root/usr/libexec/rpcd/doanduy.mwan",
+        "htdocs/luci-static/resources/doanduy/pw_hub.js",
+        "htdocs/luci-static/resources/doanduy/tab_mwan.js"
+      ],
+      "conffiles": [
+        "/etc/config/doanduy_mwan",
+        "/etc/doanduy_mwan.slots",
+        "/etc/doanduy_mwan.usage",
+        "/etc/doanduy_mwan_banking_paths"
+      ],
+      "keep_globs": []
+    },
+    "luci-app-doanduy-adshield": {
+      "short": "adshield",
+      "title": "DoanDuy AdShield DNS AdBlock & Clean DNS",
+      "uci_default_order": "60",
+      "wwan": false,
+      "optional": true,
+      "depends": [
+        "luci-app-doanduy-mesh"
+      ],
+      "conditional_depends": [],
+      "conflicts": [],
+      "paths": [
+        "root/etc/hotplug.d/iface/96-doanduy-adshield",
+        "root/usr/bin/adshield",
+        "root/usr/bin/clean_dns.sh",
+        "root/usr/libexec/rpcd/doanduy.adshield"
+      ],
+      "conffiles": [
+        "/etc/config/adshield_status",
+        "/etc/config/adshield_family",
+        "/etc/config/adshield_custom.conf",
+        "/etc/config/clean_dns.conf",
+        "/etc/config/clean_dns.disabled"
+      ],
+      "keep_globs": []
+    },
+    "luci-app-doanduy-smarthome": {
+      "short": "smarthome",
+      "title": "DoanDuy SmartHome Hub (Auto-IP, IR S06, Tuya Local, ESP32 Voice)",
+      "uci_default_order": "70",
+      "wwan": false,
+      "optional": true,
+      "depends": [
+        "luci-app-doanduy-mesh"
+      ],
+      "conditional_depends": [],
+      "conflicts": [],
+      "paths": [
+        "root/usr/lib/lua/ac_ir_protocols.lua",
+        "root/usr/lib/lua/doanduy/smarthome/catalog.lua",
+        "root/usr/lib/lua/doanduy/smarthome/discovery.lua",
+        "root/usr/lib/lua/doanduy/smarthome/drivers.lua",
+        "root/usr/lib/lua/doanduy/smarthome/net_json.lua",
+        "root/usr/lib/lua/doanduy/smarthome/store.lua",
+        "root/usr/lib/lua/tuya_v35_local.lua",
+        "root/usr/libexec/rpcd/doanduy.smarthome",
+        "htdocs/luci-static/resources/doanduy/smarthome.js",
+        "htdocs/luci-static/resources/doanduy/smarthome_modal.js"
+      ],
+      "conffiles": [
+        "/etc/config/doanduy_smarthome.json",
+        "/etc/config/doanduy_smarthome_keys.json",
+        "/etc/duytv_s06_config.json"
+      ],
+      "keep_globs": []
+    },
+    "luci-app-doanduy-sentinel": {
+      "short": "sentinel",
+      "title": "DoanDuy AI Sentinel, Telegram Multi-Bot, Camera NVR & Remote Access",
+      "uci_default_order": "80",
+      "wwan": false,
+      "optional": true,
+      "depends": [
+        "luci-app-doanduy-mesh"
+      ],
+      "conditional_depends": [],
+      "conflicts": [],
+      "paths": [
+        "root/etc/hotplug.d/iface/99-doanduy-tailscale",
+        "root/etc/init.d/cloud_cam_nvr",
+        "root/etc/init.d/doanduy_ts_recover",
+        "root/etc/init.d/doanduy_vm_tunnel",
+        "root/usr/bin/cctv_bot_daemon.sh",
+        "root/usr/bin/cloud_cam_recorder_daemon.sh",
+        "root/usr/bin/doanduy_remote_auto.sh",
+        "root/usr/bin/remote_web_tunnel.sh",
+        "root/usr/bin/send_telegram",
+        "root/usr/libexec/rpcd/doanduy.remote",
+        "root/usr/libexec/rpcd/doanduy.vault",
+        "htdocs/luci-static/resources/doanduy/tab_sentinel.js"
+      ],
+      "conffiles": [
+        "/etc/config/camera",
+        "/etc/config/cctv_bot",
+        "/etc/config/sentinel_bots.json",
+        "/etc/config/sentinel_cameras.conf",
+        "/etc/config/doanduy_vault",
+        "/etc/config/doanduy_vault_multi.json",
+        "/etc/config/telegram_bot.conf",
+        "/etc/config/tailscale_authkey",
+        "/etc/config/tailscale_hostname",
+        "/etc/config/tailscale_disabled",
+        "/etc/config/tailscale_ip",
+        "/etc/config/tailscale_subnet",
+        "/etc/config/gemini_api.key",
+        "/etc/dropbear/duytv_tunnel_id"
+      ],
+      "keep_globs": []
+    }
+  }
+}

@@ -3,6 +3,10 @@
 'require baseclass';
 'require rpc';
 
+var callCapabilities = rpc.declare({
+	object: 'doanduy.ota',
+	method: 'capabilities'
+});
 var callModemInfo = rpc.declare({
 	object: 'modem_ctrl',
 	method: 'info'
@@ -92,11 +96,15 @@ return baseclass.extend({
 	title: _('Thông tin Modem'),
 
 	load: function() {
-		return Promise.all([
-			L.resolveDefault(callModemInfo(), {}),
-			L.resolveDefault(callOtaQuick(), {}),
-			L.resolveDefault(callOptStatus(), {})
-		]);
+		return L.resolveDefault(callCapabilities(), {}).then(function(caps) {
+			var wantModem = !(caps && caps.modem_ctrl === false);
+			return Promise.all([
+				wantModem ? L.resolveDefault(callModemInfo(), {}) : Promise.resolve({}),
+				L.resolveDefault(callOtaQuick(), {}),
+				L.resolveDefault(callOptStatus(), {}),
+				Promise.resolve(caps || {})
+			]);
+		});
 	},
 
 	render: function(data) {
@@ -104,6 +112,7 @@ return baseclass.extend({
 		try {
 			var infos = (data && data[0] && Array.isArray(data[0].info)) ? data[0].info : [];
 			var optSt = (data && data[2]) ? data[2] : {};
+			var caps = (data && data[3]) ? data[3] : {};
 			var hasRows = false;
 
 			if (optSt && (optSt.hw_accel_engine || optSt.offload_mode)) {
@@ -189,8 +198,11 @@ return baseclass.extend({
 				hasRows = true;
 			}
 			if (!hasRows) {
+				var emptyMsg = (caps && caps.modem_ctrl === false)
+					? _('Chế độ Mesh-First (Không cài mô-đun Modem 5G)')
+					: _('Chưa phát hiện thiết bị Modem 4G/5G');
 				table.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td left', 'width': '100%' }, [ _('Chưa phát hiện thiết bị Modem 4G/5G') ])
+					E('td', { 'class': 'td left', 'width': '100%' }, [ emptyMsg ])
 				]));
 			}
 			return table;

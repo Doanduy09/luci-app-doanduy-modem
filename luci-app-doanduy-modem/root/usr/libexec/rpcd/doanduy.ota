@@ -53,13 +53,39 @@ _ota_health() {
 		}' /proc/meminfo /proc/loadavg /proc/stat
 }
 
+_ota_capabilities() {
+	local _root="${DOANDUY_CAP_ROOT:-}"
+	local _m_mwan=false _m_dialer=false _m_sms=false _m_rf=false _m_adshield=false _m_sh=false _m_sent=false _wm="none"
+	[ -x "${_root}/usr/bin/doanduy_mwan" ] && _m_mwan=true
+	[ -x "${_root}/usr/bin/duydoan5g_dialer.sh" ] && _m_dialer=true
+	[ -x "${_root}/usr/libexec/rpcd/luci.sms-status" ] && _m_sms=true
+	[ -x "${_root}/usr/libexec/rpcd/doanduy.rf" ] && _m_rf=true
+	[ -x "${_root}/usr/bin/adshield" ] && _m_adshield=true
+	[ -x "${_root}/usr/libexec/rpcd/doanduy.smarthome" ] && _m_sh=true
+	[ -x "${_root}/usr/libexec/rpcd/doanduy.vault" ] && _m_sent=true
+	if [ "$_m_dialer" = "true" ] && uci -q show network 2>/dev/null | grep -q "\.proto='duydoan5g'"; then
+		_wm="duydoan5g"
+	elif command -v pidof >/dev/null 2>&1 && pidof ModemManager >/dev/null 2>&1; then
+		_wm="modemmanager"
+	elif uci -q show network 2>/dev/null | grep -qE "\.proto='(mbim|qmi|ncm|3g|modemmanager|xmm)'"; then
+		_wm="proto"
+	elif [ "$_m_dialer" = "true" ]; then
+		_wm="duydoan5g"
+	fi
+	printf '{"modules":{"mesh":true,"ota":true,"mwan":%s,"dialer":%s,"sms":%s,"rf":%s,"adshield":%s,"smarthome":%s,"sentinel":%s},"wwan_manager":"%s","modem_ctrl":%s,"sim_rpc":%s}\n' \
+		"$_m_mwan" "$_m_dialer" "$_m_sms" "$_m_rf" "$_m_adshield" "$_m_sh" "$_m_sent" "$_wm" \
+		"$([ -x "${_root}/usr/libexec/rpcd/modem_ctrl" ] && echo true || echo false)" \
+		"$([ -x "${_root}/usr/libexec/rpcd/doanduy.sim" ] && echo true || echo false)"
+}
+
 case "$1" in
 	list)
-		echo '{"health":{},"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"}}'
+		echo '{"health":{},"capabilities":{},"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"}}'
 		;;
 	call)
 		case "$2" in
 			health) _ota_health ;;
+			capabilities) _ota_capabilities ;;
 			status)
 				exec "$OTA_BIN" status
 				;;

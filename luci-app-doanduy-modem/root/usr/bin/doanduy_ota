@@ -152,7 +152,41 @@ infer_legacy_rom_stamp() {
 	fi
 }
 
+_opkg_installed_ver() {
+	local _opkg_out="" _opkg_db="${DOANDUY_OPKG_STATUS_FILE:-/usr/lib/opkg/status}"
+	if [ -e "$_opkg_db" ] || [ -L "$_opkg_db" ]; then
+		[ ! -L "$_opkg_db" ] && [ -f "$_opkg_db" ] && [ -r "$_opkg_db" ] && [ -s "$_opkg_db" ] || return 2
+		awk -v target="$1" '
+			BEGIN { pkg=""; ver=""; ok=0; found=0; saw=0 }
+			function flush_rec() {
+				if (pkg == target && ok && ver != "") { print ver; found=1; exit }
+				pkg=""; ver=""; ok=0
+			}
+			/^[[:space:]]*\r?$/ { flush_rec(); next }
+			/^Package:[[:space:]]*/ { saw=1; p=$0; sub(/^Package:[[:space:]]*/, "", p); sub(/[[:space:]]*\r?$/, "", p); pkg=p; next }
+			/^Status:[[:space:]]*/ { s=$0; sub(/^Status:[[:space:]]*/, "", s); sub(/[[:space:]]*\r?$/, "", s); ok=(s == "install ok installed" || s == "install user installed" || s == "install hold installed"); next }
+			/^Version:[[:space:]]*/ { v=$0; sub(/^Version:[[:space:]]*/, "", v); sub(/[[:space:]]*\r?$/, "", v); ver=v; next }
+			END { if (!found) flush_rec(); if (!saw) exit 2 }
+		' "$_opkg_db" 2>/dev/null || return 2
+		return 0
+	fi
+	_opkg_out=$(opkg status "$1" 2>/dev/null) || return 2
+	printf '%s\n' "$_opkg_out" | awk '
+		/^Status:[[:space:]]*/ { s=$0; sub(/^Status:[[:space:]]*/, "", s); sub(/[[:space:]]*\r?$/, "", s); ok=(s == "install ok installed" || s == "install user installed" || s == "install hold installed") }
+		/^Version:[[:space:]]*/ { v=$0; sub(/^Version:[[:space:]]*/, "", v); sub(/[[:space:]]*\r?$/, "", v) }
+		END { if (ok && v != "") print v }
+	' || return 2
+	return 0
+}
+
+_apk_db_valid() {
+	local _adb="${DOANDUY_APK_DB_FILE:-/lib/apk/db/installed}"
+	[ ! -L "$_adb" ] && [ -f "$_adb" ] && [ -r "$_adb" ] && [ -s "$_adb" ] || return 1
+	awk '{sub(/\r$/,"",$0)} /^P:[^[:space:]]+$/{ok=1; exit 0} END{exit (ok ? 0 : 1)}' "$_adb" 2>/dev/null
+}
+
 detect_app_info() {
+	PKG_DB_ERROR=0
 	if [ -n "${DOANDUY_OTA_TEST_PKG_MGR:-}" ]; then
 		PKG_MGR="$DOANDUY_OTA_TEST_PKG_MGR"
 	elif [ -x /usr/bin/doanduy_pkg_helper.sh ]; then
@@ -165,17 +199,183 @@ detect_app_info() {
 		PKG_MGR="none"
 	fi
 	APP_VERSION=""
+	OTA_PROFILE_MODE="monolith"
+	INSTALLED_DOANDUY_PKGS=""
+	if [ -n "${DOANDUY_OTA_TEST_INSTALLED_PKGS:-}" ]; then
+		INSTALLED_DOANDUY_PKGS="$DOANDUY_OTA_TEST_INSTALLED_PKGS"
+		case " $INSTALLED_DOANDUY_PKGS " in
+			*" luci-app-doanduy-modem "*) OTA_PROFILE_MODE="full" ;;
+			*" luci-app-doanduy-mesh "*) OTA_PROFILE_MODE="modular" ;;
+			*" doanduy-modem-common "*|*" luci-app-doanduy-dialer "*|*" luci-app-doanduy-sms "*|*" luci-app-doanduy-rf "*|*" luci-app-doanduy-mwan "*|*" luci-app-doanduy-adshield "*|*" luci-app-doanduy-smarthome "*|*" luci-app-doanduy-sentinel "*) OTA_PROFILE_MODE="modular" ;;
+		esac
+	fi
 	if [ -n "${DOANDUY_OTA_TEST_APP_VER:-}" ]; then
 		APP_VERSION="$DOANDUY_OTA_TEST_APP_VER"
 	elif [ "$PKG_MGR" = "apk" ]; then
-		APP_VERSION=$(apk list -I luci-app-doanduy-modem 2>/dev/null | sed -n 's/^luci-app-doanduy-modem-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
-		if [ -z "$APP_VERSION" ] && [ -r /lib/apk/db/installed ]; then
-			APP_VERSION=$(awk 'BEGIN{p=0} /^P:luci-app-doanduy-modem$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3);exit}' /lib/apk/db/installed 2>/dev/null | tr -d '\r')
+		local _apk_out="" _apk_q_err=0 _adb="${DOANDUY_APK_DB_FILE:-/lib/apk/db/installed}" _adb_ok=0
+		if _apk_db_valid; then
+			_adb_ok=1
+		elif [ -e "$_adb" ] || [ -L "$_adb" ]; then
+			PKG_DB_ERROR=1
+		fi
+		if _apk_out=$(apk list -I luci-app-doanduy-modem 2>/dev/null); then
+			APP_VERSION=$(printf '%s\n' "$_apk_out" | sed -n 's/^luci-app-doanduy-modem-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
+		else
+			_apk_q_err=1
+		fi
+		if [ -z "$APP_VERSION" ]; then
+			if [ "$_adb_ok" -eq 1 ]; then
+				APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:luci-app-doanduy-modem$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+			elif [ "$_apk_q_err" -eq 1 ]; then
+				PKG_DB_ERROR=1
+			fi
+		fi
+		if [ -n "$APP_VERSION" ]; then
+			OTA_PROFILE_MODE="full"
+			[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="luci-app-doanduy-modem"
+		else
+			_apk_q_err=0
+			if _apk_out=$(apk list -I luci-app-doanduy-mesh 2>/dev/null); then
+				APP_VERSION=$(printf '%s\n' "$_apk_out" | sed -n 's/^luci-app-doanduy-mesh-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
+			else
+				_apk_q_err=1
+			fi
+			if [ -z "$APP_VERSION" ]; then
+				if [ "$_adb_ok" -eq 1 ]; then
+					APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:luci-app-doanduy-mesh$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+				elif [ "$_apk_q_err" -eq 1 ]; then
+					PKG_DB_ERROR=1
+				fi
+			fi
+			if [ -n "$APP_VERSION" ]; then
+				OTA_PROFILE_MODE="modular"
+				if [ -z "$INSTALLED_DOANDUY_PKGS" ]; then
+					if [ "$_adb_ok" -eq 1 ]; then
+						INSTALLED_DOANDUY_PKGS=$(awk 'BEGIN{s=""} {sub(/\r$/,"",$0)} /^P:(doanduy-modem-common|luci-app-doanduy-(mesh|dialer|sms|rf|mwan|adshield|smarthome|sentinel))$/{p=substr($0,3); s=s (s!=""?" ":"") p} END{if(s!="") print s}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+					else
+						PKG_DB_ERROR=1
+					fi
+				fi
+			elif [ "$_adb_ok" -eq 1 ]; then
+				_apk_mod_pkgs=$(awk 'BEGIN{s=""} {sub(/\r$/,"",$0)} /^P:(doanduy-modem-common|luci-app-doanduy-(mesh|dialer|sms|rf|mwan|adshield|smarthome|sentinel))$/{p=substr($0,3); s=s (s!=""?" ":"") p} END{if(s!="") print s}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+				if [ -n "$_apk_mod_pkgs" ]; then
+					OTA_PROFILE_MODE="modular"
+					[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="$_apk_mod_pkgs"
+					APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:doanduy-modem-common$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+				fi
+			fi
 		fi
 	elif [ "$PKG_MGR" = "opkg" ]; then
-		APP_VERSION=$(opkg status luci-app-doanduy-modem 2>/dev/null | sed -n 's/^Version:[[:space:]]*//p' | head -n 1 | tr -d '\r')
+		local _pv=""
+		APP_VERSION=$(_opkg_installed_ver luci-app-doanduy-modem) || { PKG_DB_ERROR=1; APP_VERSION=""; }
+		if [ -n "$APP_VERSION" ]; then
+			OTA_PROFILE_MODE="full"
+			[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="luci-app-doanduy-modem"
+		else
+			APP_VERSION=$(_opkg_installed_ver luci-app-doanduy-mesh) || { PKG_DB_ERROR=1; APP_VERSION=""; }
+			if [ -n "$APP_VERSION" ]; then
+				OTA_PROFILE_MODE="modular"
+				for _mp in doanduy-modem-common luci-app-doanduy-mesh luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel; do
+					_pv=""
+					_pv=$(_opkg_installed_ver "$_mp") || { PKG_DB_ERROR=1; _pv=""; }
+					[ -n "$_pv" ] && INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_mp}"
+				done
+			else
+				for _mp in doanduy-modem-common luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel; do
+					_pv=""
+					_pv=$(_opkg_installed_ver "$_mp") || { PKG_DB_ERROR=1; _pv=""; }
+					[ -n "$_pv" ] && INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_mp}"
+				done
+				if [ -n "$INSTALLED_DOANDUY_PKGS" ]; then
+					OTA_PROFILE_MODE="modular"
+					APP_VERSION=$(_opkg_installed_ver doanduy-modem-common) || { PKG_DB_ERROR=1; APP_VERSION=""; }
+				fi
+			fi
+		fi
+	fi
+	if [ "$OTA_PROFILE_MODE" = "monolith" ] && { [ -e "${DOANDUY_OTA_INCOMPLETE_FILE:-/etc/config/.doanduy_ota_incomplete}" ] || [ -L "${DOANDUY_OTA_INCOMPLETE_FILE:-/etc/config/.doanduy_ota_incomplete}" ]; }; then
+		OTA_PROFILE_MODE="modular"
+		[ -n "$APP_VERSION" ] || APP_VERSION="0.0.0-r0"
+	fi
+	if [ "$OTA_PROFILE_MODE" = "modular" ] && [ -z "$APP_VERSION" ]; then
+		APP_VERSION="0.0.0-r0"
 	fi
 	[ -n "$APP_VERSION" ] || APP_VERSION="2.9.0-r192"
+}
+
+_get_installed_pkg_ver() {
+	local _qpkg="$1" _qv=""
+	if [ -n "${DOANDUY_OTA_TEST_PKG_VERS_FILE:-}" ] && [ -r "$DOANDUY_OTA_TEST_PKG_VERS_FILE" ]; then
+		awk -v p="$_qpkg" '$1==p{print $2; exit}' "$DOANDUY_OTA_TEST_PKG_VERS_FILE" 2>/dev/null
+		return 0
+	fi
+	if [ -n "${DOANDUY_OTA_TEST_APP_VER:-}" ]; then
+		printf '%s' "${_DD_EXPECTED_VER_FALLBACK:-$DOANDUY_OTA_TEST_APP_VER}"
+		return 0
+	fi
+	if [ "$PKG_MGR" = "apk" ]; then
+		local _apk_qo="" _apk_qe=0 _adb="${DOANDUY_APK_DB_FILE:-/lib/apk/db/installed}" _adb_ok=0
+		if _apk_db_valid; then
+			_adb_ok=1
+		elif [ -e "$_adb" ] || [ -L "$_adb" ]; then
+			return 2
+		fi
+		if _apk_qo=$(apk list -I "$_qpkg" 2>/dev/null); then
+			_qv=$(printf '%s\n' "$_apk_qo" | sed -n "s/^${_qpkg}-\\([0-9][0-9.]*-r[0-9]*\\).*/\\1/p" | head -n 1)
+		else
+			_apk_qe=1
+		fi
+		if [ -z "$_qv" ]; then
+			if [ "$_adb_ok" -eq 1 ]; then
+				_qv=$(awk -v p="P:${_qpkg}" 'BEGIN{m=0} {sub(/\r$/,"",$0)} $0==p{m=1;next} /^$/{m=0} m&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || return 2
+			elif [ "$_apk_qe" -eq 1 ]; then
+				return 2
+			fi
+		fi
+	elif [ "$PKG_MGR" = "opkg" ]; then
+		_qv=$(_opkg_installed_ver "$_qpkg") || return 2
+	fi
+	printf '%s' "$_qv"
+}
+
+_write_incomp_marker() {
+	local _mf="$1" _mv="$2" _mpkgs="$3" _mtmp="${1}.tmp.$$"
+	mkdir -p "$(dirname "$_mf")" 2>/dev/null || true
+	if printf '%s%s\n' "$_mv" "${_mpkgs:+ $_mpkgs}" > "$_mtmp" 2>/dev/null && mv -f "$_mtmp" "$_mf" 2>/dev/null; then
+		return 0
+	fi
+	rm -f "$_mtmp" 2>/dev/null || true
+	return 1
+}
+
+_read_incomp_marker() {
+	local _rf="$1" _parsed=""
+	_INCOMP_VER=""
+	_INCOMP_PKGS=""
+	if [ ! -e "$_rf" ] && [ ! -L "$_rf" ]; then
+		return 1
+	fi
+	if [ -L "$_rf" ] || [ ! -f "$_rf" ] || [ ! -r "$_rf" ]; then
+		return 2
+	fi
+	_parsed=$(awk '
+		{ sub(/\r$/, "", $0) }
+		NR > 1 { exit 2 }
+		NR == 1 {
+			if ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+-[rR][0-9]+$/) exit 2
+			pkgs = ""
+			for (i = 2; i <= NF; i++) {
+				if ($i !~ /^(doanduy-modem-common|luci-app-doanduy-(mesh|dialer|sms|rf|mwan|adshield|smarthome|sentinel))$/) exit 2
+				pkgs = pkgs (pkgs != "" ? " " : "") $i
+			}
+			printf "%s|%s\n", $1, pkgs
+		}
+		END { if (NR != 1) exit 2 }
+	' "$_rf" 2>/dev/null) || return 2
+	_INCOMP_VER="${_parsed%%|*}"
+	_INCOMP_PKGS="${_parsed#*|}"
+	[ -n "$_INCOMP_VER" ] || return 2
+	return 0
 }
 
 norm_ver_tuple() {
@@ -486,7 +686,20 @@ cmd_check() {
 			fi
 			if [ -n "$app_latest" ] && [ -n "$app_url" ] && [ -n "$app_sha" ]; then
 				app_ok=1
-				if version_gt "$app_latest" "$APP_VERSION"; then
+				local _incomp_f="${DOANDUY_OTA_INCOMPLETE_FILE:-/etc/config/.doanduy_ota_incomplete}" _rc_inc=1
+				if [ "${OTA_PROFILE_MODE:-monolith}" != "full" ]; then
+					_rc_inc=0
+					_read_incomp_marker "$_incomp_f" || _rc_inc=$?
+				fi
+				if [ "${PKG_DB_ERROR:-0}" = "1" ]; then
+					app_ok=0
+					app_err="pkg_db_probe_failed"
+				elif [ "${OTA_PROFILE_MODE:-monolith}" != "full" ] && [ "$_rc_inc" -eq 2 ]; then
+					app_ok=0
+					app_err="incomplete_marker_corrupt"
+				elif [ "${OTA_PROFILE_MODE:-monolith}" != "full" ] && [ "$_rc_inc" -eq 0 ] && version_gt "$_INCOMP_VER" "$app_latest"; then
+					app_new=0
+				elif version_gt "$app_latest" "$APP_VERSION" || { [ "${OTA_PROFILE_MODE:-monolith}" != "full" ] && [ "$_rc_inc" -eq 0 ] && ! version_gt "$APP_VERSION" "$app_latest"; }; then
 					app_new=1
 				fi
 			else
@@ -810,6 +1023,260 @@ cmd_upgrade_app() {
 		[ "$lock_held" -eq 1 ] || release_lock
 		echo '{"ok":false,"error":"insufficient_space"}'
 		return 1
+	fi
+
+	if [ "${PKG_DB_ERROR:-0}" = "1" ]; then
+		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không đọc được cơ sở dữ liệu gói (apk/opkg) — hủy để tránh sai profile!" "app" 0
+		[ "$lock_held" -eq 1 ] || release_lock
+		echo '{"ok":false,"error":"pkg_db_probe_failed"}'
+		return 1
+	fi
+	# Modular custom profile OTA: upgrade ONLY `installed ∩ manifest.packages` in safe order:
+	# common -> optional modules -> mesh LAST (so Mesh never advertises target version while a module failed!)
+	local _m_incomp="${DOANDUY_OTA_INCOMPLETE_FILE:-/etc/config/.doanduy_ota_incomplete}"
+	if [ "${OTA_PROFILE_MODE:-monolith}" != "full" ] && { [ -e "$_m_incomp" ] || [ -L "$_m_incomp" ]; }; then
+		OTA_PROFILE_MODE="modular"
+	fi
+	if [ "${OTA_PROFILE_MODE:-monolith}" = "modular" ]; then
+		local _m_tmp="" _m_fmt="apk" _m_ord="doanduy-modem-common luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel luci-app-doanduy-mesh"
+		local _m_pkg="" _m_file="" _m_sha="" _m_size="" _m_url="" _m_dl_list="" _m_dl_pairs="" _m_planned_pkgs="" _m_pair="" _m_got_sha="" _m_got_sz="" _m_ver="" _m_cnt=0 _incomp_ver="" _unresolved_pkgs="" _m_unresolved="" _m_next_unresolved="" _m_upkg="" _got_pver="" _rc_inc=0
+		_read_incomp_marker "$_m_incomp" || _rc_inc=$?
+		if [ "$_rc_inc" -eq 2 ]; then
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Cờ giao dịch OTA modular bị lỗi hoặc không đọc được!" "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"incomplete_marker_corrupt"}'
+			return 1
+		elif [ "$_rc_inc" -eq 0 ]; then
+			_incomp_ver="$_INCOMP_VER"
+			_unresolved_pkgs="$_INCOMP_PKGS"
+			for _m_pkg in doanduy-modem-common luci-app-doanduy-mesh; do
+				case " ${INSTALLED_DOANDUY_PKGS} " in
+					*" ${_m_pkg} "*) ;;
+					*) INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_m_pkg}" ;;
+				esac
+			done
+		fi
+		case " ${INSTALLED_DOANDUY_PKGS} " in
+			*" luci-app-doanduy-mesh "*) ;;
+			*)
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không xác định được gói nền luci-app-doanduy-mesh." "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo '{"ok":false,"error":"empty_installed_set"}'
+				return 1
+				;;
+		esac
+		[ "$PKG_MGR" = "opkg" ] && _m_fmt="ipk"
+		_m_tmp=$(umask 077 && mktemp /tmp/dd_ota_mod.XXXXXX) || {
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không tạo được tệp tạm manifest modular." "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"mktemp_failed"}'
+			return 1
+		}
+		local _m_stage_dir=""
+		_m_stage_dir=$(umask 077 && mktemp -d /tmp/dd_ota_pkg.XXXXXX) || {
+			rm -f "$_m_tmp"
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không tạo được thư mục tạm riêng cho gói modular." "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"mktemp_failed"}'
+			return 1
+		}
+		if ! fetch_file "$APP_MANIFEST_URL" "$_m_tmp" 20 || ! verify_manifest_sig "$APP_MANIFEST_URL" "$_m_tmp"; then
+			rm -rf "$_m_tmp" "$_m_stage_dir"
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không tải hoặc xác minh được chữ ký app-manifest modular." "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"manifest_verify_failed"}'
+			return 1
+		fi
+		_m_ver=$(jsonfilter -i "$_m_tmp" -e '@.version' 2>/dev/null || true)
+		if [ -n "$new_v" ] && [ "$_m_ver" != "$new_v" ]; then
+			rm -rf "$_m_tmp" "$_m_stage_dir"
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Phiên bản app-manifest thay đổi giữa chừng (${new_v} -> ${_m_ver}) — hủy an toàn!" "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo "{\"ok\":false,\"error\":\"manifest_version_changed\",\"expected\":\"${new_v}\",\"actual\":\"${_m_ver}\"}"
+			return 1
+		fi
+		if [ -r "$_m_incomp" ]; then
+			if [ -n "$_incomp_ver" ] && version_gt "$_incomp_ver" "$_m_ver"; then
+				rm -rf "$_m_tmp" "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Manifest (${_m_ver}) cũ hơn giao dịch đang dở (${_incomp_ver}) — từ chối hạ cấp!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"manifest_older_than_incomplete\",\"incomplete\":\"${_incomp_ver}\",\"actual\":\"${_m_ver}\"}"
+				return 1
+			fi
+			for _m_upkg in $_unresolved_pkgs; do
+				case " ${_m_ord} " in
+					*" ${_m_upkg} "*)
+						case " ${_m_unresolved} " in
+							*" ${_m_upkg} "*) ;;
+							*) _m_unresolved="${_m_unresolved}${_m_unresolved:+ }${_m_upkg}" ;;
+						esac
+						case " ${INSTALLED_DOANDUY_PKGS} " in
+							*" ${_m_upkg} "*) ;;
+							*) INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_m_upkg}" ;;
+						esac
+						;;
+				esac
+			done
+		fi
+		for _m_pkg in $_m_ord; do
+			case " ${INSTALLED_DOANDUY_PKGS} " in *" ${_m_pkg} "*) ;; *) continue ;; esac
+			local _m_file_raw=""
+			_m_file_raw=$(jsonfilter -i "$_m_tmp" -e "@.packages['${_m_pkg}'].${_m_fmt}.file" 2>/dev/null || true)
+			_m_file=""
+			case "$_m_file_raw" in
+				""|.*|*..*|*[!A-Za-z0-9._+-]*) _m_file="" ;;
+				*."${_m_fmt}") _m_file="$_m_file_raw" ;;
+				*) _m_file="" ;;
+			esac
+			_m_sha=$(jsonfilter -i "$_m_tmp" -e "@.packages['${_m_pkg}'].${_m_fmt}.sha256" 2>/dev/null | tr 'A-Z' 'a-z' || true)
+			case "$_m_sha" in
+				""|*[!0-9a-f]*) _m_sha="" ;;
+				*) [ "${#_m_sha}" -eq 64 ] || _m_sha="" ;;
+			esac
+			_m_size=$(jsonfilter -i "$_m_tmp" -e "@.packages['${_m_pkg}'].${_m_fmt}.size" 2>/dev/null | tr -dc '0-9')
+			_m_url=$(jsonfilter -i "$_m_tmp" -e "@.packages['${_m_pkg}'].${_m_fmt}.url" 2>/dev/null || true)
+			if [ -z "$_m_file" ] || [ -z "$_m_sha" ] || [ -z "$_m_url" ]; then
+				rm -rf "$_m_tmp" "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Manifest thiếu hoặc tên tệp không hợp lệ cho ${_m_pkg} — hủy an toàn!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"missing_modular_package\",\"package\":\"${_m_pkg}\"}"
+				return 1
+			fi
+			local _mp_out="${_m_stage_dir}/${_m_file}"
+			case " ${_m_dl_list} " in
+				*" ${_mp_out} "*)
+					rm -rf "$_m_tmp" "$_m_stage_dir"
+					[ "$rom_pre" -eq 1 ] || set_job_state "error" "Trùng tên tệp gói modular ${_m_file} — hủy an toàn!" "app" 0
+					[ "$lock_held" -eq 1 ] || release_lock
+					echo "{\"ok\":false,\"error\":\"duplicate_modular_filename\",\"package\":\"${_m_pkg}\"}"
+					return 1
+					;;
+			esac
+			if ! fetch_file "$_m_url" "$_mp_out" 60; then
+				rm -rf "$_m_tmp" "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Tải gói modular ${_m_pkg} thất bại!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"download_failed\",\"package\":\"${_m_pkg}\"}"
+				return 1
+			fi
+			_m_got_sha=$(sha256sum "$_mp_out" 2>/dev/null | awk '{print tolower($1)}')
+			_m_got_sz=$(wc -c < "$_mp_out" 2>/dev/null | tr -dc '0-9')
+			if [ "$_m_got_sha" != "$_m_sha" ] || { [ "${_m_size:-0}" -gt 0 ] && [ "$_m_got_sz" != "$_m_size" ]; }; then
+				rm -rf "$_m_tmp" "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Sai SHA-256 hoặc kích thước gói modular ${_m_pkg}!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"checksum_mismatch\",\"package\":\"${_m_pkg}\"}"
+				return 1
+			fi
+			_m_dl_list="${_m_dl_list}${_m_dl_list:+ }${_mp_out}"
+			_m_dl_pairs="${_m_dl_pairs}${_m_dl_pairs:+ }${_m_pkg}:${_mp_out}"
+			_m_planned_pkgs="${_m_planned_pkgs}${_m_planned_pkgs:+ }${_m_pkg}"
+			_m_cnt=$((_m_cnt + 1))
+		done
+		rm -f "$_m_tmp"
+		if [ "$_m_cnt" -eq 0 ]; then
+			rm -rf "$_m_stage_dir"
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không có gói modular nào để nâng cấp." "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"nothing_to_upgrade"}'
+			return 1
+		fi
+		# Persist entire planned set (+ any previously unresolved) atomically before the first install.
+		for _m_upkg in $_m_planned_pkgs; do
+			case " ${_m_unresolved} " in
+				*" ${_m_upkg} "*) ;;
+				*) _m_unresolved="${_m_unresolved}${_m_unresolved:+ }${_m_upkg}" ;;
+			esac
+		done
+		if ! _write_incomp_marker "$_m_incomp" "$_m_ver" "$_m_unresolved"; then
+			rm -f $_m_dl_list
+			rm -rf "$_m_stage_dir"
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không ghi được trạng thái giao dịch OTA modular!" "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"marker_write_failed"}'
+			return 1
+		fi
+		for _m_pair in $_m_dl_pairs; do
+			_m_pkg="${_m_pair%%:*}"
+			_mp_out="${_m_pair#*:}"
+			if ! "${DOANDUY_PKG_HELPER_BIN:-/usr/bin/doanduy_pkg_helper.sh}" install "$_mp_out" 0 >"${_m_stage_dir}/install.log" 2>&1; then
+				rm -f $_m_dl_list
+				rm -rf "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Cài đặt gói modular thất bại: $(basename "$_mp_out")" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo '{"ok":false,"error":"install_failed"}'
+				return 1
+			fi
+			if ! _got_pver=$(_DD_EXPECTED_VER_FALLBACK="$_m_ver" _get_installed_pkg_ver "$_m_pkg"); then
+				rm -f $_m_dl_list
+				rm -rf "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không kiểm tra được phiên bản gói ${_m_pkg} sau cài — giữ cờ khôi phục!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"pkg_db_probe_failed\",\"package\":\"${_m_pkg}\"}"
+				return 1
+			fi
+			if [ "$_got_pver" != "$_m_ver" ]; then
+				rm -f $_m_dl_list
+				rm -rf "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Phiên bản gói ${_m_pkg} sau cài (${_got_pver:-none}) lệch mục tiêu (${_m_ver})!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"version_mismatch\",\"package\":\"${_m_pkg}\",\"expected\":\"${_m_ver}\",\"actual\":\"${_got_pver:-none}\"}"
+				return 1
+			fi
+		done
+		detect_app_info
+		if [ "${PKG_DB_ERROR:-0}" = "1" ]; then
+			rm -f $_m_dl_list
+			rm -rf "$_m_stage_dir"
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không đọc được cơ sở dữ liệu gói sau khi cài modular — giữ cờ khôi phục!" "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"pkg_db_probe_failed"}'
+			return 1
+		fi
+		if [ -z "${DOANDUY_OTA_TEST_APP_VER:-}" ]; then
+			case " ${INSTALLED_DOANDUY_PKGS} " in
+				*" luci-app-doanduy-mesh "*) ;;
+				*)
+					rm -f $_m_dl_list
+					rm -rf "$_m_stage_dir"
+					[ "$rom_pre" -eq 1 ] || set_job_state "error" "Thiếu gói nền luci-app-doanduy-mesh sau khi cài đặt modular!" "app" 0
+					[ "$lock_held" -eq 1 ] || release_lock
+					echo '{"ok":false,"error":"mesh_missing_after_install"}'
+					return 1
+					;;
+			esac
+		fi
+		for _m_pkg in $_m_planned_pkgs; do
+			if ! _got_pver=$(_DD_EXPECTED_VER_FALLBACK="$_m_ver" _get_installed_pkg_ver "$_m_pkg"); then
+				rm -f $_m_dl_list
+				rm -rf "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không kiểm tra được phiên bản cuối của gói ${_m_pkg} — giữ cờ khôi phục!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"pkg_db_probe_failed\",\"package\":\"${_m_pkg}\"}"
+				return 1
+			fi
+			if [ "$_got_pver" != "$_m_ver" ]; then
+				rm -f $_m_dl_list
+				rm -rf "$_m_stage_dir"
+				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Gói ${_m_pkg} chưa đạt phiên bản mục tiêu (${_got_pver:-none} != ${_m_ver})!" "app" 0
+				[ "$lock_held" -eq 1 ] || release_lock
+				echo "{\"ok\":false,\"error\":\"version_mismatch\",\"package\":\"${_m_pkg}\",\"expected\":\"${_m_ver}\",\"actual\":\"${_got_pver:-none}\"}"
+				return 1
+			fi
+		done
+		rm -f $_m_dl_list
+		rm -rf "$_m_stage_dir"
+		if ! rm -f "$_m_incomp" 2>/dev/null || [ -e "$_m_incomp" ]; then
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không xóa được cờ giao dịch OTA modular ${_m_incomp}!" "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo '{"ok":false,"error":"marker_clear_failed"}'
+			return 1
+		fi
+		cmd_check >/dev/null || true
+		[ "$rom_pre" -eq 1 ] || set_job_state "done" "Đã cập nhật ${_m_cnt} mô-đun lên ${_m_ver} (giữ nguyên cấu hình chọn gói)!" "app" 100
+		[ "$lock_held" -eq 1 ] || release_lock
+		echo "{\"ok\":true,\"changed\":true,\"profile\":\"modular\",\"updated\":${_m_cnt},\"version\":\"${_m_ver}\"}"
+		return 0
 	fi
 
 	local tmp_pkg="/tmp/dd_ota_${fname}"

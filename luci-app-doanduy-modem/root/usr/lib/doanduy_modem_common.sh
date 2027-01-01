@@ -1548,3 +1548,18 @@ dd_soft_bus_rebind() {
 	return 1
 }
 
+dd_external_modem_manager_active() {
+	# Return 0 when ModemManager owns the modem and no enabled duydoan5g profile is active.
+	if command -v pidof >/dev/null 2>&1 && pidof ModemManager >/dev/null 2>&1; then
+		if ! uci -q show network 2>/dev/null | grep -q "\.proto='duydoan5g'"; then
+			return 0
+		fi
+		local _if=""
+		for _if in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p"); do
+			[ "$(uci -q get "network.${_if}.disabled" 2>/dev/null || echo 0)" != "1" ] && return 1
+		done
+		return 0
+	fi
+	return 1
+}
+

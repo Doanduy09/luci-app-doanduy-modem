@@ -280,11 +280,16 @@ sh -n luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_join
 
+_mk_ver=$(sed -n 's/^PKG_VERSION:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
 _mk_rel=$(sed -n 's/^PKG_RELEASE:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
 case "$_mk_rel" in
   ''|*[!0-9]*) echo "Invalid PKG_RELEASE in Makefile: $_mk_rel" >&2; exit 1 ;;
 esac
-[ "$_mk_rel" -ge 228 ]
+case "$_mk_ver" in
+  3.*|[4-9].*) [ "$_mk_rel" -ge 1 ] ;;
+  2.9.0) [ "$_mk_rel" -ge 228 ] ;;
+  *) echo "Unexpected PKG_VERSION in Makefile: $_mk_ver" >&2; exit 1 ;;
+esac
 { _ng_rc=0; grep -q 'exec.*-N.*-I ' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:288)" >&2; exit 1; }; }
 { _ng_rc=0; grep -q 'exec.*-N.*-y' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:289)" >&2; exit 1; }; }
 grep -q 'export HOME=/root' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
@@ -576,7 +581,7 @@ if command -v node >/dev/null 2>&1; then
       "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js",
       "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarthome.js"
     ];
-    const safeArrayVars = new Set(["headKids", "rows", "uChildren", "ch", "vhNodes"]);
+    const safeArrayVars = new Set(["headKids", "rows", "uChildren", "ch", "vhNodes", "subBtns", "rootChildren"]);
     function isStaticStr(s) {
       if (!s || (s[0] !== "\x27" && s[0] !== "\"") || s[s.length - 1] !== s[0]) return false;
       const q = s[0];
