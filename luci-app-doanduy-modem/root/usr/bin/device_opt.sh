@@ -270,13 +270,18 @@ detect_hw() {
 	done
 
 	THERMAL_GUARD_ACTIVE=0
+	_tg_flag="${_r}/var/run/doanduy_thermal_guard"
 	if { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "${HW_CORES:-4}" -le 2 ]; then
 		if [ "$MEM_MB" -gt 256 ] && [ "$MEM_MB" -le 768 ]; then
 			CFG_CONNTRACK=32768; CFG_BACKLOG=4096; CFG_SOMAX=2048
 		fi
-		if [ -n "${TEMP_C:-}" ] && [ "${TEMP_C:-0}" -ge 68 ] 2>/dev/null; then
+		if [ -n "${TEMP_C:-}" ] && { [ "${TEMP_C:-0}" -ge 68 ] || { [ -f "$_tg_flag" ] && [ "${TEMP_C:-0}" -ge 63 ]; }; } 2>/dev/null; then
 			THERMAL_GUARD_ACTIVE=1
-			CFG_BUF=2097152
+			[ "${CFG_BUF:-0}" -gt 2097152 ] && CFG_BUF=2097152
+			mkdir -p "${_r}/var/run" 2>/dev/null || true
+			: > "$_tg_flag" 2>/dev/null || true
+		elif [ -n "${TEMP_C:-}" ] && [ "${TEMP_C:-0}" -lt 63 ] 2>/dev/null; then
+			rm -f "$_tg_flag" 2>/dev/null || true
 		fi
 	fi
 
@@ -642,6 +647,8 @@ apply_soc_tuning() {
 						_write_rps_non_usb "$ifpath" "$_mtk2_wf"
 						if [ "${THERMAL_GUARD_ACTIVE:-0}" = "1" ] && [ "$MTK_HNAT_EXPLICIT_OFF" = "1" ]; then
 							case "$ifn" in apcli*) ip link set dev "$ifn" txqueuelen 500 2>/dev/null || true ;; esac
+						else
+							case "$ifn" in apcli*) ip link set dev "$ifn" txqueuelen 1000 2>/dev/null || true ;; esac
 						fi
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
@@ -650,6 +657,8 @@ apply_soc_tuning() {
 						done
 						if [ "${THERMAL_GUARD_ACTIVE:-0}" = "1" ] && [ "$MTK_HNAT_EXPLICIT_OFF" = "1" ]; then
 							case "$ifn" in dd_l2_*) ip link set dev "$ifn" txqueuelen 500 2>/dev/null || true ;; esac
+						else
+							case "$ifn" in dd_l2_*) ip link set dev "$ifn" txqueuelen 1000 2>/dev/null || true ;; esac
 						fi
 						;;
 				esac

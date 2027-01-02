@@ -626,7 +626,7 @@ do_postinst() {
 		/etc/init.d/cloud_cam_nvr restart >/dev/null 2>&1 </dev/null || logger -t cloud_cam_nvr -p daemon.err "postinst restart incomplete" 2>/dev/null || true
 	fi
 	chmod +x /etc/init.d/doanduy_vm_tunnel /usr/lib/doanduy_cgi_guard.sh 2>/dev/null || true
-	if [ -x /etc/init.d/doanduy_vm_tunnel ] && [ -x /usr/bin/cloudflared ] && [ -r /etc/dropbear/duytv_tunnel_id ]; then
+	if [ -x /etc/init.d/doanduy_vm_tunnel ] && [ -x /usr/bin/dbclient ] && [ -r /etc/dropbear/duytv_tunnel_id ]; then
 		/etc/init.d/doanduy_vm_tunnel enable >/dev/null 2>&1 </dev/null || true
 		if ! pgrep -f "dbclient.*/etc/dropbear/duytv_tunnel_id" >/dev/null 2>&1; then
 			/etc/init.d/doanduy_vm_tunnel start >/dev/null 2>&1 </dev/null || true

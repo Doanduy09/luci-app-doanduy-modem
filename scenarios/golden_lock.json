@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T10:23:01.304Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2027-01-02T10:55:29.554Z",
+      "verified_on": "r13 Debian Lab: OUTER_SH_N+INNER_PROCD_SH_N+RPCD_LIST_BOOL+RPCD_GUARD_TESTS+THERMAL_HYSTERESIS_TESTS+7/7 scenarios+test-control-load.mjs PASS",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -94,7 +94,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
-          "sha256": "33909f6cb969ca00b2fc48efc6095b8c55b9bb0db9c4138674f63b96ecd149ec",
+          "sha256": "469577d0dc3047825cae9c9cd060946907ae12c95a80423a74433b579d241637",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
@@ -353,8 +353,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T10:23:01.328Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2027-01-02T10:55:30.091Z",
+      "verified_on": "r13 Debian Lab: OUTER_SH_N+INNER_PROCD_SH_N+RPCD_LIST_BOOL+RPCD_GUARD_TESTS+THERMAL_HYSTERESIS_TESTS+7/7 scenarios+test-control-load.mjs PASS",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -372,7 +372,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel": {
-          "sha256": "a81b73b0071c16889e7e0265bf1bb5b5d504e0285c18cfd816c1ef4d3627dfef",
+          "sha256": "4cab3aa932c8e60ec1ba8cb20a0f07d3f74e469b0f620272edc1ccff822f882d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/cctv_bot_daemon.sh": {
@@ -429,8 +429,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T10:23:01.333Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2027-01-02T10:55:30.594Z",
+      "verified_on": "r13 Debian Lab: OUTER_SH_N+INNER_PROCD_SH_N+RPCD_LIST_BOOL+RPCD_GUARD_TESTS+THERMAL_HYSTERESIS_TESTS+7/7 scenarios+test-control-load.mjs PASS",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -460,7 +460,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "70063e376dd8ab1761c3678189ffb3020c26281d87df7c23d4e98fa18ff9e2e6",
+          "sha256": "c7ef598a23ef715fd3dcc4bb94eb420f19939e0b9c69a6e20e4cfc4195d76cad",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh": {
@@ -2821,8 +2821,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T10:23:01.478Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2027-01-02T10:55:31.099Z",
+      "verified_on": "r13 Debian Lab: OUTER_SH_N+INNER_PROCD_SH_N+RPCD_LIST_BOOL+RPCD_GUARD_TESTS+THERMAL_HYSTERESIS_TESTS+7/7 scenarios+test-control-load.mjs PASS",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -2852,7 +2852,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "70063e376dd8ab1761c3678189ffb3020c26281d87df7c23d4e98fa18ff9e2e6",
+          "sha256": "c7ef598a23ef715fd3dcc4bb94eb420f19939e0b9c69a6e20e4cfc4195d76cad",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
@@ -2889,8 +2889,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T10:23:01.482Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2027-01-02T10:55:31.618Z",
+      "verified_on": "r13 Debian Lab: OUTER_SH_N+INNER_PROCD_SH_N+RPCD_LIST_BOOL+RPCD_GUARD_TESTS+THERMAL_HYSTERESIS_TESTS+7/7 scenarios+test-control-load.mjs PASS",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -2916,7 +2916,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "20b3ab5378c1313b38485aad48c7701d8592b2c817ba431a68ee9c717bc6bbc1",
+          "sha256": "a15b516dea9a53cf5f799c47b4010766efea408fb17b81f77a9247616fae4576",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {
@@ -2928,7 +2928,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota": {
-          "sha256": "02b10a03f896d2c3ab2274f4a516fe0275d754efd6efa748e4e71f7b1a4d0366",
+          "sha256": "0720e1ef4dbe4c8f926d71b5745102ad5e53a4d794e2c876b863cde131868d23",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota": {
@@ -2961,8 +2961,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T10:23:01.486Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2027-01-02T10:55:32.159Z",
+      "verified_on": "r13 Debian Lab: OUTER_SH_N+INNER_PROCD_SH_N+RPCD_LIST_BOOL+RPCD_GUARD_TESTS+THERMAL_HYSTERESIS_TESTS+7/7 scenarios+test-control-load.mjs PASS",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -2978,7 +2978,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "1287ed3f57da86226852756df9f0df72a41ef39f17e88c0789fd89e1e4d4d1b7",
+          "sha256": "6efe2fc97b7873d717a2e469f4597fe92300e8248c587d1434bcddbd8464a7ad",
           "mode": "100644"
         },
         "scenarios/build_modular_packages.py": {

@@ -80,7 +80,7 @@ _ota_capabilities() {
 
 case "$1" in
 	list)
-		echo '{"health":{},"capabilities":{},"status":{},"check":{},"preflightRom":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool","preflight_only":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"},"previewProfile":{"b64":"str"}}'
+		echo '{"health":{},"capabilities":{},"status":{},"check":{},"preflightRom":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":false},"upgradeRom":{"force":false,"preflight_only":false},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"},"previewProfile":{"b64":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -127,13 +127,14 @@ case "$1" in
 				input=$(cat 2>/dev/null || true)
 				f=$(printf '%s\n' "${input:-}" | _ota_json_get force || echo false)
 				out=$("$OTA_BIN" upgrade_app --bg $([ "$f" = "true" ] && echo --force) 2>/dev/null) || true
-				[ -n "$out" ] || out='{"started":false,"error":"ota_failed"}'
+				_trim=$(printf '%s' "$out" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+				case "$_trim" in \{*\}) out="$_trim" ;; *) out='{"started":false,"error":"ota_failed"}' ;; esac
 				printf '%s\n' "$out"
 				;;
 			upgradeRom)
 				input=$(cat 2>/dev/null || true)
 				if printf '%s\n' "${input:-}" | grep -qi '"preflight_only"'; then
-					pf=$(printf '%s\n' "${input:-}" | _ota_json_get preflight_only | tr 'A-Z' 'a-z' | tr -d ' \t\r\n' || true)
+					pf=$(printf '%s\n' "${input:-}" | _ota_json_get preflight_only | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr 'A-Z' 'a-z' || true)
 					case "$pf" in
 						0|false|no|off) ;;
 						*) exec "$OTA_BIN" preflight_rom ;;
@@ -141,7 +142,8 @@ case "$1" in
 				fi
 				f=$(printf '%s\n' "${input:-}" | _ota_json_get force || echo false)
 				out=$("$OTA_BIN" upgrade_rom --bg $([ "$f" = "true" ] && echo --force) 2>/dev/null) || true
-				[ -n "$out" ] || out='{"started":false,"error":"ota_failed"}'
+				_trim=$(printf '%s' "$out" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+				case "$_trim" in \{*\}) out="$_trim" ;; *) out='{"started":false,"error":"ota_failed"}' ;; esac
 				printf '%s\n' "$out"
 				;;
 			meshCheck)
@@ -152,7 +154,8 @@ case "$1" in
 				kind=$(printf '%s\n' "$input" | _ota_json_get kind || echo "rom")
 				case "$kind" in app|rom) ;; *) kind="rom" ;; esac
 				out=$("$OTA_BIN" mesh_upgrade "$kind" --bg 2>/dev/null) || true
-				[ -n "$out" ] || out='{"started":false,"error":"ota_failed"}'
+				_trim=$(printf '%s' "$out" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+				case "$_trim" in \{*\}) out="$_trim" ;; *) out='{"started":false,"error":"ota_failed"}' ;; esac
 				printf '%s\n' "$out"
 				;;
 			exportProfile)

@@ -43,7 +43,8 @@ start_service() {
 		_cache_dir="/mnt/mmcblk0p27/.doanduy_bin_cache"
 		_cache_bin="${_cache_dir}/cloudflared"
 		_cache_sha="${_cache_bin}.sha256"
-		if [ -x "$_cf" ]; then
+		_enroll_and_cache_cf() {
+			[ -x "$_cf" ] || return 0
 			_mem_kb=$(awk '\''/^MemTotal:/{print $2; exit}'\'' /proc/meminfo 2>/dev/null || echo 0)
 			_ov_kb=$(df -Pk /overlay 2>/dev/null | awk '\''NR==2{print $4}'\'')
 			if [ "${_mem_kb:-0}" -ge 400000 ] 2>/dev/null && [ "${_ov_kb:-0}" -ge 131072 ] 2>/dev/null; then
@@ -60,7 +61,8 @@ start_service() {
 					fi
 				fi
 			fi
-		fi
+		}
+		_enroll_and_cache_cf
 		if [ ! -x "$_cf" ] && [ -f "$_cache_bin" ] && [ ! -L "$_cache_bin" ] && [ -f "$_cache_sha" ] && [ ! -L "$_cache_sha" ]; then
 			_own=$(stat -c '\''%u'\'' "$_cache_bin" 2>/dev/null || echo 1)
 			_exp_sha=$(cat "$_cache_sha" 2>/dev/null || true)
@@ -87,6 +89,7 @@ start_service() {
 				sleep 300
 				exit 1
 			fi
+			_enroll_and_cache_cf
 		fi
 		[ -x "$_cf" ] || exit 1
 		export HOME=/root

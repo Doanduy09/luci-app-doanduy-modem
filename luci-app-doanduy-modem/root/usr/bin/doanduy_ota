@@ -1688,8 +1688,13 @@ cmd_upgrade_rom() {
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ] && [ -x /usr/bin/doanduy_profile_backup ]; then
 		/usr/bin/doanduy_profile_backup auto_tg >/dev/null 2>&1 || true
 	fi
-	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ] && [ -r /etc/dropbear/duytv_tunnel_id ] && [ -x /usr/bin/cloudflared ] && [ "${MEM_AVAIL_KB:-0}" -ge 131072 ] && [ "${TMP_FREE_KB:-0}" -ge 65536 ]; then
-		grep -Fxq '/usr/bin/cloudflared' /etc/sysupgrade.conf 2>/dev/null || printf '/usr/bin/cloudflared\n' >> /etc/sysupgrade.conf
+	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ] && [ -r /etc/dropbear/duytv_tunnel_id ] && [ -x /usr/bin/cloudflared ]; then
+		_cf_mem_kb=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+		_cf_tmp_kb=$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4}')
+		_cf_ov_kb=$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')
+		if [ "${_cf_mem_kb:-0}" -ge 131072 ] 2>/dev/null && [ "${_cf_tmp_kb:-0}" -ge 65536 ] 2>/dev/null && [ "${_cf_ov_kb:-0}" -ge 131072 ] 2>/dev/null; then
+			grep -Fxq '/usr/bin/cloudflared' /etc/sysupgrade.conf 2>/dev/null || printf '/usr/bin/cloudflared\n' >> /etc/sysupgrade.conf
+		fi
 	fi
 	guard_procd_init_locks
 	send_tg_note "🔄 <b>[OTA ROM Đang Nạp]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã xác thực SHA-256 + sysupgrade -T -> bắt đầu cập nhật ROM <code>${new_v}</code> (giữ nguyên 5G/Mesh)."
