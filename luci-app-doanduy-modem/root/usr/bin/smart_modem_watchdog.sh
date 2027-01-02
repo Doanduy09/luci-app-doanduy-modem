@@ -350,7 +350,7 @@ wd_morning_5g_recovery_tick() {
         _iface=$(wd_read_meta_kv "$_meta" META_IFACE); [ -n "$_iface" ] || _iface="duydoan_5g"
         # Skip & clear stale cache when interface is stashed or marked NO_SIM
         if [ "$(uci -q get "doanduy_5g_stash.${_iface}" 2>/dev/null || true)" = "stash" ] || [ -f "${WD_RUN_DIR}/sim_absent_${_iface}" ]; then
-            rm -f /tmp/duydoan5g_signal_cache_json "/tmp/duydoan5g_signal_cache_${_iface}.json" 2>/dev/null || true
+            rm -f /tmp/duydoan5g_signal_cache_json "/tmp/duydoan5g_signal_cache_${_iface}.json" "/tmp/duydoan5g_signal_cache_${_iface}"_* /tmp/duydoan5g_rf_status.cache 2>/dev/null || true
             logger -t doanduy-5g-am "morning_5g_check slot=${_slot} iface=${_iface} status=skip_no_sim_or_stashed"
             exit 0
         fi

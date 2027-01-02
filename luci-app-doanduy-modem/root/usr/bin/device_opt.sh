@@ -1308,6 +1308,15 @@ cmd_doctor() {
 		_add_b=$(jsonfilter -i "${_r}/tmp/auto_mesh_status.json" -e '@.role' 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
 		[ -n "$_add_b" ] && _mesh_role="$_add_b"
 	fi
+	if [ "$_mesh_role" = "standalone" ]; then
+		_add_b=$(uci -c "${_r}/etc/config" -q get doanduy_mesh.settings.role 2>/dev/null | tr -cd 'a-zA-Z0-9_-' || true)
+		case "$_add_b" in
+			controller|node) _mesh_role="$_add_b" ;;
+		esac
+		[ "$_mesh_role" = "standalone" ] && [ -e "${_r}/sys/class/net/dd_l2_tun" ] && _mesh_role="node"
+	fi
+	local _rf_now_s=0 _rf_mt=""
+	[ -z "$_r" ] && _rf_now_s=$(date +%s 2>/dev/null || echo 0)
 	for _rf_cache in "${_r}/tmp/duydoan5g_signal_cache_json" "${_r}"/tmp/duydoan5g_signal_cache_* "${_r}/tmp/duydoan5g_rf_status.cache"; do
 		[ -f "$_rf_cache" ] && [ ! -L "$_rf_cache" ] && [ -r "$_rf_cache" ] || continue
 		if [ -z "$_r" ] && command -v stat >/dev/null 2>&1; then
@@ -1322,6 +1331,11 @@ cmd_doctor() {
 					[ "$_rf_sz" -le 16384 ] 2>/dev/null || continue
 					;;
 				*) continue ;;
+			esac
+			_rf_mt=$(stat -c '%Y' "$_rf_cache" 2>/dev/null || echo "")
+			case "$_rf_mt" in
+				''|*[!0-9]*) continue ;;
+				*) [ "${_rf_now_s:-0}" -gt 0 ] && [ $(( _rf_now_s - _rf_mt )) -gt 900 ] && continue ;;
 			esac
 		fi
 		_rf_val=$(awk '

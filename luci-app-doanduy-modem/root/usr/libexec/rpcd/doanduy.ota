@@ -131,6 +131,10 @@ case "$1" in
 				;;
 			upgradeRom)
 				input=$(cat 2>/dev/null || true)
+				pf=$(printf '%s\n' "${input:-}" | _ota_json_get preflight_only || echo false)
+				case "$(printf '%s' "$pf" | tr 'A-Z' 'a-z')" in
+					1|true|yes|on) exec "$OTA_BIN" preflight_rom ;;
+				esac
 				f=$(printf '%s\n' "${input:-}" | _ota_json_get force || echo false)
 				out=$("$OTA_BIN" upgrade_rom --bg $([ "$f" = "true" ] && echo --force) 2>/dev/null) || true
 				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
