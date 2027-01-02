@@ -38,11 +38,12 @@ function withTimeout(promise, ms, fallback) {
     });
 }
 
-function loadCapModule(modName) {
+function loadCapModule(modName, exportName) {
+    var reqFn = exportName || 'renderPane';
     return Promise.resolve().then(function() {
         return L.require(modName);
     }).then(function(mod) {
-        if (!mod || typeof mod.renderPane !== 'function') {
+        if (!mod || typeof mod[reqFn] !== 'function') {
             return { _mod_error: 'Invalid module export: ' + modName };
         }
         return mod;
@@ -86,7 +87,7 @@ return view.extend({
             return Promise.all([
                 Promise.resolve(mods),
                 hasSms ? withTimeout(callSMSInfo(), 8500, {}) : Promise.resolve({}),
-                hasSms ? withTimeout(callGetPorts(), 8500, {}) : Promise.resolve({}),
+                (hasSms || hasRf) ? withTimeout(callGetPorts(), 8500, {}) : Promise.resolve({}),
                 simOk  ? withTimeout(callSimGetState(), 6500, {}) : Promise.resolve({}),
                 loadCapModule('doanduy.tab_mesh'),
                 loadCapModule('doanduy.tab_ota'),
@@ -95,7 +96,8 @@ return view.extend({
                 hasRf          ? loadCapModule('doanduy.tab_modem')     : Promise.resolve(null),
                 mods.sentinel  ? loadCapModule('doanduy.tab_sentinel')  : Promise.resolve(null),
                 mods.smarthome ? loadCapModule('doanduy.smarthome')     : Promise.resolve(null),
-                Promise.resolve(hasCaps ? String(caps.wwan_manager || 'none') : 'duydoan5g')
+                Promise.resolve(hasCaps ? String(caps.wwan_manager || 'none') : 'duydoan5g'),
+                loadCapModule('doanduy.card_shield_opt', 'renderCard')
             ]);
         });
     },
@@ -115,6 +117,7 @@ return view.extend({
         var _tabSentinel   = isLegacyData ? (typeof tabSentinel !== 'undefined' ? tabSentinel : null) : data[9];
         var _smarthome     = isLegacyData ? (typeof smarthome !== 'undefined' ? smarthome : null) : data[10];
         var wwanManager    = isLegacyData ? 'duydoan5g' : (data[11] || 'none');
+        var _cardShieldOpt = (isLegacyData || data.length < 13) ? (typeof cardShieldOpt !== 'undefined' ? cardShieldOpt : null) : data[12];
         var hasSms         = !!mods.sms;
         var hasRf          = !!mods.rf;
         var hasModemTab    = hasSms || hasRf;
@@ -187,6 +190,7 @@ return view.extend({
 
         var sharedCtx = {
             capabilities: mods,
+            cardShieldOpt: (_cardShieldOpt && !_cardShieldOpt._mod_error) ? _cardShieldOpt : null,
             wwanManager: wwanManager,
             smsRes: smsRes,
             portsData: portsData,
@@ -341,6 +345,13 @@ return view.extend({
         tabPanes.mesh = _tabMesh
             ? safeRenderPane('Auto-Mesh Đa Chip', _tabMesh, true)
             : renderModuleErrorPane('Auto-Mesh Đa Chip', { _mod_error: 'Missing tabMesh' });
+        if (!mods.mwan && _cardShieldOpt && !_cardShieldOpt._mod_error && tabPanes.mesh && typeof tabPanes.mesh.appendChild === 'function') {
+            var shieldOptCard = _cardShieldOpt.renderCard({
+                hasAdshield: !!mods.adshield,
+                hasMwan: false
+            });
+            if (shieldOptCard) tabPanes.mesh.appendChild(shieldOptCard);
+        }
 
         if (mods.sentinel && _tabSentinel) {
             tabButtons.push({ id: 'tab-btn-sentinel', key: 'sentinel', icon: '🤖', title: 'Telegram, AI & Từ Xa' });

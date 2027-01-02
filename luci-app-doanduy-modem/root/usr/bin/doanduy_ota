@@ -44,6 +44,7 @@ read_rom_stamp() {
 	OTA_VERSION=""
 	OTA_BUILD_DATE=""
 	OTA_REPO="Doanduy09/Duydoan-IPQ-MDT"
+	OTA_CUSTOM_PROFILE="0"
 	if [ -n "$sf" ]; then
 		while IFS='=' read -r k v; do
 			k=$(printf '%s' "$k" | tr -d ' \r\t')
@@ -57,8 +58,14 @@ read_rom_stamp() {
 				OTA_VERSION) OTA_VERSION="$v" ;;
 				OTA_BUILD_DATE) OTA_BUILD_DATE="$v" ;;
 				OTA_REPO) [ -n "$v" ] && OTA_REPO="$v" ;;
+				OTA_CUSTOM_PROFILE) OTA_CUSTOM_PROFILE="$v" ;;
 			esac
 		done < "$sf"
+	fi
+	if [ "$OTA_CUSTOM_PROFILE" != "1" ] && [ -r "${DOANDUY_OTA_ETC_STAMP:-/etc/doanduy_ota}" ]; then
+		local _etc_cp=""
+		_etc_cp=$(sed -n 's/^OTA_CUSTOM_PROFILE=//p' "${DOANDUY_OTA_ETC_STAMP:-/etc/doanduy_ota}" 2>/dev/null | tail -n 1 | sed "s/^[\"']//; s/[\"']$//" | tr -d ' \r\t')
+		[ "$_etc_cp" = "1" ] && OTA_CUSTOM_PROFILE="1"
 	fi
 	BOARD_NAME=$(cat "${DOANDUY_BOARD_NAME_FILE:-/tmp/sysinfo/board_name}" 2>/dev/null | tr -d '\r\n')
 	[ -n "$BOARD_NAME" ] || BOARD_NAME=$(ubus call system board 2>/dev/null | jsonfilter -e '@.board_name' 2>/dev/null || true)
@@ -229,9 +236,8 @@ detect_app_info() {
 	if [ -n "${DOANDUY_OTA_TEST_INSTALLED_PKGS:-}" ]; then
 		INSTALLED_DOANDUY_PKGS="$DOANDUY_OTA_TEST_INSTALLED_PKGS"
 		case " $INSTALLED_DOANDUY_PKGS " in
+			*" luci-app-doanduy-mesh "*|*" doanduy-modem-common "*|*" luci-app-doanduy-dialer "*|*" luci-app-doanduy-sms "*|*" luci-app-doanduy-rf "*|*" luci-app-doanduy-mwan "*|*" luci-app-doanduy-adshield "*|*" luci-app-doanduy-smarthome "*|*" luci-app-doanduy-sentinel "*) OTA_PROFILE_MODE="modular" ;;
 			*" luci-app-doanduy-modem "*) OTA_PROFILE_MODE="full" ;;
-			*" luci-app-doanduy-mesh "*) OTA_PROFILE_MODE="modular" ;;
-			*" doanduy-modem-common "*|*" luci-app-doanduy-dialer "*|*" luci-app-doanduy-sms "*|*" luci-app-doanduy-rf "*|*" luci-app-doanduy-mwan "*|*" luci-app-doanduy-adshield "*|*" luci-app-doanduy-smarthome "*|*" luci-app-doanduy-sentinel "*) OTA_PROFILE_MODE="modular" ;;
 		esac
 	fi
 	if [ -n "${DOANDUY_OTA_TEST_APP_VER:-}" ]; then
@@ -243,77 +249,82 @@ detect_app_info() {
 		elif [ -e "$_adb" ] || [ -L "$_adb" ]; then
 			PKG_DB_ERROR=1
 		fi
-		if _apk_out=$(apk list -I luci-app-doanduy-modem 2>/dev/null); then
-			APP_VERSION=$(printf '%s\n' "$_apk_out" | sed -n 's/^luci-app-doanduy-modem-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
+		# Check modular packages FIRST so 9+1 metapackage routers stay on modular OTA.
+		if _apk_out=$(apk list -I luci-app-doanduy-mesh 2>/dev/null); then
+			APP_VERSION=$(printf '%s\n' "$_apk_out" | sed -n 's/^luci-app-doanduy-mesh-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
 		else
 			_apk_q_err=1
 		fi
 		if [ -z "$APP_VERSION" ]; then
 			if [ "$_adb_ok" -eq 1 ]; then
-				APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:luci-app-doanduy-modem$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+				APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:luci-app-doanduy-mesh$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
 			elif [ "$_apk_q_err" -eq 1 ]; then
 				PKG_DB_ERROR=1
 			fi
 		fi
 		if [ -n "$APP_VERSION" ]; then
-			OTA_PROFILE_MODE="full"
-			[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="luci-app-doanduy-modem"
-		else
-			_apk_q_err=0
-			if _apk_out=$(apk list -I luci-app-doanduy-mesh 2>/dev/null); then
-				APP_VERSION=$(printf '%s\n' "$_apk_out" | sed -n 's/^luci-app-doanduy-mesh-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
-			else
-				_apk_q_err=1
-			fi
-			if [ -z "$APP_VERSION" ]; then
+			OTA_PROFILE_MODE="modular"
+			if [ -z "$INSTALLED_DOANDUY_PKGS" ]; then
 				if [ "$_adb_ok" -eq 1 ]; then
-					APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:luci-app-doanduy-mesh$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
-				elif [ "$_apk_q_err" -eq 1 ]; then
+					INSTALLED_DOANDUY_PKGS=$(awk 'BEGIN{s=""} {sub(/\r$/,"",$0)} /^P:(doanduy-modem-common|luci-app-doanduy-(mesh|dialer|sms|rf|mwan|adshield|smarthome|sentinel))$/{p=substr($0,3); s=s (s!=""?" ":"") p} END{if(s!="") print s}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+				else
 					PKG_DB_ERROR=1
 				fi
 			fi
-			if [ -n "$APP_VERSION" ]; then
+		else
+			local _apk_mod_pkgs=""
+			if [ "$_adb_ok" -eq 1 ]; then
+				_apk_mod_pkgs=$(awk 'BEGIN{s=""} {sub(/\r$/,"",$0)} /^P:(doanduy-modem-common|luci-app-doanduy-(mesh|dialer|sms|rf|mwan|adshield|smarthome|sentinel))$/{p=substr($0,3); s=s (s!=""?" ":"") p} END{if(s!="") print s}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+			fi
+			if [ -n "$_apk_mod_pkgs" ]; then
 				OTA_PROFILE_MODE="modular"
-				if [ -z "$INSTALLED_DOANDUY_PKGS" ]; then
+				[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="$_apk_mod_pkgs"
+				APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:doanduy-modem-common$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+			else
+				_apk_q_err=0
+				if _apk_out=$(apk list -I luci-app-doanduy-modem 2>/dev/null); then
+					APP_VERSION=$(printf '%s\n' "$_apk_out" | sed -n 's/^luci-app-doanduy-modem-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
+				else
+					_apk_q_err=1
+				fi
+				if [ -z "$APP_VERSION" ]; then
 					if [ "$_adb_ok" -eq 1 ]; then
-						INSTALLED_DOANDUY_PKGS=$(awk 'BEGIN{s=""} {sub(/\r$/,"",$0)} /^P:(doanduy-modem-common|luci-app-doanduy-(mesh|dialer|sms|rf|mwan|adshield|smarthome|sentinel))$/{p=substr($0,3); s=s (s!=""?" ":"") p} END{if(s!="") print s}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
-					else
+						APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:luci-app-doanduy-modem$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+					elif [ "$_apk_q_err" -eq 1 ]; then
 						PKG_DB_ERROR=1
 					fi
 				fi
-			elif [ "$_adb_ok" -eq 1 ]; then
-				_apk_mod_pkgs=$(awk 'BEGIN{s=""} {sub(/\r$/,"",$0)} /^P:(doanduy-modem-common|luci-app-doanduy-(mesh|dialer|sms|rf|mwan|adshield|smarthome|sentinel))$/{p=substr($0,3); s=s (s!=""?" ":"") p} END{if(s!="") print s}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
-				if [ -n "$_apk_mod_pkgs" ]; then
-					OTA_PROFILE_MODE="modular"
-					[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="$_apk_mod_pkgs"
-					APP_VERSION=$(awk 'BEGIN{p=0} {sub(/\r$/,"",$0)} /^P:doanduy-modem-common$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3); exit}' "$_adb" 2>/dev/null) || PKG_DB_ERROR=1
+				if [ -n "$APP_VERSION" ]; then
+					OTA_PROFILE_MODE="full"
+					[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="luci-app-doanduy-modem"
 				fi
 			fi
 		fi
 	elif [ "$PKG_MGR" = "opkg" ]; then
 		local _pv=""
-		APP_VERSION=$(_opkg_installed_ver luci-app-doanduy-modem) || { PKG_DB_ERROR=1; APP_VERSION=""; }
+		# Check modular packages FIRST so 9+1 metapackage routers stay on modular OTA.
+		APP_VERSION=$(_opkg_installed_ver luci-app-doanduy-mesh) || { PKG_DB_ERROR=1; APP_VERSION=""; }
 		if [ -n "$APP_VERSION" ]; then
-			OTA_PROFILE_MODE="full"
-			[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="luci-app-doanduy-modem"
+			OTA_PROFILE_MODE="modular"
+			for _mp in doanduy-modem-common luci-app-doanduy-mesh luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel; do
+				_pv=""
+				_pv=$(_opkg_installed_ver "$_mp") || { PKG_DB_ERROR=1; _pv=""; }
+				[ -n "$_pv" ] && INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_mp}"
+			done
 		else
-			APP_VERSION=$(_opkg_installed_ver luci-app-doanduy-mesh) || { PKG_DB_ERROR=1; APP_VERSION=""; }
-			if [ -n "$APP_VERSION" ]; then
+			for _mp in doanduy-modem-common luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel; do
+				_pv=""
+				_pv=$(_opkg_installed_ver "$_mp") || { PKG_DB_ERROR=1; _pv=""; }
+				[ -n "$_pv" ] && INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_mp}"
+			done
+			if [ -n "$INSTALLED_DOANDUY_PKGS" ]; then
 				OTA_PROFILE_MODE="modular"
-				for _mp in doanduy-modem-common luci-app-doanduy-mesh luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel; do
-					_pv=""
-					_pv=$(_opkg_installed_ver "$_mp") || { PKG_DB_ERROR=1; _pv=""; }
-					[ -n "$_pv" ] && INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_mp}"
-				done
+				APP_VERSION=$(_opkg_installed_ver doanduy-modem-common) || { PKG_DB_ERROR=1; APP_VERSION=""; }
 			else
-				for _mp in doanduy-modem-common luci-app-doanduy-dialer luci-app-doanduy-sms luci-app-doanduy-rf luci-app-doanduy-mwan luci-app-doanduy-adshield luci-app-doanduy-smarthome luci-app-doanduy-sentinel; do
-					_pv=""
-					_pv=$(_opkg_installed_ver "$_mp") || { PKG_DB_ERROR=1; _pv=""; }
-					[ -n "$_pv" ] && INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_mp}"
-				done
-				if [ -n "$INSTALLED_DOANDUY_PKGS" ]; then
-					OTA_PROFILE_MODE="modular"
-					APP_VERSION=$(_opkg_installed_ver doanduy-modem-common) || { PKG_DB_ERROR=1; APP_VERSION=""; }
+				APP_VERSION=$(_opkg_installed_ver luci-app-doanduy-modem) || { PKG_DB_ERROR=1; APP_VERSION=""; }
+				if [ -n "$APP_VERSION" ]; then
+					OTA_PROFILE_MODE="full"
+					[ -n "$INSTALLED_DOANDUY_PKGS" ] || INSTALLED_DOANDUY_PKGS="luci-app-doanduy-modem"
 				fi
 			fi
 		fi
@@ -401,6 +412,14 @@ _read_incomp_marker() {
 	_INCOMP_PKGS="${_parsed#*|}"
 	[ -n "$_INCOMP_VER" ] || return 2
 	return 0
+}
+
+_ver_eq() {
+	[ -n "$1" ] && [ -n "$2" ] || return 1
+	local _a _b
+	_a=$(printf '%s' "$1" | sed 's/-[rR]\([0-9][0-9]*\)$/-\1/')
+	_b=$(printf '%s' "$2" | sed 's/-[rR]\([0-9][0-9]*\)$/-\1/')
+	[ "$_a" = "$_b" ]
 }
 
 norm_ver_tuple() {
@@ -886,6 +905,11 @@ PYLUA
 		rom_pub=$(jsonfilter -i "$rom_tmp" -e '@.published_at' 2>/dev/null || true)
 		rom_changelog=$(_extract_changelog_json "$rom_tmp")
 	fi
+	if [ "${OTA_CUSTOM_PROFILE:-0}" = "1" ]; then
+		rom_can_auto=0
+		rom_new=0
+		rom_block="ROM tùy biến Modular/LuCI-Builder — cập nhật App tự động qua kênh Modular, build lại ROM qua LuCI Builder khi cần đổi kernel"
+	fi
 	rm -f "$rom_tmp"
 
 	local sdir="" stmp=""
@@ -1074,12 +1098,18 @@ cmd_upgrade_app() {
 		elif [ "$_rc_inc" -eq 0 ]; then
 			_incomp_ver="$_INCOMP_VER"
 			_unresolved_pkgs="$_INCOMP_PKGS"
-			for _m_pkg in doanduy-modem-common luci-app-doanduy-mesh; do
-				case " ${INSTALLED_DOANDUY_PKGS} " in
-					*" ${_m_pkg} "*) ;;
-					*) INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }${_m_pkg}" ;;
-				esac
-			done
+			case " ${INSTALLED_DOANDUY_PKGS} " in
+				*" luci-app-doanduy-mesh "*) ;;
+				*) INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }luci-app-doanduy-mesh" ;;
+			esac
+			case " ${INSTALLED_DOANDUY_PKGS} ${_unresolved_pkgs} " in
+				*" luci-app-doanduy-dialer "*|*" luci-app-doanduy-sms "*|*" luci-app-doanduy-rf "*)
+					case " ${INSTALLED_DOANDUY_PKGS} " in
+						*" doanduy-modem-common "*) ;;
+						*) INSTALLED_DOANDUY_PKGS="${INSTALLED_DOANDUY_PKGS}${INSTALLED_DOANDUY_PKGS:+ }doanduy-modem-common" ;;
+					esac
+					;;
+			esac
 		fi
 		case " ${INSTALLED_DOANDUY_PKGS} " in
 			*" luci-app-doanduy-mesh "*) ;;
@@ -1146,10 +1176,8 @@ cmd_upgrade_app() {
 		for _m_pkg in $_m_ord; do
 			case " ${INSTALLED_DOANDUY_PKGS} " in *" ${_m_pkg} "*) ;; *) continue ;; esac
 			if [ "$force" -ne 1 ] && _opkg_is_pkg_held "$_m_pkg"; then
-				case " ${_m_unresolved} " in
-					*" ${_m_pkg} "*) ;;
-					*) _m_held_cnt=$((_m_held_cnt + 1)); continue ;;
-				esac
+				_m_held_cnt=$((_m_held_cnt + 1))
+				continue
 			fi
 			local _m_file_raw=""
 			_m_file_raw=$(jsonfilter -i "$_m_tmp" -e "@.packages['${_m_pkg}'].${_m_fmt}.file" 2>/dev/null || true)
@@ -1253,7 +1281,7 @@ cmd_upgrade_app() {
 				echo "{\"ok\":false,\"error\":\"pkg_db_probe_failed\",\"package\":\"${_m_pkg}\"}"
 				return 1
 			fi
-			if [ "$_got_pver" != "$_m_ver" ]; then
+			if ! _ver_eq "$_got_pver" "$_m_ver"; then
 				rm -f $_m_dl_list
 				rm -rf "$_m_stage_dir"
 				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Phiên bản gói ${_m_pkg} sau cài (${_got_pver:-none}) lệch mục tiêu (${_m_ver})!" "app" 0
@@ -1293,7 +1321,7 @@ cmd_upgrade_app() {
 				echo "{\"ok\":false,\"error\":\"pkg_db_probe_failed\",\"package\":\"${_m_pkg}\"}"
 				return 1
 			fi
-			if [ "$_got_pver" != "$_m_ver" ]; then
+			if ! _ver_eq "$_got_pver" "$_m_ver"; then
 				rm -f $_m_dl_list
 				rm -rf "$_m_stage_dir"
 				[ "$rom_pre" -eq 1 ] || set_job_state "error" "Gói ${_m_pkg} chưa đạt phiên bản mục tiêu (${_got_pver:-none} != ${_m_ver})!" "app" 0
@@ -1367,7 +1395,7 @@ cmd_upgrade_app() {
 	rm -f "$tmp_pkg" /tmp/doanduy_ota_install.log /etc/config/doanduy_mwan.apk-new /etc/config/doanduy_ota.apk-new /etc/config/doanduy_mesh.apk-new /etc/config/doanduy_access.apk-new /etc/config/doanduy_mwan-opkg /etc/config/doanduy_ota-opkg /etc/config/doanduy_mesh-opkg /etc/config/doanduy_access-opkg 2>/dev/null || true
 	if [ "${DOANDUY_OTA_TEST_SKIP_VERIFY:-0}" != "1" ]; then
 		detect_app_info
-		if [ "$APP_VERSION" != "$new_v" ]; then
+		if ! _ver_eq "$APP_VERSION" "$new_v"; then
 			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Xác minh phiên bản sau cài thất bại (thực tế: ${APP_VERSION:-unknown}, kỳ vọng: ${new_v})!" "app" 0
 			[ "$lock_held" -eq 1 ] || release_lock
 			echo "{\"ok\":false,\"error\":\"version_mismatch\",\"expected\":\"$new_v\",\"actual\":\"${APP_VERSION:-unknown}\"}"
@@ -1459,11 +1487,12 @@ guard_procd_init_locks() {
 }
 
 cmd_upgrade_rom() {
-	local bg=0 force=0 is_auto=0 skip_app_pre=0 lock_held=0
+	local bg=0 force=0 force_stock_rom=0 is_auto=0 skip_app_pre=0 lock_held=0
 	for a in "$@"; do
 		case "$a" in
 			--bg) bg=1 ;;
 			--force) force=1 ;;
+			--force-stock-rom) force_stock_rom=1 ;;
 			--auto) is_auto=1 ;;
 			--skip-app-pre) skip_app_pre=1 ;;
 			--lock-held) lock_held=1 ;;
@@ -1475,7 +1504,7 @@ cmd_upgrade_rom() {
 			return 1
 		fi
 		set_job_state "starting" "Đang khởi chạy kiểm tra & nạp ROM..." "rom" 5
-		( "$OTA_BIN" upgrade_rom $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_rom.log 2>&1 6>&- 7>&- 8>&- 1000>&- & )
+		( "$OTA_BIN" upgrade_rom $([ "$force" -eq 1 ] && echo --force) $([ "$force_stock_rom" -eq 1 ] && echo --force-stock-rom) $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_rom.log 2>&1 6>&- 7>&- 8>&- 1000>&- & )
 		echo '{"started":true,"channel":"rom"}'
 		return 0
 	fi
@@ -1488,6 +1517,14 @@ cmd_upgrade_rom() {
 	else
 		LOCK_OWNED=1
 		trap 'release_lock' EXIT INT TERM
+	fi
+
+	read_rom_stamp
+	if [ "${OTA_CUSTOM_PROFILE:-0}" = "1" ] && [ "$force_stock_rom" -ne 1 ]; then
+		set_job_state "error" "ROM tùy biến Modular/LuCI-Builder — từ chối ghi đè bằng ROM stock (dùng --force-stock-rom nếu chắc chắn)." "rom" 0
+		release_lock
+		echo '{"ok":false,"error":"custom_rom_protected"}'
+		return 1
 	fi
 
 	set_job_state "checking" "Đang đối chiếu tem ROM (/rom/etc/doanduy_ota) & board..." "rom" 10
@@ -1541,7 +1578,7 @@ cmd_upgrade_rom() {
 		if [ -x "$OTA_BIN" ] && [ -z "${DOANDUY_OTA_NO_EXEC:-}" ]; then
 			trap - EXIT INT TERM
 			LOCK_OWNED=0
-			exec "$OTA_BIN" upgrade_rom --skip-app-pre --lock-held $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto)
+			exec "$OTA_BIN" upgrade_rom --skip-app-pre --lock-held $([ "$force" -eq 1 ] && echo --force) $([ "$force_stock_rom" -eq 1 ] && echo --force-stock-rom) $([ "$is_auto" -eq 1 ] && echo --auto)
 		fi
 	fi
 

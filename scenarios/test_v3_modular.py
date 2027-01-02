@@ -13,9 +13,11 @@ Covers:
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -45,7 +47,54 @@ def test_split_and_stage():
     mf = json.loads((WORK / "pkgs/modular_manifest.json").read_text(encoding="utf-8"))
     assert len(mf["packages"]) == 9, f"Expected 9 modular pkgs, got {len(mf['packages'])}"
     assert (WORK / "pkgs/luci-app-doanduy-modem-meta_3.0.0-1_all.ipk").is_file()
-    print("PASS [1/6] verify_module_split + build 9 modular .ipk + meta")
+    # Verify IPK control Version matches APK/manifest (<ver>-r<rel>) and offline-incompatible deps are stripped
+    with tarfile.open(WORK / "pkgs/luci-app-doanduy-mesh_3.0.0-1_all.ipk", "r:gz") as tf:
+        ctrl_tgz = tf.extractfile("./control.tar.gz")
+        with tarfile.open(fileobj=ctrl_tgz, mode="r:gz") as ctf:
+            ctrl_txt = ctf.extractfile("./control").read().decode("utf-8")
+            assert "Version: 3.0.0-r1" in ctrl_txt, ctrl_txt
+            for bad_dep in ("coreutils-stty", "ip-bridge", "iputils-arping", "kmod-nft-bridge"):
+                assert bad_dep not in ctrl_txt, f"Offline-incompatible dep {bad_dep} leaked into mesh IPK!"
+    # Verify luci.sms-status ACL granted to BOTH sms and rf, and binary lives in common
+    assert (WORK / "build/stage/doanduy-modem-common/usr/libexec/rpcd/luci.sms-status").is_file()
+    assert not (WORK / "build/stage/luci-app-doanduy-sms/usr/libexec/rpcd/luci.sms-status").exists()
+    sms_acl = json.loads((WORK / "build/stage/luci-app-doanduy-sms/usr/share/rpcd/acl.d/luci-app-doanduy-sms.json").read_text(encoding="utf-8"))
+    rf_acl = json.loads((WORK / "build/stage/luci-app-doanduy-rf/usr/share/rpcd/acl.d/luci-app-doanduy-rf.json").read_text(encoding="utf-8"))
+    assert "luci.sms-status" in sms_acl["luci-app-doanduy-sms"]["read"]["ubus"]
+    assert "luci.sms-status" in rf_acl["luci-app-doanduy-rf"]["read"]["ubus"]
+    print("PASS [1/7] verify_module_split + build 9 modular .ipk + meta + ACL/IPK version parity")
+
+
+def test_makefile_9plus1_parity():
+    spec = json.loads((ROOT / "scenarios/package_modules.json").read_text(encoding="utf-8"))
+    modules = spec["modules"]
+    mk = (ROOT / "luci-app-doanduy-modem/Makefile").read_text(encoding="utf-8")
+    assert "PKG_RELEASE:=3" in mk, "Expected PKG_RELEASE:=3 in Makefile"
+    assert "ifeq ($(DOANDUY_MONOLITH_BUILD),1)" in mk, "Missing DOANDUY_MONOLITH_BUILD guard"
+    else_branch = mk.split("ifeq ($(DOANDUY_MONOLITH_BUILD),1)", 1)[1].split("\nelse\n", 1)[1]
+    assert "include $(INCLUDE_DIR)/package.mk" in else_branch
+    assert "luci.mk" not in else_branch
+    expected_pkgs = list(modules.keys()) + [spec["meta_package"]]
+    for pkg in expected_pkgs:
+        assert f"define Package/{pkg}\n" in else_branch, f"Missing Package/{pkg} in Makefile"
+        assert f"$(eval $(call BuildPackage,{pkg}))" in else_branch, f"Missing BuildPackage,{pkg}"
+    for pkg, info in modules.items():
+        m_cf = re.search(rf"define Package/{re.escape(pkg)}/conffiles\n(.*?)^endef", else_branch, re.M | re.S)
+        mk_cfs = [ln.strip() for ln in m_cf.group(1).splitlines() if ln.strip()] if m_cf else []
+        assert mk_cfs == list(info.get("conffiles") or []), f"Conffiles mismatch for {pkg}: {mk_cfs}"
+    # Metapackage must depend on all 9 modular pkgs and have NO Conflicts
+    m_meta = re.search(r"define Package/luci-app-doanduy-modem\n(.*?)^endef", else_branch, re.M | re.S)
+    assert m_meta, "Missing metapackage block"
+    meta_txt = m_meta.group(1)
+    assert "Conflicts" not in meta_txt and "@!PACKAGE_" not in meta_txt
+    for pkg in modules:
+        assert f"+{pkg}" in meta_txt, f"Metapackage missing +{pkg}"
+    # RF-only capability check: sms must be false when doanduy.sim absent (even with luci.sms-status present)
+    rf_only = WORK / "rootfs_rf_only"
+    assemble_rootfs(["luci-app-doanduy-mesh", "doanduy-modem-common", "luci-app-doanduy-rf"], rf_only)
+    out_rf = json.loads(run(["sh", str(ROOT / "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota"), "call", "capabilities"], env={**os.environ, "DOANDUY_CAP_ROOT": str(rf_only)}).stdout)
+    assert out_rf["modules"]["rf"] is True and out_rf["modules"]["sms"] is False and out_rf["sim_rpc"] is False, out_rf
+    print("PASS [7/7] Makefile 9+1 parity + RF-only capabilities (sms=false)")
 
 
 def assemble_rootfs(pkg_names, dest: Path):
@@ -151,7 +200,7 @@ function runScenario(caps, failMods = []) {
       require(name) {
         requiredMods.push(name);
         if (failMods.includes(name)) return Promise.reject(new Error("syntax boom"));
-        return Promise.resolve({ renderPane: () => makeEl("div", { id: "pane-" + name }) });
+        return Promise.resolve({ renderPane: () => makeEl("div", { id: "pane-" + name }), renderCard: () => makeEl("div", { id: "card-" + name }) });
       },
     },
     view: { extend(def) { viewDef = def; return def; } },
@@ -172,7 +221,7 @@ function runScenario(caps, failMods = []) {
   // Case B: Mesh-only -> NO SMS/SIM/RF RPCs, NO optional JS requires!
   const b = await runScenario({ modules: { mesh: true, ota: true, mwan: false, dialer: false, sms: false, rf: false, adshield: false, smarthome: false, sentinel: false }, wwan_manager: "none", sim_rpc: false });
   assert.deepEqual(b.tabIds, ["tab-btn-mesh", "tab-btn-ota"]);
-  assert.deepEqual(b.requiredMods, ["doanduy.tab_mesh", "doanduy.tab_ota"]);
+  assert.deepEqual(b.requiredMods, ["doanduy.tab_mesh", "doanduy.tab_ota", "doanduy.card_shield_opt"]);
   assert.deepEqual(b.rpcCalls, ["doanduy.ota.capabilities"]);
 
   // Case C: Mesh + MWAN + AdShield
@@ -286,6 +335,7 @@ def test_jdc_image_modular():
 
 if __name__ == "__main__":
     test_split_and_stage()
+    test_makefile_9plus1_parity()
     test_capabilities_matrix()
     test_control_js_headless()
     test_prerm_module_isolation()

@@ -1417,6 +1417,27 @@ EOF_CLEANUP
 	return 0
 }
 
+_dd_clear_morning_5g_cron() {
+	local _cf="/etc/crontabs/root" _lk="/var/lock/doanduy_cron.lock" _tmp="" _chg=0
+	[ -f "$_cf" ] || return 0
+	mkdir -p "$(dirname "$_lk")" 2>/dev/null || true
+	(
+		if command -v flock >/dev/null 2>&1; then
+			{ command exec 6>>"$_lk"; } 2>/dev/null || exit 0
+			flock -x -w 5 6 2>/dev/null || exit 0
+		fi
+		grep -qF "# DOANDUY_5G_AM" "$_cf" 2>/dev/null || exit 0
+		_tmp="${_cf}.tmp.$$"
+		grep -vF "# DOANDUY_5G_AM" "$_cf" > "$_tmp" 2>/dev/null || true
+		chmod 600 "$_tmp" 2>/dev/null || true
+		mv -f "$_tmp" "$_cf" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null || true; exit 1; }
+		exit 2
+	) || _chg=$?
+	if [ "$_chg" -eq 2 ] && [ -x /etc/init.d/cron ]; then
+		( { command exec 6>&-; } 2>/dev/null || true; /etc/init.d/cron reload >/dev/null 2>&1 || true )
+	fi
+}
+
 do_prerm_module() {
 	local _mod="$1"
 	case "$_mod" in
@@ -1426,6 +1447,7 @@ do_prerm_module() {
 			;;
 		dialer)
 			[ -x /etc/init.d/smart_modem_watchdog ] && { /etc/init.d/smart_modem_watchdog stop >/dev/null 2>&1 || true; /etc/init.d/smart_modem_watchdog disable >/dev/null 2>&1 || true; }
+			_dd_clear_morning_5g_cron
 			;;
 		sms)
 			command -v doanduy_crontab_update >/dev/null 2>&1 && doanduy_crontab_update "/usr/bin/daily_vip_renew.sh" remove 2>/dev/null || true
@@ -1556,6 +1578,7 @@ do_prerm() {
 		doanduy_crontab_update "/usr/bin/daily_vip_renew.sh" remove 2>/dev/null || { _teardown_fail=1; _failed_parts="${_failed_parts} cron:vip_renew"; }
 		doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" remove 2>/dev/null || { _teardown_fail=1; _failed_parts="${_failed_parts} cron:ota"; }
 	fi
+	[ -e /usr/bin/smart_modem_watchdog.sh ] && _dd_clear_morning_5g_cron
 
 	rm -rf "$DD_PENDING_DIR" /tmp/dd_postinst_pending.d 2>/dev/null || true
 	rm -f "$DD_TX_GATE" "$DD_RESTART_FLAG" /tmp/dd_postinst_tx_gate /tmp/dd_postinst_draining /tmp/dd_postinst_rpcd_restart /tmp/dd_postinst_pending /tmp/dd_postinst_refresh.sh /tmp/dd_postinst_worker.sh "$DD_MANIFEST_FILE" 2>/dev/null || true

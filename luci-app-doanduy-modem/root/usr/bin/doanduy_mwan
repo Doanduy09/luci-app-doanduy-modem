@@ -1595,6 +1595,10 @@ compute_mwan_offload_target() {
         TARGET_ECM="hold"
         TARGET_ECM_REASON="no_up_wan"
         TARGET_MTK_HNAT_INHIBIT="hold"
+    elif _mwan_has_pinned_clients; then
+        TARGET_ECM=0
+        TARGET_ECM_REASON="policy_steering"
+        TARGET_MTK_HNAT_INHIBIT=1
     elif [ "${_up_w:-0}" -ge 2 ] 2>/dev/null || [ "${_bal_w:-0}" -ge 2 ] 2>/dev/null; then
         if [ -x /etc/init.d/qca-nss-ecm ] || [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ] || [ "${DOANDUY_MWAN_TEST_HAS_ECM:-0}" = "1" ]; then
             TARGET_ECM=1
@@ -1604,10 +1608,6 @@ compute_mwan_offload_target() {
             TARGET_ECM_REASON="no_ecm"
         fi
         TARGET_MTK_HNAT_INHIBIT=0
-    elif _mwan_has_pinned_clients; then
-        TARGET_ECM=0
-        TARGET_ECM_REASON="policy_steering"
-        TARGET_MTK_HNAT_INHIBIT=1
     elif [ -z "$_up_w" ]; then
         TARGET_ECM="hold"
         TARGET_ECM_REASON="topology_pending"
@@ -1958,7 +1958,11 @@ _mwan_reconcile_ecm_policy() {
             rm -f "$RUN_DIR/mtk_hnat_steering" 2>/dev/null || true
             ( . /usr/lib/doanduy_offload.sh; DOANDUY_MWAN_RUN_DIR="$RUN_DIR" doanduy_reconcile_mtk_hnat mwan 0 ) >/dev/null 2>&1 || _hnat_rc=$?
         fi
-        [ "$_hnat_rc" -eq 2 ] && apply_mwan_rps_tuning "reconcile"
+        if [ "$_hnat_rc" -eq 2 ]; then
+            apply_mwan_rps_tuning "reconcile"
+        elif [ "$_hnat_rc" -ne 0 ]; then
+            log_evt "WARN mtk_hnat_reconcile_failed rc=${_hnat_rc} target=${_mtk_inh}"
+        fi
     fi
     if [ "$_ecm_tgt" = "0" ]; then
         rm -f "$RUN_DIR/ecm_solo_since" "$RUN_DIR/ecm_restore_backoff_until" 2>/dev/null || true
@@ -1967,11 +1971,13 @@ _mwan_reconcile_ecm_policy() {
             return 1
         fi
         rm -f "$RUN_DIR/ecm_quiesce_pending" 2>/dev/null || true
+        [ "$_hnat_rc" -ne 0 ] && [ "$_hnat_rc" -ne 2 ] && return "$_hnat_rc"
         return 0
     fi
     rm -f "$RUN_DIR/ecm_quiesce_pending" 2>/dev/null || true
     if [ "$_ecm_tgt" != "1" ]; then
         rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        [ "$_hnat_rc" -ne 0 ] && [ "$_hnat_rc" -ne 2 ] && return "$_hnat_rc"
         return 0
     fi
     # Solo WAN eligible: restore ECM when quiesced+saved_ecm=1 OR one-shot per-boot cold start (uptime<=300s) when ECM was never loaded & saved_ecm is unset/1
@@ -2068,8 +2074,9 @@ prepare_mwan_system_state() {
         _prior_hw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading_hw" 2>/dev/null || printf '__unset__')
         if [ "$_prev_owned" != "1" ]; then
             _prior_ecm="0"
-            if { [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; } || \
-               { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]'; } || [ -d /sys/kernel/debug/ecm ]; then
+            if [ -e /sys/kernel/debug/ecm/front_end_ipv4_stop ]; then
+                [ "$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || echo 1)" = "0" ] && _prior_ecm="1"
+            elif [ ! -d /sys/kernel/debug/ecm ] && [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; then
                 _prior_ecm="1"
             fi
             _mops=$(mktemp /tmp/dd_mwan_ops.XXXXXX 2>/dev/null || true)
@@ -5902,11 +5909,18 @@ update_passive_throughput_and_weights() {
         if [ "$wkind" = "5g_modem" ]; then
             _rf_txt=""
             _rat_val=""
-            if [ -r /tmp/duydoan5g_signal_cache_json ]; then
-                _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/duydoan5g_signal_cache_json 2>/dev/null | head -n1)
-            elif [ -r /tmp/modem_info.json ]; then
+            _sig_cache_if="/tmp/duydoan5g_signal_cache_${iface}.json"
+            if [ -r "$_sig_cache_if" ]; then
+                _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_sig_cache_if" 2>/dev/null | head -n1)
+            elif [ -r /tmp/duydoan5g_signal_cache_json ]; then
+                _sig_if=$(sed -n 's/.*"iface"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/duydoan5g_signal_cache_json 2>/dev/null | head -n1)
+                if [ -z "$_sig_if" ] || [ "$_sig_if" = "$iface" ]; then
+                    _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/duydoan5g_signal_cache_json 2>/dev/null | head -n1)
+                fi
+            fi
+            if [ -z "$_rat_val" ] && [ -r /tmp/modem_info.json ]; then
                 _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/modem_info.json 2>/dev/null | head -n1)
-            elif [ -r /tmp/duydoan5g_rf_status.cache ]; then
+            elif [ -z "$_rat_val" ] && [ -r /tmp/duydoan5g_rf_status.cache ]; then
                 _rat_val=$(sed -n "s/^C_RAT='\([^']*\)'/\1/p" /tmp/duydoan5g_rf_status.cache 2>/dev/null | head -n1)
             fi
             case "$_rat_val" in
@@ -5934,7 +5948,7 @@ update_passive_throughput_and_weights() {
         _prev_psig=$(cat "$RUN_DIR/wan_${idx}.path_sig" 2>/dev/null || true)
         if [ "$_prev_psig" != "$_path_sig" ]; then
             echo "$_path_sig" > "$RUN_DIR/wan_${idx}.path_sig"
-            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.peak_ms_v2" "$RUN_DIR/wan_${idx}.peak_ts" "$RUN_DIR/wan_${idx}.consec_loaded" "$RUN_DIR/wan_${idx}.last_loaded_mbps" "$RUN_DIR/wan_${idx}.prev_rx" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.cong_confirmed" "$RUN_DIR/wan_${idx}.base_rtt" "$RUN_DIR/wan_${idx}.donor_floor_active" "$RUN_DIR/wan_${idx}.donor_floor_cooldown_until" "$RUN_DIR/wan_${idx}.policed_hits" "$RUN_DIR/wan_${idx}.escape_until" "$RUN_DIR/wan_${idx}.policed_escape_until" "$RUN_DIR/wan_${idx}.policed_recovery_pend" "$RUN_DIR/wan_${idx}.escape_cap" "$RUN_DIR/wan_${idx}.cur_mbps" "$RUN_DIR/wan_${idx}.sample_valid" "$RUN_DIR/wan_${idx}.sample_gen" "$RUN_DIR/wan_${idx}.policed_sample_gen" 2>/dev/null || true
+            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.peak_ms_v2" "$RUN_DIR/wan_${idx}.peak_ts" "$RUN_DIR/wan_${idx}.consec_loaded" "$RUN_DIR/wan_${idx}.last_loaded_mbps" "$RUN_DIR/wan_${idx}.prev_rx" "$RUN_DIR/wan_${idx}.prev_tx" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.cong_confirmed" "$RUN_DIR/wan_${idx}.cong_ok_streak" "$RUN_DIR/wan_${idx}.base_rtt" "$RUN_DIR/wan_${idx}.donor_floor_active" "$RUN_DIR/wan_${idx}.donor_floor_cooldown_until" "$RUN_DIR/wan_${idx}.policed_hits" "$RUN_DIR/wan_${idx}.escape_until" "$RUN_DIR/wan_${idx}.policed_escape_until" "$RUN_DIR/wan_${idx}.policed_recovery_pend" "$RUN_DIR/wan_${idx}.escape_cap" "$RUN_DIR/wan_${idx}.cur_mbps" "$RUN_DIR/wan_${idx}.sample_valid" "$RUN_DIR/wan_${idx}.sample_gen" "$RUN_DIR/wan_${idx}.policed_sample_gen" 2>/dev/null || true
         fi
 
         prior_mbps=$(estimate_hw_prior_mbps "$wkind" "$dev" "$_rat_tier" "$_d_hop" "$_d_is_sh")
@@ -5943,6 +5957,9 @@ update_passive_throughput_and_weights() {
         cur_rx=$(cat "/sys/class/net/${dev}/statistics/rx_bytes" 2>/dev/null || echo 0)
         is_uint "$cur_rx" || cur_rx=0
         prev_rx=$(cat "$RUN_DIR/wan_${idx}.prev_rx" 2>/dev/null || echo "")
+        cur_tx=$(cat "/sys/class/net/${dev}/statistics/tx_bytes" 2>/dev/null || echo 0)
+        is_uint "$cur_tx" || cur_tx=0
+        prev_tx=$(cat "$RUN_DIR/wan_${idx}.prev_tx" 2>/dev/null || echo "")
         peak_mbps=$(cat "$RUN_DIR/wan_${idx}.peak_mbps" 2>/dev/null || echo 0)
         is_uint "$peak_mbps" || peak_mbps=0
         peak_hits=$(cat "$RUN_DIR/wan_${idx}.peak_hits" 2>/dev/null || echo 0)
@@ -5967,17 +5984,20 @@ update_passive_throughput_and_weights() {
         echo "0" > "$RUN_DIR/wan_${idx}.sample_valid"
         if [ "$win_mode" = "rebaseline" ]; then
             echo "$cur_rx" > "$RUN_DIR/wan_${idx}.prev_rx"
+            echo "$cur_tx" > "$RUN_DIR/wan_${idx}.prev_tx"
             echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
             echo "0" > "$RUN_DIR/wan_${idx}.cur_mbps"
             consec_ld=0
         elif [ "$win_mode" = "hold" ]; then
-            # Preserve both timestamp and existing prev_rx baseline; initialize only newly appearing WANs
+            # Preserve both timestamp and existing prev_rx/prev_tx baseline; initialize only newly appearing WANs
             is_uint "$prev_rx" || echo "$cur_rx" > "$RUN_DIR/wan_${idx}.prev_rx"
+            is_uint "$prev_tx" || echo "$cur_tx" > "$RUN_DIR/wan_${idx}.prev_tx"
         else
             # win_mode = sample (2500 <= dt_ms <= 30000)
             echo "$cur_rx" > "$RUN_DIR/wan_${idx}.prev_rx"
+            echo "$cur_tx" > "$RUN_DIR/wan_${idx}.prev_tx"
             if is_uint "$prev_rx" && [ "$(awk -v c="$cur_rx" -v p="$prev_rx" 'BEGIN{print (c+0>=p+0)?1:0}')" = "1" ]; then
-                cur_mbps=$(awk -v cur="$cur_rx" -v prev="$prev_rx" -v dt="$dt_ms" 'BEGIN{d=(cur+0)-(prev+0); printf "%.0f", (d>0 && dt>0) ? (d*8)/(dt*1000) : 0}')
+                cur_mbps=$(awk -v cr="$cur_rx" -v pr="$prev_rx" -v ct="$cur_tx" -v pt="$prev_tx" -v dt="$dt_ms" 'BEGIN{dr=(cr+0)-(pr+0); dtx=(pt!="" && (ct+0)>=(pt+0)) ? (ct+0)-(pt+0) : 0; d=(dr>=dtx)?dr:dtx; printf "%.0f", (d>0 && dt>0) ? (d*8)/(dt*1000) : 0}')
                 if is_uint "$cur_mbps" && [ "$cur_mbps" -gt 2500 ]; then
                     echo "0" > "$RUN_DIR/wan_${idx}.consec_loaded"
                     echo "0" > "$RUN_DIR/wan_${idx}.cur_mbps"
@@ -6067,6 +6087,7 @@ update_passive_throughput_and_weights() {
         is_cong_now=$(awk -v sc="$sc" -v ex="$exp_sc" -v r="$rtt" -v b="$base_rtt" 'BEGIN{rv=r+0; bv=b+0; thr=(bv*3 > 180) ? bv*3 : 180; if((sc+0) < (ex+0) || (bv>0 && rv>thr && rv<900)) print 1; else print 0}')
         cong_flag=0
         if [ "$is_cong_now" = "1" ]; then
+            rm -f "$RUN_DIR/wan_${idx}.cong_ok_streak"
             cs0=$(cat "$RUN_DIR/wan_${idx}.cong_since" 2>/dev/null || echo 0)
             is_uint "$cs0" && [ "$cs0" -gt 0 ] || { echo "$now_wt" > "$RUN_DIR/wan_${idx}.cong_since"; cs0="$now_wt"; }
             if [ $((now_wt - cs0)) -ge 20 ]; then
@@ -6076,7 +6097,19 @@ update_passive_throughput_and_weights() {
                 rm -f "$RUN_DIR/wan_${idx}.cong_confirmed"
             fi
         else
-            rm -f "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.cong_confirmed"
+            if [ -f "$RUN_DIR/wan_${idx}.cong_confirmed" ]; then
+                _cok=$(cat "$RUN_DIR/wan_${idx}.cong_ok_streak" 2>/dev/null || echo 0)
+                is_uint "$_cok" || _cok=0
+                _cok=$((_cok + 1))
+                if [ "$_cok" -ge 2 ]; then
+                    rm -f "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.cong_confirmed" "$RUN_DIR/wan_${idx}.cong_ok_streak"
+                else
+                    echo "$_cok" > "$RUN_DIR/wan_${idx}.cong_ok_streak"
+                    cong_flag=1
+                fi
+            else
+                rm -f "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.cong_ok_streak"
+            fi
         fi
 
         # 3) Effective capacity: Fresh Benchmark / Passive Peak (raises above prior, never pulls below prior) > Hardware Prior

@@ -5785,8 +5785,12 @@ _mesh_sync_mtk_hnat_now() {
 	[ -r /usr/lib/doanduy_offload.sh ] || return 0
 	local _hrc=0
 	( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat ) >/dev/null 2>&1 || _hrc=$?
-	if [ "$_hrc" -eq 2 ] && [ -x /usr/bin/device_opt.sh ]; then
-		/usr/bin/device_opt.sh reconcile_rps >/dev/null 2>&1 || true
+	if [ "$_hrc" -eq 2 ]; then
+		[ -x /usr/bin/device_opt.sh ] && /usr/bin/device_opt.sh reconcile_rps >/dev/null 2>&1 || true
+		return 0
+	elif [ "$_hrc" -ne 0 ]; then
+		logger -t auto_mesh "WARN mtk_hnat_reconcile_failed rc=${_hrc}" 2>/dev/null || true
+		return "$_hrc"
 	fi
 	return 0
 }
@@ -9081,10 +9085,16 @@ optimize_hw_offload() {
 		fi
 	done
 
+	local _mesh_hnat_rc=0
 	if [ -r /usr/lib/doanduy_offload.sh ]; then
-		( . /usr/lib/doanduy_offload.sh; if doanduy_mesh_has_wireless_tunnel; then doanduy_reconcile_mtk_hnat mesh_wl_tun 1; else doanduy_reconcile_mtk_hnat mesh_wl_tun 0; fi ) >/dev/null 2>&1 || true
+		( . /usr/lib/doanduy_offload.sh; if doanduy_mesh_has_wireless_tunnel; then doanduy_reconcile_mtk_hnat mesh_wl_tun 1; else doanduy_reconcile_mtk_hnat mesh_wl_tun 0; fi ) >/dev/null 2>&1 || _mesh_hnat_rc=$?
+		if [ "$_mesh_hnat_rc" -ne 0 ] && [ "$_mesh_hnat_rc" -ne 2 ]; then
+			logger -t auto_mesh "WARN mtk_hnat_reconcile_failed rc=${_mesh_hnat_rc}" 2>/dev/null || true
+		fi
 	fi
-	touch /tmp/doanduy_mesh_offload_done 2>/dev/null || true
+	if [ "$_mesh_hnat_rc" -eq 0 ] || [ "$_mesh_hnat_rc" -eq 2 ]; then
+		touch /tmp/doanduy_mesh_offload_done 2>/dev/null || true
+	fi
 	command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
 	command -v _mesh_sync_bridger_blacklist >/dev/null 2>&1 && _mesh_sync_bridger_blacklist || true
 }
@@ -16451,7 +16461,11 @@ restore_default_standalone() {
 		return 1
 	fi
 	if [ -r /usr/lib/doanduy_offload.sh ]; then
-		( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mesh_wl_tun 0 ) >/dev/null 2>&1 || true
+		local _unm_hnat_rc=0
+		( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mesh_wl_tun 0 ) >/dev/null 2>&1 || _unm_hnat_rc=$?
+		if [ "$_unm_hnat_rc" -ne 0 ] && [ "$_unm_hnat_rc" -ne 2 ]; then
+			logger -t auto_mesh "WARN unmesh_mtk_hnat_reconcile_failed rc=${_unm_hnat_rc}" 2>/dev/null || true
+		fi
 	fi
 	_try_finalize_pending_ops
 	return 0

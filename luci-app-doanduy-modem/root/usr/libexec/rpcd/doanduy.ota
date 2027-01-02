@@ -58,7 +58,7 @@ _ota_capabilities() {
 	local _m_mwan=false _m_dialer=false _m_sms=false _m_rf=false _m_adshield=false _m_sh=false _m_sent=false _wm="none"
 	[ -x "${_root}/usr/bin/doanduy_mwan" ] && _m_mwan=true
 	[ -x "${_root}/usr/bin/duydoan5g_dialer.sh" ] && _m_dialer=true
-	[ -x "${_root}/usr/libexec/rpcd/luci.sms-status" ] && _m_sms=true
+	[ -x "${_root}/usr/libexec/rpcd/doanduy.sim" ] && _m_sms=true
 	[ -x "${_root}/usr/libexec/rpcd/doanduy.rf" ] && _m_rf=true
 	[ -x "${_root}/usr/bin/adshield" ] && _m_adshield=true
 	[ -x "${_root}/usr/libexec/rpcd/doanduy.smarthome" ] && _m_sh=true

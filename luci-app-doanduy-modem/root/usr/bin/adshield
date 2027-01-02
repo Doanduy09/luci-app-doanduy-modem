@@ -2392,6 +2392,10 @@ apply_firewall_rules() {
                 printf '        type filter hook forward priority -5; policy accept;\n'
                 printf '        iifname "%s" tcp dport 853 reject\n' "$lan_dev"
                 printf '        iifname "%s" udp dport 853 reject\n' "$lan_dev"
+                if [ -z "$_exp6" ]; then
+                    printf '        iifname "%s" meta nfproto ipv6 udp dport 53 reject\n' "$lan_dev"
+                    printf '        iifname "%s" meta nfproto ipv6 tcp dport 53 reject\n' "$lan_dev"
+                fi
                 printf '        meta l4proto tcp iifname "%s" ip daddr 0.0.0.0 reject with tcp reset\n' "$lan_dev"
                 printf '        meta l4proto tcp iifname "%s" ip daddr 127.0.0.1 reject with tcp reset\n' "$lan_dev"
                 printf '        meta l4proto udp iifname "%s" ip daddr 0.0.0.0 reject with icmp port-unreachable\n' "$lan_dev"

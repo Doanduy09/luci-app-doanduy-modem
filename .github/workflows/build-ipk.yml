@@ -72,6 +72,11 @@ jobs:
             grep -E '^(CONFIG_|# CONFIG_)(TARGET_x86_64|PACKAGE_(luci-app-doanduy-modem|coreutils)([ =-])|USB_SUPPORT)' .config || true
             exit 1
           fi
+          DOANDUY_MONOLITH_BUILD=1 make defconfig
+          if ! grep -Fx CONFIG_PACKAGE_luci-app-doanduy-modem=y .config; then
+            echo '::error::OpenWrt dropped the monolith modem package from .config'
+            exit 1
+          fi
 
   build:
     name: Validate, Package (.ipk + .apk) & Publish Release
@@ -406,7 +411,7 @@ jobs:
 
           cat << EOF > build_staging/ipk/control/control
           Package: luci-app-doanduy-modem
-          Version: ${PKG_VER}-${PKG_REL}
+          Version: ${PKG_VER}-r${PKG_REL}
           Depends: ${IPK_DEPS}
           Conflicts: ${IPK_CONFLICTS}
           Section: luci
@@ -507,7 +512,7 @@ jobs:
           mkdir -p verify_ipk/control verify_ipk/data
           tar -xzf verify_ipk/control.tar.gz -C verify_ipk/control
           grep -Fx "Package: luci-app-doanduy-modem" verify_ipk/control/control
-          grep -Fx "Version: ${PKG_VER}-${PKG_REL}" verify_ipk/control/control
+          grep -Fx "Version: ${PKG_VER}-r${PKG_REL}" verify_ipk/control/control
           for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 tc-tiny kmod-gre kmod-sched-cake; do
             grep -Eq "^Depends:.*(^| )${req_dep}(,|$)" verify_ipk/control/control
           done
@@ -614,10 +619,14 @@ jobs:
           TAG_NAME="v${PKG_VER}-r${PKG_REL}"
           SOURCE_SHA=$(git rev-parse HEAD)
           PREV_MF=""
+          PREV_MF_SIG=""
           if gh release download app-manifest -p latest.json -O /tmp/prev_app_latest.json --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
             PREV_MF="/tmp/prev_app_latest.json"
+            if gh release download app-manifest -p latest.json.sig -O /tmp/prev_app_latest.json.sig --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
+              PREV_MF_SIG="/tmp/prev_app_latest.json.sig"
+            fi
           fi
-          export PREV_MF SOURCE_SHA TAG_NAME GITHUB_REPOSITORY
+          export PREV_MF PREV_MF_SIG SOURCE_SHA TAG_NAME GITHUB_REPOSITORY
           python3 - << 'PYAPPJSON'
           import datetime, hashlib, json, os, re, subprocess, urllib.request
 
@@ -733,8 +742,6 @@ jobs:
           raw_sk = base64.b64decode(sec_lines[1])
           if len(raw_sk) != 104 or raw_sk[:2] != b"Ed":
               raise SystemExit("FATAL: Invalid OTA_USIGN_SECKEY format!")
-          payload = open("latest.json", "rb").read()
-          sig_bytes = Ed25519PrivateKey.from_private_bytes(raw_sk[40:72]).sign(payload)
           pub_path = pathlib.Path(os.environ.get("GITHUB_WORKSPACE", ".")) / "luci-app-doanduy-modem/root/etc/doanduy/ota.pub"
           if not pub_path.is_file():
               pub_path = pathlib.Path("luci-app-doanduy-modem/root/etc/doanduy/ota.pub")
@@ -744,6 +751,33 @@ jobs:
           raw_pk = base64.b64decode(pub_lines[1])
           if len(raw_pk) != 42 or raw_pk[:2] != b"Ed" or raw_pk[2:10] != raw_sk[32:40]:
               raise SystemExit("FATAL: OTA_USIGN_SECKEY fingerprint does not match ota.pub!")
+          # Ed25519 monotonic version guard: reject downgrading app-manifest/latest.json via older tag replay
+          prev_sig_p = os.environ.get("PREV_MF_SIG", "")
+          if prev_mf_p and os.path.isfile(prev_mf_p):
+              prev_payload = open(prev_mf_p, "rb").read()
+              if prev_sig_p and os.path.isfile(prev_sig_p):
+                  psig_lines = [ln.strip() for ln in open(prev_sig_p, "r", encoding="utf-8").read().splitlines() if ln.strip()]
+                  if len(psig_lines) < 2:
+                      raise SystemExit("FATAL: Corrupt app-manifest/latest.json.sig during monotonic check!")
+                  raw_psig = base64.b64decode(psig_lines[1])
+                  if len(raw_psig) != 74 or raw_psig[:2] != b"Ed" or raw_psig[2:10] != raw_pk[2:10]:
+                      raise SystemExit("FATAL: app-manifest/latest.json.sig fingerprint mismatch during monotonic check!")
+                  Ed25519PublicKey.from_public_bytes(raw_pk[10:42]).verify(raw_psig[10:74], prev_payload)
+              pm_chk = json.loads(prev_payload.decode("utf-8"))
+              def _ver_t(vs, ri):
+                  nums = [int(x) for x in re.findall(r"\d+", str(vs or "0.0.0"))[:3]]
+                  while len(nums) < 3:
+                      nums.append(0)
+                  return (nums[0], nums[1], nums[2], int(ri or 0))
+              new_t = _ver_t(pkg_ver, pkg_rel)
+              prev_t = _ver_t(pm_chk.get("pkg_ver"), pm_chk.get("pkg_rel"))
+              prev_sha_chk = str(pm_chk.get("source_sha") or "").strip()
+              if new_t < prev_t:
+                  raise SystemExit(f"FATAL: Refusing to downgrade app-manifest ({pkg_ver}-r{pkg_rel} < {pm_chk.get('pkg_ver')}-r{pm_chk.get('pkg_rel')})!")
+              if new_t == prev_t and prev_sha_chk and sha and prev_sha_chk != sha:
+                  raise SystemExit(f"FATAL: Refusing to overwrite app-manifest {pkg_ver}-r{pkg_rel} ({prev_sha_chk[:12]} != {sha[:12]})!")
+          payload = open("latest.json", "rb").read()
+          sig_bytes = Ed25519PrivateKey.from_private_bytes(raw_sk[40:72]).sign(payload)
           Ed25519PublicKey.from_public_bytes(raw_pk[10:42]).verify(sig_bytes, payload)
           sig_b64 = base64.b64encode(b"Ed" + raw_sk[32:40] + sig_bytes).decode("ascii")
           open("latest.json.sig", "w", encoding="utf-8", newline="\n").write(f"untrusted comment: signed by DOANDUY OTA CI\n{sig_b64}\n")

@@ -164,128 +164,248 @@ clean_stale_lock() {
 # Skips 4G-only cards, RNDIS phone tethers, explicit LTE-only locks, and busy healing locks.
 # ==============================================================================
 wd_ensure_morning_5g_cron() {
-    local _cf="/etc/crontabs/root" _line1='0,10,20,30,40,50 6 * * * /usr/bin/smart_modem_watchdog.sh --morning-5g-check >/dev/null 2>&1 # DOANDUY_5G_AM'
+    local _cf="/etc/crontabs/root" _lk="/var/lock/doanduy_cron.lock"
+    local _line1='0,10,20,30,40,50 6 * * * /usr/bin/smart_modem_watchdog.sh --morning-5g-check >/dev/null 2>&1 # DOANDUY_5G_AM'
     local _line2='0 7 * * * /usr/bin/smart_modem_watchdog.sh --morning-5g-check >/dev/null 2>&1 # DOANDUY_5G_AM'
     [ -d /etc/crontabs ] || return 0
+    mkdir -p "$(dirname "$_lk")" 2>/dev/null || true
     local _chg=0
-    touch "$_cf" 2>/dev/null || return 0
-    grep -qF "# DOANDUY_5G_AM" "$_cf" 2>/dev/null || {
-        printf '%s\n%s\n' "$_line1" "$_line2" >> "$_cf"
-        _chg=1
-    }
-    [ "$_chg" = "1" ] && /etc/init.d/cron reload >/dev/null 2>&1 || true
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>>"$_lk"; } 2>/dev/null || exit 0
+            flock -x -w 5 6 2>/dev/null || exit 0
+        fi
+        touch "$_cf" 2>/dev/null || exit 0
+        grep -qF "# DOANDUY_5G_AM" "$_cf" 2>/dev/null || {
+            printf '%s\n%s\n' "$_line1" "$_line2" >> "$_cf" || exit 0
+            exit 2
+        }
+        exit 0
+    ) || _chg=$?
+    if [ "$_chg" -eq 2 ] && [ -x /etc/init.d/cron ]; then
+        ( { command exec 6>&-; } 2>/dev/null || true; /etc/init.d/cron reload >/dev/null 2>&1 || true )
+    fi
+}
+
+wd_morning_at_cmd() {
+    local _at="$1" _cmd="$2" _tsec="${3:-5}" _out="" _rc=1 _to="" _t_ms=5000
+    [ -n "$_at" ] && [ -c "$_at" ] && [ -n "$_cmd" ] || return 1
+    case "$_tsec" in ''|*[!0-9]*) _tsec=5 ;; esac
+    _t_ms=$((_tsec * 1000))
+    if command -v timeout >/dev/null 2>&1; then
+        _to="timeout ${_tsec}"
+    fi
+    if [ -x /usr/bin/modem_lock_run ]; then
+        if [ -x /usr/bin/read_pcie_sms.lua ]; then
+            _rc=0
+            _out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $_to /usr/bin/modem_lock_run /usr/bin/read_pcie_sms.lua -p "$_at" --at-timeout "$_t_ms" --at "$_cmd" ) 2>/dev/null ) || _rc=$?
+            if [ "$_rc" -eq 0 ]; then
+                [ -n "$_out" ] && printf '%s\n' "$_out"
+                return 0
+            fi
+            [ "$_rc" -eq 75 ] && return 75
+        fi
+        if command -v atinout >/dev/null 2>&1; then
+            _rc=0
+            _out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $_to /usr/bin/modem_lock_run sh -c 'printf "\033\r\n%s\r\n" "$2" | atinout - "$1" -' _ "$_at" "$_cmd" ) 2>/dev/null ) || _rc=$?
+            if [ "$_rc" -eq 0 ]; then
+                [ -n "$_out" ] && printf '%s\n' "$_out"
+                return 0
+            fi
+            [ "$_rc" -eq 75 ] && return 75
+        fi
+        if command -v sms_tool >/dev/null 2>&1; then
+            _rc=0
+            _out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $_to /usr/bin/modem_lock_run sms_tool -d "$_at" at "$_cmd" ) 2>/dev/null ) || _rc=$?
+            if [ "$_rc" -eq 0 ]; then
+                [ -n "$_out" ] && printf '%s\n' "$_out"
+                return 0
+            fi
+            return "$_rc"
+        fi
+    fi
+    return 1
 }
 
 wd_morning_5g_query_rat() {
-    local _at="$1" _cache="/tmp/duydoan5g_signal_cache_json" _resp="" _rat=""
-    if [ -n "$_at" ] && [ -c "$_at" ] && [ -x /usr/bin/modem_lock_run ]; then
-        _resp=$(modem_lock_run "$_at" "AT!GSTATUS?;AT+QENG=\"servingcell\";AT+GTCCINFO?;AT+COPS?" 4 2>/dev/null || true)
+    local _at="$1" _iface="${2:-}" _cache="/tmp/duydoan5g_signal_cache_json" _icache="" _c_if="" _resp="" _rat=""
+    if [ -n "$_at" ] && [ -c "$_at" ]; then
+        _resp=$(wd_morning_at_cmd "$_at" "AT!GSTATUS?;AT+QENG=\"servingcell\";AT+GTCCINFO?;AT+COPS?" 4 2>/dev/null || true)
         case "$_resp" in
             *NR5G*|*NR_SA*|*NR_NSA*|*"ENDC"*|*"5G"*|*"n41"*|*"n77"*|*"n78"*)
+                printf '1\n' > "${WD_RUN_DIR}/morning_5g_ever_seen" 2>/dev/null || true
                 echo "5G"; return 0 ;;
         esac
     fi
-    if [ -r "$_cache" ]; then
-        _rat=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_cache" 2>/dev/null | head -n1)
+    if [ -n "$_iface" ] && [ -r "/tmp/duydoan5g_signal_cache_${_iface}.json" ]; then
+        _icache="/tmp/duydoan5g_signal_cache_${_iface}.json"
+    elif [ -r "$_cache" ]; then
+        _c_if=$(sed -n 's/.*"iface"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_cache" 2>/dev/null | head -n1)
+        if [ -z "$_iface" ] || [ -z "$_c_if" ] || [ "$_c_if" = "$_iface" ]; then
+            _icache="$_cache"
+        fi
+    fi
+    if [ -n "$_icache" ]; then
+        _rat=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_icache" 2>/dev/null | head -n1)
         case "$_rat" in
-            *5G*|*NR5G*|*NR*) echo "5G"; return 0 ;;
+            *5G*|*NR5G*|*NR*)
+                printf '1\n' > "${WD_RUN_DIR}/morning_5g_ever_seen" 2>/dev/null || true
+                echo "5G"; return 0 ;;
             *4G*|*LTE*) echo "4G"; return 0 ;;
         esac
     fi
     echo "UNKNOWN"
 }
 
+wd_morning_5g_resolve_netdev() {
+    local _iface="$1" _nd=""
+    if command -v ubus >/dev/null 2>&1 && [ -n "$_iface" ]; then
+        _nd=$(ubus call "network.interface.${_iface}" status 2>/dev/null | sed -n 's/.*"l3_device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+        [ -n "$_nd" ] || _nd=$(ubus call "network.interface.${_iface}" status 2>/dev/null | sed -n 's/.*"device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+    fi
+    if [ -z "$_nd" ] && [ -n "$_iface" ] && command -v uci >/dev/null 2>&1; then
+        _nd=$(uci -q get "network.${_iface}.device" 2>/dev/null || true)
+        case "$_nd" in
+            /dev/*) _nd="" ;;
+        esac
+    fi
+    [ -n "$_nd" ] && [ -d "/sys/class/net/${_nd}" ] && { printf '%s' "$_nd"; return 0; }
+    [ -d "/sys/class/net/wwan0" ] && { printf 'wwan0'; return 0; }
+    printf ''
+}
+
+wd_morning_5g_traffic_active() {
+    local _nd="$1" _rx1=0 _tx1=0 _rx2=0 _tx2=0 _d=0
+    [ -n "$_nd" ] && [ -r "/sys/class/net/${_nd}/statistics/rx_bytes" ] && [ -r "/sys/class/net/${_nd}/statistics/tx_bytes" ] || return 1
+    _rx1=$(cat "/sys/class/net/${_nd}/statistics/rx_bytes" 2>/dev/null || echo 0)
+    _tx1=$(cat "/sys/class/net/${_nd}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    sleep 2
+    _rx2=$(cat "/sys/class/net/${_nd}/statistics/rx_bytes" 2>/dev/null || echo 0)
+    _tx2=$(cat "/sys/class/net/${_nd}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    _d=$(awk -v r1="$_rx1" -v t1="$_tx1" -v r2="$_rx2" -v t2="$_tx2" 'BEGIN{dr=(r2+0)-(r1+0); dt=(t2+0)-(t1+0); if(dr<0) dr=0; if(dt<0) dt=0; printf "%d", dr+dt}')
+    case "$_d" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_d" -ge 8192 ] && { printf '%s' "$_d"; return 0; }
+    return 1
+}
+
 wd_morning_5g_recovery_tick() {
-    local _force="${1:-0}" _hm _hh _mm _day _ok_f _slot_f _slot _iface _meta _drv _vid _at _ctrl _rat _lmode _new_rat
-    _hm=$(TZ='ICT-7' date +%H:%M)
-    _hh="${_hm%:*}"; _mm="${_hm#*:}"
-    _day=$(TZ='ICT-7' date +%Y%m%d)
-    if [ "$_force" != "1" ]; then
-        case "$_hm" in
-            06:*|07:00) ;;
-            *) return 0 ;;
-        esac
-        case "$_mm" in
-            00|10|20|30|40|50) ;;
-            *) return 0 ;;
-        esac
-    fi
-    _ok_f="${WD_RUN_DIR}/morning_5g_ok_${_day}"
-    _slot_f="${WD_RUN_DIR}/morning_5g_slot_${_day}"
-    [ -f "$_ok_f" ] && [ "$_force" != "1" ] && return 0
-    _slot="${_hh}:${_mm}"
-    if [ "$_force" != "1" ] && [ "$(cat "$_slot_f" 2>/dev/null || true)" = "$_slot" ]; then
-        return 0
-    fi
-    # Respect explicit user 4G-only / LTE-only preference
-    _lmode=$(uci -q get doanduy.modem.rat_mode 2>/dev/null || uci -q get doanduy_5g.main.rat_mode 2>/dev/null || echo "")
-    case "$(printf '%s' "$_lmode" | tr 'A-Z' 'a-z')" in
-        4g|lte|lte_only|4g_only) return 0 ;;
-    esac
-    [ -f /tmp/modem_healing.lock ] && return 0
-    _meta="/tmp/duydoan5g_modem_meta"
-    [ -r "$_meta" ] || return 0
-    _iface=$(wd_read_meta_kv "$_meta" META_IFACE); [ -n "$_iface" ] || _iface="duydoan_5g"
-    _drv=$(wd_read_meta_kv "$_meta" META_DRV)
-    _vid=$(wd_read_meta_kv "$_meta" META_USB_VID | tr 'A-F' 'a-f')
-    _at=$(wd_read_meta_kv "$_meta" META_AT_PORT)
-    _ctrl=$(wd_read_meta_kv "$_meta" META_CTRL_DEV)
-    case "$_drv" in
-        rndis_host|ipheth|cdc_ether) return 0 ;;
-    esac
-    # Restrict automatic airplane kicks to known 5G WWAN vendors or live NR-capable cards
-    case "$_vid" in
-        1199|2c7c|2cb7|8087|1e0e|2dee|05c6) ;;
-        *) return 0 ;;
-    esac
-    printf '%s\n' "$_slot" > "$_slot_f" 2>/dev/null || true
-    _rat=$(wd_morning_5g_query_rat "$_at")
-    if [ "$_rat" = "5G" ]; then
-        printf '%s\n' "$_hm" > "$_ok_f" 2>/dev/null || true
-        logger -t doanduy-5g-am "morning_5g_check slot=${_slot} rat=5G status=already_ok"
-        return 0
-    fi
-    if [ "$_rat" != "4G" ]; then
-        logger -t doanduy-5g-am "morning_5g_check slot=${_slot} rat=${_rat} status=skip"
-        return 0
-    fi
-    logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=rat_pref_kick vid=${_vid}"
-    if [ -n "$_at" ] && [ -c "$_at" ] && [ -x /usr/bin/modem_lock_run ]; then
-        case "$_vid" in
-            1199) modem_lock_run "$_at" "AT!SELRAT=00;AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
-            2c7c) modem_lock_run "$_at" "AT+QNWPREFCFG=\"mode_pref\",AUTO;AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
-            2cb7|8087) modem_lock_run "$_at" "AT+GTACT=20;AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
-            *) modem_lock_run "$_at" "AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
-        esac
-        sleep 8
-        _new_rat=$(wd_morning_5g_query_rat "$_at")
-        if [ "$_new_rat" = "5G" ]; then
-            printf '%s\n' "$_hm" > "$_ok_f" 2>/dev/null || true
-            logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=rat_pref_kick result=5G"
-            return 0
+    local _force="${1:-0}" _lk="${WD_LOCK_DIR:-/var/lock}/doanduy_morning_5g.lock"
+    mkdir -p "$(dirname "$_lk")" 2>/dev/null || true
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 7>>"$_lk"; } 2>/dev/null || exit 0
+            flock -n 7 2>/dev/null || exit 0
         fi
-        logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=cfun_airplane_toggle"
-        modem_lock_run "$_at" "AT+CFUN=4" 5 >/dev/null 2>&1 || true
-        sleep 2
-        modem_lock_run "$_at" "AT+CFUN=1" 5 >/dev/null 2>&1 || true
-        sleep 12
-        ubus call "network.interface.${_iface}" up >/dev/null 2>&1 || true
-    elif [ -n "$_ctrl" ] && [ -c "$_ctrl" ] && command -v umbim >/dev/null 2>&1; then
-        logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=umbim_radio_toggle"
-        umbim -t 5 -d "$_ctrl" radio off >/dev/null 2>&1 || true
-        sleep 2
-        umbim -t 5 -d "$_ctrl" radio on >/dev/null 2>&1 || true
-        sleep 12
-        ubus call "network.interface.${_iface}" up >/dev/null 2>&1 || true
-    fi
-    _new_rat=$(wd_morning_5g_query_rat "$_at")
-    [ "$_new_rat" = "5G" ] && printf '%s\n' "$_hm" > "$_ok_f" 2>/dev/null || true
-    logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=done final_rat=${_new_rat}"
-    return 0
+        local _hm _hh _mm _day _ok_f _slot_f _cfun_f _slot _iface _meta _drv _vid _at _ctrl _rat _lmode _new_rat _ndev _tdelta
+        _hm=$(TZ='ICT-7' date +%H:%M)
+        _hh="${_hm%:*}"; _mm="${_hm#*:}"
+        _day=$(TZ='ICT-7' date +%Y%m%d)
+        if [ "$_force" != "1" ]; then
+            case "$_hm" in
+                06:*|07:00) ;;
+                *) exit 0 ;;
+            esac
+            case "$_mm" in
+                00|10|20|30|40|50) ;;
+                *) exit 0 ;;
+            esac
+        fi
+        _ok_f="${WD_RUN_DIR}/morning_5g_ok_${_day}"
+        _slot_f="${WD_RUN_DIR}/morning_5g_slot_${_day}"
+        _cfun_f="${WD_RUN_DIR}/morning_5g_cfun_tried_${_day}"
+        [ -f "$_ok_f" ] && [ "$_force" != "1" ] && exit 0
+        _slot="${_hh}:${_mm}"
+        if [ "$_force" != "1" ] && [ "$(cat "$_slot_f" 2>/dev/null || true)" = "$_slot" ]; then
+            exit 0
+        fi
+        # Respect explicit user 4G-only / LTE-only preference
+        _lmode=$(uci -q get doanduy.modem.rat_mode 2>/dev/null || uci -q get doanduy_5g.main.rat_mode 2>/dev/null || echo "")
+        case "$(printf '%s' "$_lmode" | tr 'A-Z' 'a-z')" in
+            4g|lte|lte_only|4g_only) exit 0 ;;
+        esac
+        [ -f /tmp/modem_healing.lock ] && exit 0
+        _meta="/tmp/duydoan5g_modem_meta"
+        [ -r "$_meta" ] || exit 0
+        _iface=$(wd_read_meta_kv "$_meta" META_IFACE); [ -n "$_iface" ] || _iface="duydoan_5g"
+        _drv=$(wd_read_meta_kv "$_meta" META_DRV)
+        _vid=$(wd_read_meta_kv "$_meta" META_USB_VID | tr 'A-F' 'a-f')
+        _at=$(wd_read_meta_kv "$_meta" META_AT_PORT)
+        _ctrl=$(wd_read_meta_kv "$_meta" META_CTRL_DEV)
+        case "$_drv" in
+            rndis_host|ipheth|cdc_ether) exit 0 ;;
+        esac
+        # Restrict automatic airplane kicks to known 5G WWAN vendors or live NR-capable cards
+        case "$_vid" in
+            1199|2c7c|2cb7|8087|1e0e|2dee|05c6) ;;
+            *) exit 0 ;;
+        esac
+        printf '%s\n' "$_slot" > "$_slot_f" 2>/dev/null || true
+        _rat=$(wd_morning_5g_query_rat "$_at" "$_iface")
+        if [ "$_rat" = "5G" ]; then
+            printf '%s\n' "$_hm" > "$_ok_f" 2>/dev/null || true
+            logger -t doanduy-5g-am "morning_5g_check slot=${_slot} rat=5G status=already_ok"
+            exit 0
+        fi
+        if [ "$_rat" != "4G" ]; then
+            logger -t doanduy-5g-am "morning_5g_check slot=${_slot} rat=${_rat} status=skip"
+            exit 0
+        fi
+        # Defer if WAN carries active traffic (>= 8192 bytes over 2s, ~32 kbps) without burning daily CFUN token
+        _ndev=$(wd_morning_5g_resolve_netdev "$_iface")
+        if _tdelta=$(wd_morning_5g_traffic_active "$_ndev"); then
+            logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} dev=${_ndev} delta=${_tdelta} status=deferred_active_traffic"
+            exit 0
+        fi
+        logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=rat_pref_kick vid=${_vid}"
+        if [ -n "$_at" ] && [ -c "$_at" ]; then
+            case "$_vid" in
+                1199) wd_morning_at_cmd "$_at" "AT!SELRAT=00;AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
+                2c7c) wd_morning_at_cmd "$_at" "AT+QNWPREFCFG=\"mode_pref\",AUTO;AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
+                2cb7|8087) wd_morning_at_cmd "$_at" "AT+GTACT=20;AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
+                *) wd_morning_at_cmd "$_at" "AT+COPS=0" 5 >/dev/null 2>&1 || true ;;
+            esac
+            sleep 8
+            _new_rat=$(wd_morning_5g_query_rat "$_at" "$_iface")
+            if [ "$_new_rat" = "5G" ]; then
+                printf '%s\n' "$_hm" > "$_ok_f" 2>/dev/null || true
+                logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=rat_pref_kick result=5G"
+                exit 0
+            fi
+            if [ -f "$_cfun_f" ]; then
+                logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=cfun_skip_daily_cap"
+            else
+                printf '%s\n' "$_hm" > "$_cfun_f" 2>/dev/null || true
+                logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=cfun_airplane_toggle"
+                wd_morning_at_cmd "$_at" "AT+CFUN=4" 5 >/dev/null 2>&1 || true
+                sleep 2
+                wd_morning_at_cmd "$_at" "AT+CFUN=1" 5 >/dev/null 2>&1 || true
+                sleep 12
+                ( { command exec 7>&-; } 2>/dev/null || true; ubus call "network.interface.${_iface}" up >/dev/null 2>&1 || true )
+            fi
+        elif [ -n "$_ctrl" ] && [ -c "$_ctrl" ] && command -v umbim >/dev/null 2>&1; then
+            if [ -f "$_cfun_f" ]; then
+                logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=umbim_skip_daily_cap"
+            else
+                printf '%s\n' "$_hm" > "$_cfun_f" 2>/dev/null || true
+                logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=umbim_radio_toggle"
+                umbim -t 5 -d "$_ctrl" radio off >/dev/null 2>&1 || true
+                sleep 2
+                umbim -t 5 -d "$_ctrl" radio on >/dev/null 2>&1 || true
+                sleep 12
+                ( { command exec 7>&-; } 2>/dev/null || true; ubus call "network.interface.${_iface}" up >/dev/null 2>&1 || true )
+            fi
+        fi
+        _new_rat=$(wd_morning_5g_query_rat "$_at" "$_iface")
+        [ "$_new_rat" = "5G" ] && printf '%s\n' "$_hm" > "$_ok_f" 2>/dev/null || true
+        logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=done final_rat=${_new_rat}"
+        exit 0
+    )
 }
 
 if [ "${1:-}" = "--morning-5g-check" ]; then
-    wd_morning_5g_recovery_tick "1"
+    _m5g_force=0
+    [ "${2:-}" = "--force" ] && _m5g_force=1
+    wd_morning_5g_recovery_tick "$_m5g_force"
     exit $?
 fi
 wd_ensure_morning_5g_cron

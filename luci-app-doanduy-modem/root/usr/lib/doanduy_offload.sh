@@ -549,8 +549,17 @@ doanduy_reconcile_lan_ra_default() {
 	[ "$(uci -q get dhcp.lan.ignore 2>/dev/null || echo 0)" = "1" ] && return 0
 	[ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && return 0
 	[ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && return 0
-	local _want_ra="0" _cur_ra="" _lk="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}" _wi=0 _chg=0
+	local _want_ra="0" _cur_ra="" _lk="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}" _wi=0 _chg=0 _mwan_en="" _mwan_v6=""
 	ip -6 route show default 2>/dev/null | grep -q '^default ' && _want_ra="2"
+	if [ "$_want_ra" != "0" ]; then
+		_mwan_en=$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)
+		_mwan_v6=$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null || echo "")
+		if [ "$_mwan_en" = "1" ] && { [ -z "$_mwan_v6" ] || [ "$_mwan_v6" = "block_leak" ]; }; then
+			_want_ra="0"
+		elif command -v nft >/dev/null 2>&1 && { nft list table ip6 doanduy_mwan6 2>/dev/null; nft list table inet doanduy_mwan6 2>/dev/null; } | grep -q 'admin-prohibited'; then
+			_want_ra="0"
+		fi
+	fi
 	_cur_ra=$(uci -q get dhcp.lan.ra_default 2>/dev/null || echo 0)
 	[ "$_cur_ra" = "$_want_ra" ] && return 0
 	mkdir -p "$(dirname "$_lk")" 2>/dev/null || true

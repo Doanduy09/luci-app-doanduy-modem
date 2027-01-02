@@ -34,7 +34,8 @@
         "coreutils-timeout",
         "coreutils-stat",
         "jsonfilter",
-        "ubus"
+        "ubus",
+        "atinout"
       ],
       "conditional_depends": [],
       "conflicts": [],
@@ -46,6 +47,7 @@
         "root/usr/lib/doanduy_modem_vendors.sh",
         "root/usr/lib/doanduy_modem_catalog.sh",
         "root/usr/lib/doanduy_dialer_stash.sh",
+        "root/usr/libexec/rpcd/luci.sms-status",
         "root/etc/hotplug.d/tty/98-doanduy-modem-unpark"
       ],
       "conffiles": [
@@ -132,6 +134,7 @@
         "root/www/cgi-bin/mesh_join",
         "root/www/cgi-bin/mesh_ota",
         "root/www/cgi-bin/mesh_probe",
+        "htdocs/luci-static/resources/doanduy/card_shield_opt.js",
         "htdocs/luci-static/resources/doanduy/mesh_3d.js",
         "htdocs/luci-static/resources/doanduy/mesh_cutout.js",
         "htdocs/luci-static/resources/doanduy/mesh_router_matcher.js",
@@ -229,7 +232,6 @@
         "root/usr/bin/read_pcie_sms.lua",
         "root/usr/lib/lua/doanduy/mbim_qmi_sms.lua",
         "root/usr/libexec/rpcd/doanduy.sim",
-        "root/usr/libexec/rpcd/luci.sms-status",
         "htdocs/luci-static/resources/doanduy/tab_sms.js"
       ],
       "conffiles": [

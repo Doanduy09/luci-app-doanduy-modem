@@ -27,7 +27,7 @@ ACL_OBJECT_OWNER = {
     "doanduy.opt": "mesh",
     "doanduy.ota": "mesh",
     "doanduy.mwan": "mwan",
-    "luci.sms-status": "sms",
+    "luci.sms-status": ("sms", "rf"),
     "doanduy.sim": "sms",
     "doanduy.rf": "rf",
     "modem_ctrl": "rf",
@@ -94,9 +94,10 @@ def build_module_acl(short: str) -> dict | None:
         ubus_out = {}
         for obj, methods in (sec.get("ubus") or {}).items():
             owner = ACL_OBJECT_OWNER.get(obj)
-            if owner == short:
+            owners = owner if isinstance(owner, tuple) else ((owner,) if owner is not None else ())
+            if short in owners:
                 ubus_out[obj] = list(methods)
-            elif is_mesh and owner is None:
+            elif is_mesh and not owners:
                 # network.interface, uci
                 ubus_out[obj] = list(methods)
         if ubus_out:
@@ -317,6 +318,9 @@ def build_uci_default(short: str) -> str:
     raise ValueError(f"Unknown module short name: {short}")
 
 
+OFFLINE_SKIP_DEPS = {"coreutils-stty", "ip-bridge", "iputils-arping", "kmod-nft-bridge"}
+
+
 def expand_deps(info: dict, include_conditional: bool = True) -> list[str]:
     deps = list(info.get("depends") or [])
     if include_conditional:
@@ -324,10 +328,12 @@ def expand_deps(info: dict, include_conditional: bool = True) -> list[str]:
             m = re.match(r"^\+PACKAGE_(?:luci-base|firewall4):([A-Za-z0-9._-]+)$", cd)
             if m:
                 deps.append(m.group(1))
-    # Preserve order, drop duplicates
+    # Preserve order, drop duplicates and offline-incompatible conditional deps (aligned with build-ipk.yml)
     out = []
     seen = set()
     for d in deps:
+        if d in OFFLINE_SKIP_DEPS:
+            continue
         if d not in seen:
             out.append(d)
             seen.add(d)
@@ -432,7 +438,7 @@ def build_ipk(pkg: str, version: str, rel: int, title: str, deps: list[str], con
     ctrl_dir.mkdir(parents=True)
     lines = [
         f"Package: {pkg}",
-        f"Version: {version}-{rel}",
+        f"Version: {version}-r{rel}",
         f"Depends: {', '.join(deps)}" if deps else "Depends:",
         f"Section: luci",
         "Architecture: all",
