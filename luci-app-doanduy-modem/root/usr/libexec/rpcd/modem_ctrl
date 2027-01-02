@@ -857,9 +857,12 @@ EOF
 			local _sj_tmp="" _rfh_tmp=""
 			_sj_tmp=$(umask 077 && mktemp /tmp/dd_sig_json.XXXXXX 2>/dev/null || true)
 			if [ -n "$_sj_tmp" ]; then
-				printf '{"status":"ok","operator":"%s","rat":"%s","band":"%s","lte_primary":"%s","nr_primary":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","temp_c":"%s","thermal_state":"%s","sample_ts":%s,"score":%s}\n' \
-					"$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$lte_primary")" "$(san "$nr_primary")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "$(san "$max_t")" "$thermal_state" "$sample_ts" "${pct:-100}" > "$_sj_tmp"
+				printf '{"status":"ok","iface":"%s","operator":"%s","rat":"%s","band":"%s","lte_primary":"%s","nr_primary":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","temp_c":"%s","thermal_state":"%s","sample_ts":%s,"score":%s}\n' \
+					"$(san "$iface")" "$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$lte_primary")" "$(san "$nr_primary")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "$(san "$max_t")" "$thermal_state" "$sample_ts" "${pct:-100}" > "$_sj_tmp"
 				chmod 644 "$_sj_tmp" 2>/dev/null || true
+				local _safe_if=""
+				_safe_if=$(printf '%s' "$iface" | tr -cd 'A-Za-z0-9._-')
+				[ -n "$_safe_if" ] && cp -f "$_sj_tmp" "/tmp/duydoan5g_signal_cache_${_safe_if}.json" 2>/dev/null || true
 				mv -f "$_sj_tmp" /tmp/duydoan5g_signal_cache_json 2>/dev/null || rm -f "$_sj_tmp" 2>/dev/null || true
 			fi
 			# RAM-only 48-sample RF ring buffer (0 flash wear)

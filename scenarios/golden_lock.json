@@ -139,7 +139,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:42:46.755Z",
+      "verified_at": "2027-01-02T02:06:08.767Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
@@ -174,7 +174,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "a58cf0f76242b6bcf74aeb9d494fc4319196a15e4ce82cbd122e57807941990b",
+          "sha256": "8e832966a95e704a86812f195170e1600bf52447e616bc46886dcf15e1dea25b",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -284,8 +284,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-01T14:34:04.759Z",
-      "verified_on": "debian-v3-modular-lab-16of16-codex63-2027-01-01",
+      "verified_at": "2027-01-02T02:06:09.652Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -320,7 +320,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl": {
-          "sha256": "50b9e7497d0b59ddf16ec341d0eafac7a4f2aa7e237730c58aa8101b7a863fb1",
+          "sha256": "48dfa9580e01707a5068ec8232dbcf60492c1394117a5481702159b32994b8fa",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/README.md": {
@@ -2821,7 +2821,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:30:34.195Z",
+      "verified_at": "2027-01-02T02:06:10.526Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -2856,7 +2856,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "1ba3b7f47b6af31760d6ca3d334cef492fb1ceeeb6d155674cf3f18032afed78",
+          "sha256": "ba7007f629c6c6730924ca9013129e0217f877f30707c0ab92a72293ebf4a719",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -2961,7 +2961,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:30:35.939Z",
+      "verified_at": "2027-01-02T02:06:11.395Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -2978,7 +2978,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "922b48927a24197eeba841d80a5c1beafdd663f2771f4a0a260b84b8cb1466bb",
+          "sha256": "726a24e69905840c95836798206c80b18f7e4df295400e8588ce88205db08efe",
           "mode": "100644"
         },
         "scenarios/build_modular_packages.py": {

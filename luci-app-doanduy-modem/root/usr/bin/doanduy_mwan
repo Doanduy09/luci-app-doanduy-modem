@@ -5914,7 +5914,7 @@ update_passive_throughput_and_weights() {
                 _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_sig_cache_if" 2>/dev/null | head -n1)
             elif [ -r /tmp/duydoan5g_signal_cache_json ]; then
                 _sig_if=$(sed -n 's/.*"iface"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/duydoan5g_signal_cache_json 2>/dev/null | head -n1)
-                if [ -z "$_sig_if" ] || [ "$_sig_if" = "$iface" ]; then
+                if [ -n "$_sig_if" ] && [ "$_sig_if" = "$iface" ]; then
                     _rat_val=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /tmp/duydoan5g_signal_cache_json 2>/dev/null | head -n1)
                 fi
             fi

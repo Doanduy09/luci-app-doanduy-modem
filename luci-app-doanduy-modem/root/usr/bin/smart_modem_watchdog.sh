@@ -276,14 +276,18 @@ wd_morning_5g_resolve_netdev() {
 
 wd_morning_5g_traffic_active() {
     local _nd="$1" _rx1=0 _tx1=0 _rx2=0 _tx2=0 _d=0
-    [ -n "$_nd" ] && [ -r "/sys/class/net/${_nd}/statistics/rx_bytes" ] && [ -r "/sys/class/net/${_nd}/statistics/tx_bytes" ] || return 1
-    _rx1=$(cat "/sys/class/net/${_nd}/statistics/rx_bytes" 2>/dev/null || echo 0)
-    _tx1=$(cat "/sys/class/net/${_nd}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    if [ -z "$_nd" ] || [ ! -r "/sys/class/net/${_nd}/statistics/rx_bytes" ] || [ ! -r "/sys/class/net/${_nd}/statistics/tx_bytes" ]; then
+        printf 'unknown'
+        return 0
+    fi
+    _rx1=$(cat "/sys/class/net/${_nd}/statistics/rx_bytes" 2>/dev/null || echo "")
+    _tx1=$(cat "/sys/class/net/${_nd}/statistics/tx_bytes" 2>/dev/null || echo "")
     sleep 2
-    _rx2=$(cat "/sys/class/net/${_nd}/statistics/rx_bytes" 2>/dev/null || echo 0)
-    _tx2=$(cat "/sys/class/net/${_nd}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    _rx2=$(cat "/sys/class/net/${_nd}/statistics/rx_bytes" 2>/dev/null || echo "")
+    _tx2=$(cat "/sys/class/net/${_nd}/statistics/tx_bytes" 2>/dev/null || echo "")
+    case "$_rx1$_tx1$_rx2$_tx2" in ''|*[!0-9]*) printf 'unknown'; return 0 ;; esac
     _d=$(awk -v r1="$_rx1" -v t1="$_tx1" -v r2="$_rx2" -v t2="$_tx2" 'BEGIN{dr=(r2+0)-(r1+0); dt=(t2+0)-(t1+0); if(dr<0) dr=0; if(dt<0) dt=0; printf "%d", dr+dt}')
-    case "$_d" in ''|*[!0-9]*) return 1 ;; esac
+    case "$_d" in ''|*[!0-9]*) printf 'unknown'; return 0 ;; esac
     [ "$_d" -ge 8192 ] && { printf '%s' "$_d"; return 0; }
     return 1
 }
@@ -378,7 +382,20 @@ wd_morning_5g_recovery_tick() {
                 logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=cfun_airplane_toggle"
                 wd_morning_at_cmd "$_at" "AT+CFUN=4" 5 >/dev/null 2>&1 || true
                 sleep 2
-                wd_morning_at_cmd "$_at" "AT+CFUN=1" 5 >/dev/null 2>&1 || true
+                local _r_try=0 _r_ok=0
+                while [ "$_r_try" -lt 3 ]; do
+                    _r_try=$((_r_try + 1))
+                    if wd_morning_at_cmd "$_at" "AT+CFUN=1" 5 >/dev/null 2>&1; then
+                        _r_ok=1
+                        rm -f "${WD_RUN_DIR}/morning_5g_restore_needed" 2>/dev/null || true
+                        break
+                    fi
+                    sleep 2
+                done
+                if [ "$_r_ok" -ne 1 ]; then
+                    printf '%s\n' "$_hm" > "${WD_RUN_DIR}/morning_5g_restore_needed" 2>/dev/null || true
+                    logger -t doanduy-5g-am "morning_5g_recovery slot=${_slot} stage=cfun_restore_failed attempts=${_r_try}"
+                fi
                 sleep 12
                 ( { command exec 7>&-; } 2>/dev/null || true; ubus call "network.interface.${_iface}" up >/dev/null 2>&1 || true )
             fi
