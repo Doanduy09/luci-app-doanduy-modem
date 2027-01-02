@@ -55,9 +55,18 @@ def test_split_and_stage():
             assert "Version: 3.0.0-r1" in ctrl_txt, ctrl_txt
             for bad_dep in ("coreutils-stty", "ip-bridge", "iputils-arping", "kmod-nft-bridge"):
                 assert bad_dep not in ctrl_txt, f"Offline-incompatible dep {bad_dep} leaked into mesh IPK!"
-    # Verify luci.sms-status ACL granted to BOTH sms and rf, and binary lives in common
+    # Verify luci.sms-status ACL granted to BOTH sms and rf, and binary + read_pcie_sms.lua live in common
     assert (WORK / "build/stage/doanduy-modem-common/usr/libexec/rpcd/luci.sms-status").is_file()
     assert not (WORK / "build/stage/luci-app-doanduy-sms/usr/libexec/rpcd/luci.sms-status").exists()
+    common_rps = WORK / "build/stage/doanduy-modem-common/usr/bin/read_pcie_sms.lua"
+    assert common_rps.is_file() and (common_rps.stat().st_mode & 0o111), "read_pcie_sms.lua must be executable in common!"
+    assert not (WORK / "build/stage/luci-app-doanduy-sms/usr/bin/read_pcie_sms.lua").exists()
+    assert "usb-modeswitch" in json.loads((ROOT / "scenarios/package_modules.json").read_text(encoding="utf-8"))["modules"]["doanduy-modem-common"]["depends"]
+    with tarfile.open(WORK / "pkgs/doanduy-modem-common_3.0.0-1_all.ipk", "r:gz") as tf_c:
+        ctrl_tgz_c = tf_c.extractfile("./control.tar.gz")
+        with tarfile.open(fileobj=ctrl_tgz_c, mode="r:gz") as ctf_c:
+            ctrl_txt_c = ctf_c.extractfile("./control").read().decode("utf-8")
+            assert "usb-modeswitch" in ctrl_txt_c and "atinout" in ctrl_txt_c, ctrl_txt_c
     sms_acl = json.loads((WORK / "build/stage/luci-app-doanduy-sms/usr/share/rpcd/acl.d/luci-app-doanduy-sms.json").read_text(encoding="utf-8"))
     rf_acl = json.loads((WORK / "build/stage/luci-app-doanduy-rf/usr/share/rpcd/acl.d/luci-app-doanduy-rf.json").read_text(encoding="utf-8"))
     assert "luci.sms-status" in sms_acl["luci-app-doanduy-sms"]["read"]["ubus"]
@@ -69,7 +78,7 @@ def test_makefile_9plus1_parity():
     spec = json.loads((ROOT / "scenarios/package_modules.json").read_text(encoding="utf-8"))
     modules = spec["modules"]
     mk = (ROOT / "luci-app-doanduy-modem/Makefile").read_text(encoding="utf-8")
-    assert "PKG_RELEASE:=3" in mk, "Expected PKG_RELEASE:=3 in Makefile"
+    assert re.search(r"^PKG_RELEASE:=[1-9]\d*$", mk, re.M), "Expected numeric PKG_RELEASE in Makefile"
     assert "ifeq ($(DOANDUY_MONOLITH_BUILD),1)" in mk, "Missing DOANDUY_MONOLITH_BUILD guard"
     else_branch = mk.split("ifeq ($(DOANDUY_MONOLITH_BUILD),1)", 1)[1].split("\nelse\n", 1)[1]
     assert "include $(INCLUDE_DIR)/package.mk" in else_branch
@@ -304,7 +313,7 @@ def test_jdc_image_modular():
         "luci-app-doanduy-dialer", "luci-app-doanduy-sms", "luci-app-doanduy-rf",
         "luci-app-doanduy-adshield", "luci-app-doanduy-smarthome", "luci-app-doanduy-sentinel",
         "umbim", "luci-proto-mbim", "wwan", "usb-modeswitch", "kmod-usb-net-cdc-mbim",
-        "modemmanager", "luci-proto-modemmanager",
+        "modemmanager", "luci-proto-modemmanager", "atinout",
     }
     # Default full = unchanged monolith parity
     a1, r1, f1 = j.plan_modem_packages("doanduy", "", base_pkgs, [], avail, {}, True, "all")

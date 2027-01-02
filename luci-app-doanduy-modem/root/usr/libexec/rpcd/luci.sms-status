@@ -5842,19 +5842,66 @@ EOF
                 [ -z "$cur_iface" ] && cur_iface="duydoan_5g"
                 target_wwan_proto=""
                 _lsusb_note=""
+                _has_dd_dialer=0
+                [ -f /lib/netifd/proto/duydoan5g.sh ] && _has_dd_dialer=1
                 case "$mode" in
                     auto_lsusb)     target_proto="auto_lsusb" ;;
-                    wwan_smart|"")  target_proto="duydoan5g"; target_wwan_proto="auto" ;;
-                    xmm)            target_proto="duydoan5g"; target_wwan_proto="xmm" ;;
-                    quectel)        target_proto="duydoan5g"; target_wwan_proto="auto" ;;
-                    duydoan_mbim)   target_proto="duydoan5g"; target_wwan_proto="mbim" ;;
-                    duydoan_dhcp)   target_proto="duydoan5g"; target_wwan_proto="dhcp" ;;
-                    duydoan_qmi)    target_proto="duydoan5g"; target_wwan_proto="qmi" ;;
+                    wwan_smart|"")
+                        if [ "$_has_dd_dialer" -eq 1 ]; then
+                            target_proto="duydoan5g"; target_wwan_proto="auto"
+                        else
+                            { command exec 7>&- 5>&-; } 2>/dev/null || true
+                            echo '{"success":false,"code":"dialer_not_installed","message":"ROM không cài trình quay số DoanDuy (duydoan5g) — hãy chọn chuẩn MBIM / ModemManager / XMM / QMI / NCM / DHCP gốc!"}'
+                            exit 0
+                        fi
+                        ;;
+                    xmm)
+                        if [ "$_has_dd_dialer" -eq 1 ]; then
+                            target_proto="duydoan5g"; target_wwan_proto="xmm"
+                        elif [ -f /lib/netifd/proto/xmm.sh ]; then
+                            target_proto="xmm"
+                        elif [ -f /lib/netifd/proto/ncm.sh ]; then
+                            target_proto="ncm"
+                        else
+                            { command exec 7>&- 5>&-; } 2>/dev/null || true
+                            echo '{"success":false,"code":"dialer_not_installed","message":"ROM không cài trình quay số DoanDuy (duydoan5g) và thiếu proto XMM/NCM gốc!"}'
+                            exit 0
+                        fi
+                        ;;
+                    quectel)
+                        if [ "$_has_dd_dialer" -eq 1 ]; then
+                            target_proto="duydoan5g"; target_wwan_proto="auto"
+                        elif [ -f /lib/netifd/proto/qmi.sh ]; then
+                            target_proto="qmi"
+                        elif [ -f /lib/netifd/proto/mbim.sh ]; then
+                            target_proto="mbim"
+                        else
+                            { command exec 7>&- 5>&-; } 2>/dev/null || true
+                            echo '{"success":false,"code":"dialer_not_installed","message":"ROM không cài trình quay số DoanDuy (duydoan5g) và thiếu proto QMI/MBIM gốc!"}'
+                            exit 0
+                        fi
+                        ;;
+                    duydoan_mbim|duydoan_dhcp|duydoan_qmi)
+                        if [ "$_has_dd_dialer" -ne 1 ]; then
+                            { command exec 7>&- 5>&-; } 2>/dev/null || true
+                            echo '{"success":false,"code":"dialer_not_installed","message":"ROM không cài trình quay số DoanDuy (duydoan5g) — hãy chọn chuẩn MBIM / ModemManager / XMM / QMI / NCM / DHCP gốc!"}'
+                            exit 0
+                        fi
+                        case "$mode" in
+                            duydoan_mbim) target_proto="duydoan5g"; target_wwan_proto="mbim" ;;
+                            duydoan_dhcp) target_proto="duydoan5g"; target_wwan_proto="dhcp" ;;
+                            duydoan_qmi)  target_proto="duydoan5g"; target_wwan_proto="qmi" ;;
+                        esac
+                        ;;
                     xmm_native)
                         if [ -f /lib/netifd/proto/xmm.sh ]; then
                             target_proto="xmm"
-                        else
+                        elif [ "$_has_dd_dialer" -eq 1 ]; then
                             target_proto="duydoan5g"; target_wwan_proto="xmm"
+                        else
+                            { command exec 7>&- 5>&-; } 2>/dev/null || true
+                            echo '{"success":false,"code":"proto_not_installed","message":"ROM chưa cài proto XMM gốc!"}'
+                            exit 0
                         fi
                         ;;
                     mbim)           target_proto="mbim" ;;
@@ -5966,13 +6013,33 @@ EOF
                             fi
                             ;;
                         mbim|xmm|dhcp|qmi)
-                            target_proto="duydoan5g"
-                            target_wwan_proto="$DD_WWAN_PROTO"
-                            _lsusb_note="lsusb ${DD_WWAN_VIDPID} (${DD_WWAN_DESC}) -> chuẩn ${DD_WWAN_PROTO} (${DD_WWAN_MODE})"
+                            if [ "$_has_dd_dialer" -eq 1 ]; then
+                                target_proto="duydoan5g"
+                                target_wwan_proto="$DD_WWAN_PROTO"
+                                _lsusb_note="lsusb ${DD_WWAN_VIDPID} (${DD_WWAN_DESC}) -> chuẩn ${DD_WWAN_PROTO} (${DD_WWAN_MODE})"
+                            else
+                                _nat_p="$DD_WWAN_PROTO"
+                                [ "$_nat_p" = "xmm" ] && [ ! -f /lib/netifd/proto/xmm.sh ] && [ -f /lib/netifd/proto/ncm.sh ] && _nat_p="ncm"
+                                if [ "$_nat_p" = "dhcp" ] || [ -f "/lib/netifd/proto/${_nat_p}.sh" ]; then
+                                    target_proto="$_nat_p"
+                                    _lsusb_note="lsusb ${DD_WWAN_VIDPID} (${DD_WWAN_DESC}) -> native ${_nat_p} (${DD_WWAN_MODE})"
+                                else
+                                    { command exec 7>&- 5>&-; } 2>/dev/null || true
+                                    printf '{"success":false,"code":"proto_not_installed","message":"ROM không cài trình quay số DoanDuy và thiếu proto %s gốc cho card %s (%s)!"}\n' \
+                                        "$(json_esc "$_nat_p")" "$(json_esc "$DD_WWAN_VIDPID")" "$(json_esc "$DD_WWAN_DESC")"
+                                    exit 0
+                                fi
+                            fi
                             ;;
                         *)
-                            target_proto="duydoan5g"
-                            target_wwan_proto="auto"
+                            if [ "$_has_dd_dialer" -eq 1 ]; then
+                                target_proto="duydoan5g"
+                                target_wwan_proto="auto"
+                            else
+                                { command exec 7>&- 5>&-; } 2>/dev/null || true
+                                echo '{"success":false,"code":"dialer_not_installed","message":"ROM không cài trình quay số DoanDuy (duydoan5g) — không thể tự chọn chuẩn quay số!"}'
+                                exit 0
+                            fi
                             ;;
                     esac
                 fi

@@ -49,6 +49,7 @@ return baseclass.extend({
         var cellRes = ctx.cellRes || {};
         var rfStatus = ctx.rfStatus || {};
         var activePort = ctx.getActivePort();
+        var hasDialer = !(ctx && ctx.capabilities && ctx.capabilities.dialer === false);
 
         // ---------------- TAB 2: MODEM 5G & BĂNG TẦN ----------------
         // 1. Đổi TTL Né Bóp Băng Thông
@@ -112,13 +113,23 @@ return baseclass.extend({
             style: 'font-size: 12px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; font-family: monospace;'
         }, [renderLsusbBannerText(portsData && portsData.lsusb_wwan)]);
 
-        var ifaceSelect = E('select', { class: 'cbi-input-select', style: 'width: 100%; max-width: 440px; height: 38px; font-weight: 700; border-radius: 6px;' }, [
-            E('option', { value: 'auto_lsusb|auto' }, '🔍 Tự Động Quét lsusb & Áp Đúng Proto Theo Card (4G/5G: MBIM · XMM · DHCP · MM · QMI)'),
-            E('option', { value: 'wwan_smart|auto' }, '⭐ WWAN Smart Tự Động (Tất Cả Modem 4G/5G, L860-GL XMM, PCIe, USB, Điện thoại)'),
-            E('option', { value: 'duydoan_mbim|auto' }, '4G/5G MBIM Thông Minh (Sierra EM7455/EM919x · Dell DW5821e · Fibocom · Telit)'),
-            E('option', { value: 'xmm|auto' }, '4G LTE-A Intel XMM (Fibocom L860-GL / L850-GL / L830-EB · ttyACM + NCM)'),
-            E('option', { value: 'duydoan_dhcp|auto' }, '4G DHCP Thông Minh (ECM / RNDIS / HiLink / Quectel EC200 / Huawei / ZTE)'),
-            E('option', { value: 'duydoan_qmi|auto' }, '4G/5G QMI Thông Minh (Quectel EC25/EP06/RM500Q/RM520N · SIMCom)'),
+        var ifaceOptions = [
+            E('option', { value: 'auto_lsusb|auto' }, '🔍 Tự Động Quét lsusb & Áp Đúng Proto Theo Card (4G/5G: MBIM · XMM · DHCP · MM · QMI)')
+        ];
+        if (hasDialer) {
+            ifaceOptions.push(
+                E('option', { value: 'wwan_smart|auto' }, '⭐ WWAN Smart Tự Động (Tất Cả Modem 4G/5G, L860-GL XMM, PCIe, USB, Điện thoại)'),
+                E('option', { value: 'duydoan_mbim|auto' }, '4G/5G MBIM Thông Minh (Sierra EM7455/EM919x · Dell DW5821e · Fibocom · Telit)')
+            );
+        }
+        ifaceOptions.push(E('option', { value: 'xmm|auto' }, '4G LTE-A Intel XMM (Fibocom L860-GL / L850-GL / L830-EB · ttyACM + NCM)'));
+        if (hasDialer) {
+            ifaceOptions.push(
+                E('option', { value: 'duydoan_dhcp|auto' }, '4G DHCP Thông Minh (ECM / RNDIS / HiLink / Quectel EC200 / Huawei / ZTE)'),
+                E('option', { value: 'duydoan_qmi|auto' }, '4G/5G QMI Thông Minh (Quectel EC25/EP06/RM500Q/RM520N · SIMCom)')
+            );
+        }
+        ifaceOptions.push(
             E('option', { value: 'xmm|wwan0' }, 'Fibocom FM350-GL 5G USB (proto: xmm / wwan0)'),
             E('option', { value: 'quectel|wwan0' }, 'Quectel RM500Q / RM520N (proto: quectel / wwan0)'),
             E('option', { value: 'mbim|auto' }, 'MBIM Gốc OpenWrt (proto: mbim / tự tìm cdc-wdm đúng khe)'),
@@ -126,7 +137,8 @@ return baseclass.extend({
             E('option', { value: 'modemmanager|auto' }, 'ModemManager 4G/5G (proto: modemmanager / gắn sysfs tự động)'),
             E('option', { value: 'ecm|auto' }, 'ECM / DHCP Gốc OpenWrt (proto: dhcp / tự tìm usb0/eth1/wwan0 đúng khe)'),
             E('option', { value: 'rndis|auto' }, 'RNDIS / Tethering USB Gốc (proto: dhcp / tự tìm rndis0/usb0 đúng khe)')
-        ]);
+        );
+        var ifaceSelect = E('select', { class: 'cbi-input-select', style: 'width: 100%; max-width: 440px; height: 38px; font-weight: 700; border-radius: 6px;' }, ifaceOptions);
         (function hydrateIfaceSelect() {
             var ap = String((smsRes && smsRes.act_proto) || '').toLowerCase();
             var awp = String((smsRes && smsRes.act_wwan_proto) || 'auto').toLowerCase();
@@ -158,6 +170,9 @@ return baseclass.extend({
                         break;
                     }
                 }
+            }
+            if (!ifaceSelect.value && ifaceSelect.options.length > 0) {
+                ifaceSelect.value = ifaceSelect.options[0].value;
             }
         })();
 
@@ -318,6 +333,10 @@ return baseclass.extend({
             cardSelectorWrap.style.display = (modemsList.length >= 2) ? 'flex' : 'none';
         }
         function refreshDialerStateBadge(ifName) {
+            if (!hasDialer) {
+                dialerStateBadge.textContent = '🧭 Không dùng trình quay số DoanDuy · SMS & Mục ATI (AT) hoạt động độc lập';
+                return;
+            }
             var mySeq = cardSwitchSeq;
             callGetDialerState(ifName || selectedIface || '').then(function(r) {
                 if (mySeq !== cardSwitchSeq) return;

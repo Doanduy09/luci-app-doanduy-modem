@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:42:45.901Z",
+      "verified_at": "2027-01-02T02:28:54.629Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -139,7 +139,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:06:08.767Z",
+      "verified_at": "2027-01-02T02:28:54.635Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
@@ -219,7 +219,7 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T03:48:01.896Z",
+      "verified_at": "2027-01-02T02:28:54.640Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
@@ -251,7 +251,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "a013560d68c298b34ec4ba8d8e4d95bf39863f45810a99afa61805edbec4fbd9",
+          "sha256": "2d0fa0d776befe68048d94a29c8d80ab10c56934d8afd8f65eb0e093610f9b30",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -284,7 +284,7 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:06:09.652Z",
+      "verified_at": "2027-01-02T02:28:54.643Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
@@ -292,7 +292,7 @@
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js": {
-          "sha256": "2923f2e9a0247c8790791b78812b7359e6d2fac22e1d7752a627a770fdb5c69a",
+          "sha256": "848285711e8269bb981c56ed79029fe904a74ca9ee57a8d6d50cbcc652bcb158",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
@@ -353,8 +353,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:09:04.874Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2027-01-02T02:28:54.648Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -429,7 +429,7 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:35:20.235Z",
+      "verified_at": "2027-01-02T02:28:54.653Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
@@ -517,8 +517,8 @@
       "title": "Nhóm 06: Nhà Thông Minh Tự Nhận Diện IP, Thiết Bị Vô Hạn, S06 IR & Voice ESP32",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:09:05.117Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2027-01-02T02:28:54.657Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/06-smarthome/check-smarthome.sh"
       ],
@@ -589,7 +589,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:30:33.327Z",
+      "verified_at": "2027-01-02T02:28:54.757Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -2821,7 +2821,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:06:10.526Z",
+      "verified_at": "2027-01-02T02:28:54.763Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -2889,7 +2889,7 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:30:35.086Z",
+      "verified_at": "2027-01-02T02:28:54.766Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
@@ -2961,7 +2961,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:06:11.395Z",
+      "verified_at": "2027-01-02T02:28:54.768Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -2978,11 +2978,11 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "726a24e69905840c95836798206c80b18f7e4df295400e8588ce88205db08efe",
+          "sha256": "9aa25c6b57bc0621047d60e8ecf21a210e44d483db839b9ee6f5d70f673d9bdf",
           "mode": "100644"
         },
         "scenarios/build_modular_packages.py": {
-          "sha256": "6ef6753fa7dcf23aa724368174f907187b54428c689ef643c9c4db17e7d38c06",
+          "sha256": "8632a0098ed9f682688cc64e8014f0d18cc61f863d53329c5a35d3b9d30122f0",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -2990,7 +2990,7 @@
           "mode": "100755"
         },
         "scenarios/package_modules.json": {
-          "sha256": "761d66f1c075ad7e3765c02b05f12a3b577da0aaf53d4556c4305fe100bae562",
+          "sha256": "4642685aa8cc622af388d3e53e086728e3bd2e480af6068d915ee48ee0b7338e",
           "mode": "100644"
         },
         "scenarios/run_scenario.ps1": {
@@ -3002,7 +3002,7 @@
           "mode": "100755"
         },
         "scenarios/test_v3_modular.py": {
-          "sha256": "de7d709fff1e12955aae6c4b2dff98b98108bca3735a9ddac725eecae76e2283",
+          "sha256": "d57c65ef4104711a2873c388a10b1d2283340590ccb9a79ca682bb46f0bb4853",
           "mode": "100644"
         },
         "scenarios/verify_module_split.py": {

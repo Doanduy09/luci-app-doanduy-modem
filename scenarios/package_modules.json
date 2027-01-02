@@ -35,13 +35,22 @@
         "coreutils-stat",
         "jsonfilter",
         "ubus",
-        "atinout"
+        "atinout",
+        "usb-modeswitch"
       ],
-      "conditional_depends": [],
+      "conditional_depends": [
+        "+PACKAGE_luci-base:lua",
+        "+PACKAGE_luci-base:luci-lib-nixio",
+        "+PACKAGE_luci-base:coreutils-stty",
+        "+USB_SUPPORT:kmod-usb-acm",
+        "+USB_SUPPORT:kmod-usb-serial-option",
+        "+USB_SUPPORT:kmod-usb-serial-wwan"
+      ],
       "conflicts": [],
       "paths": [
         "root/usr/bin/modem_lock_run",
         "root/usr/bin/doanduy-modem-port",
+        "root/usr/bin/read_pcie_sms.lua",
         "root/usr/bin/restart_wwan",
         "root/usr/lib/doanduy_modem_common.sh",
         "root/usr/lib/doanduy_modem_vendors.sh",
@@ -229,7 +238,6 @@
       "conflicts": [],
       "paths": [
         "root/usr/bin/daily_vip_renew.sh",
-        "root/usr/bin/read_pcie_sms.lua",
         "root/usr/lib/lua/doanduy/mbim_qmi_sms.lua",
         "root/usr/libexec/rpcd/doanduy.sim",
         "htdocs/luci-static/resources/doanduy/tab_sms.js"

@@ -163,9 +163,12 @@ def build_uci_default(short: str) -> str:
     )
     if short == "common":
         return header + (
-            "chmod +x /usr/bin/modem_lock_run /usr/bin/doanduy-modem-port /usr/bin/restart_wwan "
+            "chmod +x /usr/bin/modem_lock_run /usr/bin/doanduy-modem-port /usr/bin/read_pcie_sms.lua /usr/bin/restart_wwan "
             "/etc/hotplug.d/tty/98-doanduy-modem-unpark 2>/dev/null || true\n"
             "chmod 644 /usr/lib/doanduy_modem_*.sh /usr/lib/doanduy_dialer_stash.sh 2>/dev/null || true\n"
+            "if [ ! -f /lib/netifd/proto/duydoan5g.sh ] && [ -r /usr/lib/doanduy_dialer_stash.sh ]; then\n"
+            "  ( . /usr/lib/doanduy_dialer_stash.sh; for _pf in $(uci -q show network 2>/dev/null | sed -n \"s/^network\\.\\([^.=]*\\)\\.proto='duydoan5g'$/\\1/p\"); do command -v dd_dialer_park_iface >/dev/null 2>&1 && DOANDUY_STASH_NO_RELOAD=1 dd_dialer_park_iface \"$_pf\" dialer_removed >/dev/null 2>&1 || true; done )\n"
+            "fi\n"
             "[ -f /usr/bin/at_mux ] && sed -i 's#^LOCK_FD_FILE=.*#LOCK_FD_FILE=$(_p=\"\"; for _a in \"${PORT:-}\" \"${DEV:-}\" \"${AT_PORT:-}\" \"$@\" \"$(cat /tmp/duydoan5g_at_port 2>/dev/null)\"; do case \"$_a\" in /dev/*) _p=\"$_a\"; break ;; esac; done; if [ -r /usr/lib/doanduy_modem_common.sh ]; then . /usr/lib/doanduy_modem_common.sh; fi; if command -v dd_at_lock_file_for_port >/dev/null; then dd_at_lock_file_for_port \"$_p\"; else printf \"/var/lock/modem_at.lock\"; fi)#' /usr/bin/at_mux 2>/dev/null || true\n"
             "exit 0\n"
         )
@@ -260,7 +263,7 @@ def build_uci_default(short: str) -> str:
         )
     if short == "sms":
         return header + (
-            "chmod +x /usr/bin/daily_vip_renew.sh /usr/bin/read_pcie_sms.lua /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/luci.sms-status 2>/dev/null || true\n"
+            "chmod +x /usr/bin/daily_vip_renew.sh /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/luci.sms-status 2>/dev/null || true\n"
             "mkdir -p /etc/config 2>/dev/null || true\n"
             "[ -f /etc/config/allowed_iccids.dat ] && chmod 600 /etc/config/allowed_iccids.dat 2>/dev/null || true\n"
             "[ -s /etc/config/sms_custom_time.dat ] || echo '01:25:30' > /etc/config/sms_custom_time.dat\n"
