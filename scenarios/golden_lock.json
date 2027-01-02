@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:30:30.341Z",
+      "verified_at": "2027-01-02T01:42:45.901Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -94,7 +94,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
-          "sha256": "e9f2f99226a1e43030f1a6aa9b920b2e8ca3390556a2b815797a29c81d293c9a",
+          "sha256": "33909f6cb969ca00b2fc48efc6095b8c55b9bb0db9c4138674f63b96ecd149ec",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
@@ -139,7 +139,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:30:31.191Z",
+      "verified_at": "2027-01-02T01:42:46.755Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
@@ -174,7 +174,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "388a9770cee66ca15857c3436531a0ffb0461b1de0e14ac21ba80774c31d3946",
+          "sha256": "a58cf0f76242b6bcf74aeb9d494fc4319196a15e4ce82cbd122e57807941990b",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {

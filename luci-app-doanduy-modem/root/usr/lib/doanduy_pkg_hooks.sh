@@ -1424,7 +1424,7 @@ _dd_clear_morning_5g_cron() {
 	(
 		if command -v flock >/dev/null 2>&1; then
 			{ command exec 6>>"$_lk"; } 2>/dev/null || exit 0
-			flock -x -w 5 6 2>/dev/null || exit 0
+			_wi=0; while ! flock -x -n 6 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 50 ] && exit 0; usleep 100000 2>/dev/null || sleep 1; done
 		fi
 		grep -qF "# DOANDUY_5G_AM" "$_cf" 2>/dev/null || exit 0
 		_tmp="${_cf}.tmp.$$"
