@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.771Z",
+      "verified_at": "2027-01-02T03:01:10.878Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -50,7 +50,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark": {
-          "sha256": "e0f6bdd5d9cc232434eeab0e38504fe6ff3ed56df9e9d988b9013a9161c01903",
+          "sha256": "9917b15a6b3d676f7a3a3d789a9def54ef591d846f2e6570831e04ac2202c8cb",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_access": {
@@ -139,7 +139,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.785Z",
+      "verified_at": "2027-01-02T03:01:10.886Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
@@ -219,7 +219,7 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.793Z",
+      "verified_at": "2027-01-02T03:01:10.891Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
@@ -284,7 +284,7 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.798Z",
+      "verified_at": "2027-01-02T03:01:10.894Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
@@ -353,7 +353,7 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.803Z",
+      "verified_at": "2027-01-02T03:01:10.900Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
@@ -429,7 +429,7 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.809Z",
+      "verified_at": "2027-01-02T03:01:10.906Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
@@ -517,7 +517,7 @@
       "title": "Nhóm 06: Nhà Thông Minh Tự Nhận Diện IP, Thiết Bị Vô Hạn, S06 IR & Voice ESP32",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.813Z",
+      "verified_at": "2027-01-02T03:01:10.909Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/06-smarthome/check-smarthome.sh"
@@ -589,7 +589,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.920Z",
+      "verified_at": "2027-01-02T03:01:11.025Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -2821,7 +2821,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.924Z",
+      "verified_at": "2027-01-02T03:01:11.031Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -2889,7 +2889,7 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.927Z",
+      "verified_at": "2027-01-02T03:01:11.034Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
@@ -2961,7 +2961,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T02:54:13.929Z",
+      "verified_at": "2027-01-02T03:01:11.036Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
