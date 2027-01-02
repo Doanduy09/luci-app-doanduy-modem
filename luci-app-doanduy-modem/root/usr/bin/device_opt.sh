@@ -269,6 +269,17 @@ detect_hw() {
 		[ "$t" -ge 10 ] && [ "$t" -le 125 ] && { [ -z "$TEMP_C" ] || [ "$t" -gt "$TEMP_C" ]; } && TEMP_C="$t"
 	done
 
+	THERMAL_GUARD_ACTIVE=0
+	if { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "${HW_CORES:-4}" -le 2 ]; then
+		if [ "$MEM_MB" -gt 256 ] && [ "$MEM_MB" -le 768 ]; then
+			CFG_CONNTRACK=32768; CFG_BACKLOG=4096; CFG_SOMAX=2048
+		fi
+		if [ -n "${TEMP_C:-}" ] && [ "${TEMP_C:-0}" -ge 68 ] 2>/dev/null; then
+			THERMAL_GUARD_ACTIVE=1
+			CFG_BUF=2097152
+		fi
+	fi
+
 	TCP_CC=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo "cubic")
 	AVAIL_CC=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || echo "cubic")
 	FLOW_SW=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)
@@ -629,11 +640,17 @@ apply_soc_tuning() {
 						;;
 					phy*|ra*|rax*|apcli*|apclix*)
 						_write_rps_non_usb "$ifpath" "$_mtk2_wf"
+						if [ "${THERMAL_GUARD_ACTIVE:-0}" = "1" ] && [ "$MTK_HNAT_EXPLICIT_OFF" = "1" ]; then
+							case "$ifn" in apcli*) ip link set dev "$ifn" txqueuelen 500 2>/dev/null || true ;; esac
+						fi
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo 2 > "$q" 2>/dev/null || true
 						done
+						if [ "${THERMAL_GUARD_ACTIVE:-0}" = "1" ] && [ "$MTK_HNAT_EXPLICIT_OFF" = "1" ]; then
+							case "$ifn" in dd_l2_*) ip link set dev "$ifn" txqueuelen 500 2>/dev/null || true ;; esac
+						fi
 						;;
 				esac
 			done
@@ -1390,6 +1407,7 @@ cmd_doctor() {
 	json_add_string "wwan_rat" "$_wwan_rat"
 	json_add_string "wan_driver" "${WAN_DRIVER:-}"
 	json_add_string "wan_rps_mask" "${WAN_RPS_MASK:-}"
+	json_add_boolean "thermal_guard_active" "${THERMAL_GUARD_ACTIVE:-0}"
 	json_dump
 }
 

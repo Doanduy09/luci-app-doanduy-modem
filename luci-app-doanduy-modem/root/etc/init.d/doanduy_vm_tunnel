@@ -40,6 +40,36 @@ start_service() {
 	procd_set_param command /bin/sh -c '
 		_host="$1"; _user="$2"; _key="$3"; _port="$4"; _cf="$5"; _db="$6"
 		[ -r "$_key" ] && [ -x "$_db" ] || exit 0
+		_cache_dir="/mnt/mmcblk0p27/.doanduy_bin_cache"
+		_cache_bin="${_cache_dir}/cloudflared"
+		_cache_sha="${_cache_bin}.sha256"
+		if [ -x "$_cf" ]; then
+			_mem_kb=$(awk '\''/^MemTotal:/{print $2; exit}'\'' /proc/meminfo 2>/dev/null || echo 0)
+			_ov_kb=$(df -Pk /overlay 2>/dev/null | awk '\''NR==2{print $4}'\'')
+			if [ "${_mem_kb:-0}" -ge 400000 ] 2>/dev/null && [ "${_ov_kb:-0}" -ge 131072 ] 2>/dev/null; then
+				grep -Fxq '\''/usr/bin/cloudflared'\'' /etc/sysupgrade.conf 2>/dev/null || printf '\''/usr/bin/cloudflared\n'\'' >> /etc/sysupgrade.conf
+			fi
+			if grep -qs '\'' /mnt/mmcblk0p27 '\'' /proc/mounts 2>/dev/null && [ ! -L "$_cache_dir" ]; then
+				_em_kb=$(df -Pk /mnt/mmcblk0p27 2>/dev/null | awk '\''NR==2{print $4}'\'')
+				if [ "${_em_kb:-0}" -ge 131072 ] 2>/dev/null; then
+					mkdir -p "$_cache_dir" 2>/dev/null && chmod 700 "$_cache_dir" 2>/dev/null || true
+					_cur_sha=$(sha256sum "$_cf" 2>/dev/null | awk '\''{print $1}'\'')
+					_old_sha=$(cat "$_cache_sha" 2>/dev/null || true)
+					if [ -n "$_cur_sha" ] && { [ ! -x "$_cache_bin" ] || [ "$_cur_sha" != "$_old_sha" ]; }; then
+						cp -f "$_cf" "${_cache_bin}.tmp.$$" 2>/dev/null && chmod 755 "${_cache_bin}.tmp.$$" 2>/dev/null && mv -f "${_cache_bin}.tmp.$$" "$_cache_bin" 2>/dev/null && printf '\''%s\n'\'' "$_cur_sha" > "${_cache_sha}.tmp.$$" && mv -f "${_cache_sha}.tmp.$$" "$_cache_sha" 2>/dev/null || rm -f "${_cache_bin}.tmp.$$" "${_cache_sha}.tmp.$$" 2>/dev/null || true
+					fi
+				fi
+			fi
+		fi
+		if [ ! -x "$_cf" ] && [ -f "$_cache_bin" ] && [ ! -L "$_cache_bin" ] && [ -f "$_cache_sha" ] && [ ! -L "$_cache_sha" ]; then
+			_own=$(stat -c '\''%u'\'' "$_cache_bin" 2>/dev/null || echo 1)
+			_exp_sha=$(cat "$_cache_sha" 2>/dev/null || true)
+			_got_sha=$(sha256sum "$_cache_bin" 2>/dev/null | awk '\''{print $1}'\'')
+			if [ "$_own" = "0" ] && [ -n "$_exp_sha" ] && [ "$_got_sha" = "$_exp_sha" ]; then
+				cp -f "$_cache_bin" "${_cf}.tmp.$$" 2>/dev/null && chmod 755 "${_cf}.tmp.$$" 2>/dev/null && mv -f "${_cf}.tmp.$$" "$_cf" 2>/dev/null || rm -f "${_cf}.tmp.$$" 2>/dev/null || true
+				logger -t doanduy_vm_tunnel "Restored /usr/bin/cloudflared offline from verified eMMC cache" 2>/dev/null || true
+			fi
+		fi
 		if [ ! -x "$_cf" ]; then
 			_try=0
 			while [ "$_try" -lt 6 ] && [ ! -x "$_cf" ]; do
@@ -53,8 +83,8 @@ start_service() {
 				sleep 15
 			done
 			if [ ! -x "$_cf" ]; then
-				logger -t doanduy_vm_tunnel "WARN: /usr/bin/cloudflared missing after sysupgrade and feed install failed; retrying in 120s" 2>/dev/null || true
-				sleep 120
+				logger -t doanduy_vm_tunnel "WARN: /usr/bin/cloudflared missing after sysupgrade (offline cache & feed failed); retrying in 300s" 2>/dev/null || true
+				sleep 300
 				exit 1
 			fi
 		fi
@@ -109,8 +139,8 @@ start_service() {
 			-R "127.0.0.1:${_port}:127.0.0.1:22" \
 			"${_user}@${_host}"
 	' _ "$TUNNEL_HOST" "$TUNNEL_USER" "$TUNNEL_KEY" "$_eff_port" "$CLOUDFLARED_BIN" "$DBCLIENT_BIN"
-	# procd retry=0 means infinite retries (never abandon reverse tunnel after transient ISP drops)
-	procd_set_param respawn 3600 30 0
+	# Bounded procd retries to prevent infinite loop when WAN/feed is permanently offline
+	procd_set_param respawn 3600 30 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
