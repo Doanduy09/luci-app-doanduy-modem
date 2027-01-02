@@ -358,7 +358,7 @@ _doanduy_is_live_mwan_pid() {
 # Shared leaf-level MediaTek vendor HNAT hook_toggle reconciler.
 # Lock order (strictly leaf): doanduy_mtk_hnat.lock -> hnat-detect.lock (contends with ucode fs.lock('x')).
 # Fails closed (exit 75) when flock is missing or busy. Never touches rxppd bridge membership.
-# Usage: doanduy_reconcile_mtk_hnat [mesh_wl_tun|mwan] [1|0]
+# Usage: doanduy_reconcile_mtk_hnat [mesh_wl_tun|mwan|usb_wwan] [1|0]
 # Exit codes: 0 = ok, 2 = ok (hook_toggle state changed), 75 = lock/read deferred, 1 = write failed (state retained)
 doanduy_reconcile_mtk_hnat() {
 	local _reason="${1:-}" _want="${2:-}"
@@ -398,7 +398,7 @@ doanduy_reconcile_mtk_hnat() {
 
 		# 1) Apply explicit caller reason update
 		case "$_reason" in
-			mesh_wl_tun|mwan)
+			mesh_wl_tun|mwan|usb_wwan)
 				if [ "$_want" = "1" ]; then
 					printf '1\n' > "${_dir}/${_reason}.inhibit" 2>/dev/null || true
 				elif [ "$_want" = "0" ]; then
@@ -408,7 +408,14 @@ doanduy_reconcile_mtk_hnat() {
 		esac
 
 		# 2) Self-discovering live wireless tunnel state (H1) & runtime MWAN ownership check (M4)
-		local _mesh_inh=0 _mwan_inh=0 _tacc_fp="" _mwan_en="" _mwan_dir="" _mwan_pid_f="" _mwan_st_f="" _mpid="" _st_ts=0 _up_s=0
+		local _mesh_inh=0 _mwan_inh=0 _usb_inh=0 _tacc_fp="" _mwan_en="" _mwan_dir="" _mwan_pid_f="" _mwan_st_f="" _mpid="" _st_ts=0 _up_s=0
+		if [ "$_reason" = "usb_wwan" ] && [ "$_want" = "1" ]; then
+			_usb_inh=1
+		elif [ "$_reason" = "usb_wwan" ] && [ "$_want" = "0" ]; then
+			_usb_inh=0
+		elif [ -f "${_dir}/usb_wwan.inhibit" ]; then
+			_usb_inh=1
+		fi
 		if [ "$_reason" = "mesh_wl_tun" ] && [ "$_want" = "0" ]; then
 			_mesh_inh=0
 		elif [ "${DOANDUY_MTK_HNAT_TRUST_MARKERS:-0}" = "1" ]; then
@@ -492,7 +499,7 @@ doanduy_reconcile_mtk_hnat() {
 		esac
 
 		# 5) Reconcile without redundant writes; retain recovery state on write failure (M3)
-		if [ "$_mesh_inh" = "1" ] || [ "$_mwan_inh" = "1" ]; then
+		if [ "$_mesh_inh" = "1" ] || [ "$_mwan_inh" = "1" ] || [ "$_usb_inh" = "1" ]; then
 			if [ ! -f "${_dir}/inhibited" ]; then
 				# Require durable atomic snapshot before disabling an originally enabled hook
 				_oe_tmp="${_dir}/orig_enabled.tmp.$$"

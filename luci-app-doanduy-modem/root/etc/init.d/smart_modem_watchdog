@@ -10,6 +10,33 @@ start_service() {
 		/bin/sh /etc/config/doanduy_subnet_rb.sh </dev/null >/dev/null 2>&1 &
 	fi
 	[ -x /usr/bin/smart_modem_watchdog.sh ] || return 0
+	# Reclaim any unmanaged orphan (PPid=1, not owned by procd) holding /var/lock/smart_modem_watchdog.lock to avoid 6x procd crashloop
+	local _procd_pid="" _pf="" _p="" _pp="" _cmd="" _wi=0
+	if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+		_procd_pid=$(ubus call service list '{"name":"smart_modem_watchdog"}' 2>/dev/null | jsonfilter -e '@.smart_modem_watchdog.instances.instance1.pid' 2>/dev/null | tr -cd '0-9')
+	fi
+	for _pf in /proc/[0-9]*; do
+		_p="${_pf##*/}"
+		[ "$_p" != "$$" ] && [ "$_p" != "$_procd_pid" ] || continue
+		[ -r "${_pf}/cmdline" ] && [ -r "${_pf}/status" ] || continue
+		_cmd=$(tr '\000' ' ' < "${_pf}/cmdline" 2>/dev/null || true)
+		case "$_cmd" in
+			*"/usr/bin/smart_modem_watchdog.sh --"*|*"/usr/bin/smart_modem_watchdog.sh status"*) continue ;;
+			*"/usr/bin/smart_modem_watchdog.sh"*)
+				_pp=$(awk '/^PPid:/{print $2; exit}' "${_pf}/status" 2>/dev/null || echo 0)
+				if [ "$_pp" = "1" ]; then
+					kill -TERM "$_p" 2>/dev/null || true
+				fi
+				;;
+		esac
+	done
+	if command -v flock >/dev/null 2>&1 && [ -e /var/lock/smart_modem_watchdog.lock ]; then
+		while [ "$_wi" -lt 6 ]; do
+			( flock -n 9 ) 9<"/var/lock/smart_modem_watchdog.lock" 2>/dev/null && break
+			_wi=$((_wi + 1))
+			usleep 500000 2>/dev/null || sleep 1
+		done
+	fi
 	procd_open_instance
 	procd_set_param command /usr/bin/smart_modem_watchdog.sh
 	procd_set_param respawn 3600 10 5

@@ -6161,7 +6161,7 @@ _commit_game_latch() {
     [ -r "$RUN_DIR/game_latch" ] && _prev_line=$(cat "$RUN_DIR/game_latch" 2>/dev/null || true)
     _prev_idx="${_prev_line%%|*}"
     if [ "$_gidx" != "$_prev_idx" ]; then
-        printf '%s|%s\n' "$_gidx" "$(mono_s)" > "$RUN_DIR/game_latch"
+        printf '%s|%s\n' "$_gidx" "$(mono_s)" > "$RUN_DIR/game_latch.tmp" && mv -f "$RUN_DIR/game_latch.tmp" "$RUN_DIR/game_latch"
     fi
 }
 
@@ -6876,6 +6876,18 @@ EOF_ZS
                                 exit
                             }
                             if(age<120 || (irtt-crtt)<35 || (irtt*100)<=(crtt*135)) print 1; else print 0
+                        }')
+                        [ "$_keep_inc" = "1" ] && BEST_GAME_IDX="$_g_lidx"
+                    elif [ "$_inc_cong" -eq 1 ] && [ "$_cand_cong" -eq 0 ]; then
+                        _g_age=$((now - _g_lts))
+                        [ "$_g_age" -lt 0 ] && _g_age=0
+                        _keep_inc=$(awk -v ir="$_inc_row" -v cr="$_cand_row" -v age="$_g_age" 'BEGIN{
+                            split(ir,i,"|"); split(cr,c,"|");
+                            irtt=i[3]+0; crtt=c[3]+0;
+                            if(irtt<=0 || irtt>=150) {print 0; exit}
+                            if(age<45) {print 1; exit}
+                            if(crtt>0 && (irtt-crtt)<20) {print 1; exit}
+                            print 0
                         }')
                         [ "$_keep_inc" = "1" ] && BEST_GAME_IDX="$_g_lidx"
                     fi

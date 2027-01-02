@@ -3256,12 +3256,17 @@ publish_netifd_up() {
     flush_stale_datapath_on_ip_change "$_prev_v4" "$_prev_v6" "$v4" "$v6" "${_prev_drop:-0}" "$_prev_gen" "$_cur_gen"
     mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
     printf '%s|%s|0|%s\n' "$v4" "$v6" "$_cur_gen" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
-    if [ -w /sys/kernel/debug/hnat/hook_toggle ] && grep -qE "^DRIVER=(cdc_mbim|qmi_wwan)$" "/sys/class/net/${IFNAME}/device/uevent" 2>/dev/null; then
-        if [ ! -r /sys/kernel/debug/hnat/external_interface ] || awk -v n="$IFNAME" '$1=="ext" && $4==n{f=1} END{exit !f}' /sys/kernel/debug/hnat/external_interface 2>/dev/null; then
-            if grep -q "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null; then
+    if [ -e /sys/kernel/debug/hnat/hook_toggle ] && grep -qE "^DRIVER=(cdc_mbim|qmi_wwan)$" "/sys/class/net/${IFNAME}/device/uevent" 2>/dev/null; then
+        if [ ! -r /sys/kernel/debug/hnat/external_interface ] || ! awk -v n="$IFNAME" '$1=="ext" && $4==n{f=1} END{exit !f}' /sys/kernel/debug/hnat/external_interface 2>/dev/null; then
+            if [ -r /usr/lib/doanduy_offload.sh ]; then
+                ( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat usb_wwan 1 ) >/dev/null 2>&1 && \
+                    logger -t duydoan5g "Inhibited mtk_hnat for ${IFNAME} (unregistered cdc_mbim/qmi_wwan)" || true
+            elif [ -w /sys/kernel/debug/hnat/hook_toggle ] && grep -q "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null; then
                 echo 0 > /sys/kernel/debug/hnat/hook_toggle 2>/dev/null && \
                     logger -t duydoan5g "Disabled mtk_hnat hook_toggle for ${IFNAME} (unpatched kernel cdc_mbim/qmi_wwan)" || true
             fi
+        elif [ -r /usr/lib/doanduy_offload.sh ]; then
+            ( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat usb_wwan 0 ) >/dev/null 2>&1 || true
         fi
     fi
     dd_phase_set "ONLINE" "connected" 2>/dev/null || true

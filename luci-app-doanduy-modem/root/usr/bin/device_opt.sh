@@ -1093,8 +1093,23 @@ EOF
 			_opt_tx_commit_pkg firewall "set @defaults[0].tcpcca=bbr" || true
 		fi
 		mwan_owns_offload && return 0
-		if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
+		if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ]; then
 			if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
+				update_offload_locked 0 0 1 || return 1
+			fi
+		elif [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
+			local _hnat_inh=0 _is_l2=0 _tproxy=0 _opt_r="${DOANDUY_OPT_ROOT:-}"
+			[ -f "${_opt_r}/tmp/run/doanduy_mtk_hnat/inhibited" ] && _hnat_inh=1
+			[ "$(cat "${_opt_r}/tmp/doanduy_mesh_svc_mode" 2>/dev/null | tr -d ' \r\n')" = "l2_node" ] && _is_l2=1
+			if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+			   [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+			   [ "$(uci -q get openclash.config.enable 2>/dev/null || echo 0)" = "1" ]; then
+				_tproxy=1
+			fi
+			if [ "$_hnat_inh" = "1" ] && [ "$_is_l2" = "0" ] && [ "$_tproxy" = "0" ]; then
+				# L3 router with vendor HNAT inhibited (e.g. unpatched USB WWAN): use fw4 software flow offload fallback
+				update_offload_locked 1 0 1 || return 1
+			elif [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
 				update_offload_locked 0 0 1 || return 1
 			fi
 		elif [ "$SOC_TYPE" = "qualcomm_ipq_mainline" ] || [ "$SOC_TYPE" = "rockchip_armv8" ] || [ "$SOC_TYPE" = "x86_64" ]; then

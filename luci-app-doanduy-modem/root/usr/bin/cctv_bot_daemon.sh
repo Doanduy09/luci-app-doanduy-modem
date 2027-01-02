@@ -3214,14 +3214,36 @@ dispatch_video_internal() {
 		tg_ok=1
 	else
 		logger -t cctv_bot "Uploading ${video_file} (${f_size_disp}) for ${cam_name} -> Telegram..."
-		local safe_btok="" _mbim_pace="" _def_dev="" _tg_cfg="" _tg_res_f="" _old_umask="" _tg_trc=0
+		local safe_btok="" _mbim_pace="" _def_dev="" _tg_cfg="" _tg_res_f="" _old_umask="" _tg_trc=0 _tg_ul_lock="${LOCK_DIR}/cctv_tg_upload.lock" _tg_ul_held=0 _ul_wait=0
+		if command -v flock >/dev/null 2>&1; then
+			mkdir -p "$(dirname "$_tg_ul_lock")" 2>/dev/null || true
+			if { command exec 7>>"$_tg_ul_lock"; } 2>/dev/null; then
+				while ! flock -x -n 7 2>/dev/null; do
+					if _has_live_vault_revoking_flag; then
+						{ command exec 7>&-; } 2>/dev/null || true
+						logger -t cctv_bot "⚠️ Hủy chờ upload Telegram cho ${cam_name} do Kho Key đang cập nhật quyền!"
+						enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
+						_disp_ret 1; return $?
+					fi
+					_ul_wait=$((_ul_wait + 1))
+					if [ "$_ul_wait" -ge 180 ]; then
+						{ command exec 7>&-; } 2>/dev/null || true
+						logger -t cctv_bot "⚠️ Cổng upload Telegram bận quá 180s cho ${cam_name} — hoãn thử lại!"
+						enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
+						_disp_ret 1; return $?
+					fi
+					sleep 1
+				done
+				_tg_ul_held=1
+			fi
+		fi
 		safe_btok=$(curl_cfg_escape "$b_token")
 		_def_dev=$(ip -4 route get 149.154.167.220 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
 		case "$_def_dev" in
-			wwan*|usb*|rmnet*|mhi*) _mbim_pace="--limit-rate 2500k" ;;
+			wwan*|usb*|rmnet*|mhi*) _mbim_pace="--limit-rate ${CCTV_UPLOAD_LIMIT_RATE:-1500k}" ;;
 		esac
 		if [ -z "$_mbim_pace" ] && [ "$MAX_CONCURRENT_UPLOADS" -le 1 ]; then
-			_mbim_pace="--limit-rate 4000k"
+			_mbim_pace="--limit-rate ${CCTV_UPLOAD_LIMIT_RATE:-4000k}"
 		fi
 		# Grok A2: Store Telegram bot token in a mode-0600 curl -K temp config file created under umask 077 and cleaned in trap!
 		_old_umask=$(umask)
@@ -3230,12 +3252,17 @@ dispatch_video_internal() {
 		_tg_res_f=$(mktemp /tmp/.cctv_curl_res.XXXXXX 2>/dev/null || true)
 		umask "$_old_umask"
 		if [ -z "$_tg_cfg" ] || [ -L "$_tg_cfg" ] || [ ! -f "$_tg_cfg" ] || [ -z "$_tg_res_f" ] || [ -L "$_tg_res_f" ]; then
+			[ "$_tg_ul_held" = "1" ] && { command exec 7>&-; } 2>/dev/null || true
 			rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true
 			enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
 			_disp_ret 1; return $?
 		fi
-		chmod 600 "$_tg_cfg" "$_tg_res_f" 2>/dev/null || { rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true; enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"; _disp_ret 1; return $?; }
-		_tg_cleanup_tmp() { rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true; }
+		chmod 600 "$_tg_cfg" "$_tg_res_f" 2>/dev/null || { [ "$_tg_ul_held" = "1" ] && { command exec 7>&-; } 2>/dev/null || true; rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true; enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"; _disp_ret 1; return $?; }
+		_tg_cleanup_tmp() {
+			rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true
+			[ "$_tg_ul_held" = "1" ] && { command exec 7>&-; } 2>/dev/null || true
+			_tg_ul_held=0
+		}
 		printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$safe_btok" > "$_tg_cfg"
 		_tg_do_post() {
 			local _field="$1"

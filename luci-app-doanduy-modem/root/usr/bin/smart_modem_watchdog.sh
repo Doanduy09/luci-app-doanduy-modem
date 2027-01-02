@@ -246,6 +246,23 @@ wd_morning_5g_query_rat() {
         fi
     fi
     if [ -n "$_icache" ]; then
+        local _now_ep=0 _c_ts=0 _c_mt=0 _c_age=0
+        _now_ep=$(date +%s 2>/dev/null || echo 0)
+        _c_ts=$(sed -n 's/.*"sample_ts"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$_icache" 2>/dev/null | head -n1)
+        if command -v stat >/dev/null 2>&1; then
+            _c_mt=$(stat -c '%Y' "$_icache" 2>/dev/null || echo 0)
+        fi
+        case "${_c_ts:-0}" in ''|*[!0-9]*) _c_ts=0 ;; esac
+        case "${_c_mt:-0}" in ''|*[!0-9]*) _c_mt=0 ;; esac
+        [ "$_c_ts" -gt 0 ] 2>/dev/null && _c_mt="$_c_ts"
+        if [ "$_now_ep" -gt 0 ] 2>/dev/null && [ "$_c_mt" -gt 0 ] 2>/dev/null; then
+            _c_age=$((_now_ep - _c_mt))
+            if [ "$_c_age" -gt 300 ] || [ "$_c_age" -lt -60 ]; then
+                echo "UNKNOWN"; return 0
+            fi
+        elif [ "$_now_ep" -gt 0 ] 2>/dev/null; then
+            echo "UNKNOWN"; return 0
+        fi
         _rat=$(sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_icache" 2>/dev/null | head -n1)
         case "$_rat" in
             *5G*|*NR5G*|*NR*)
@@ -331,6 +348,12 @@ wd_morning_5g_recovery_tick() {
         _meta="/tmp/duydoan5g_modem_meta"
         [ -r "$_meta" ] || exit 0
         _iface=$(wd_read_meta_kv "$_meta" META_IFACE); [ -n "$_iface" ] || _iface="duydoan_5g"
+        # Skip & clear stale cache when interface is stashed or marked NO_SIM
+        if [ "$(uci -q get "doanduy_5g_stash.${_iface}" 2>/dev/null || true)" = "stash" ] || [ -f "${WD_RUN_DIR}/sim_absent_${_iface}" ]; then
+            rm -f /tmp/duydoan5g_signal_cache_json "/tmp/duydoan5g_signal_cache_${_iface}.json" 2>/dev/null || true
+            logger -t doanduy-5g-am "morning_5g_check slot=${_slot} iface=${_iface} status=skip_no_sim_or_stashed"
+            exit 0
+        fi
         _drv=$(wd_read_meta_kv "$_meta" META_DRV)
         _vid=$(wd_read_meta_kv "$_meta" META_USB_VID | tr 'A-F' 'a-f')
         _at=$(wd_read_meta_kv "$_meta" META_AT_PORT)

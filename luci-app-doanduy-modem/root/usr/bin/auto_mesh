@@ -5796,11 +5796,13 @@ _mesh_sync_mtk_hnat_now() {
 }
 
 _mesh_teardown_l2_tunnels() {
-	local _prefix="${1:-$FLAT_L2_TUN_PREFIX}" _d="" _bn=""
+	local _prefix="${1:-$FLAT_L2_TUN_PREFIX}" _d="" _bn="" _tore_down=0
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	for _d in /sys/class/net/${_prefix}*; do
 		[ -e "$_d" ] || continue
 		_bn=$(basename "$_d")
+		_tore_down=1
+		command -v bridge >/dev/null 2>&1 && bridge fdb flush dev "$_bn" 2>/dev/null || true
 		ip link set dev "$_bn" nomaster 2>/dev/null || true
 		ip link set dev "$_bn" down 2>/dev/null || true
 		ip link del dev "$_bn" 2>/dev/null || true
@@ -5811,6 +5813,9 @@ _mesh_teardown_l2_tunnels() {
 		nft delete table arp dd_mesh_l2_arp_guard 2>/dev/null || true
 		nft delete table ip dd_mesh_gre_ecn 2>/dev/null || true
 		nft delete table inet dd_mesh_mss 2>/dev/null || true
+	fi
+	if [ "$_tore_down" = "1" ]; then
+		command -v conntrack >/dev/null 2>&1 && conntrack -F >/dev/null 2>&1 || true
 	fi
 	_mesh_sync_mtk_hnat_now
 }
@@ -7200,6 +7205,9 @@ _mesh_ensure_gretap_link() {
 			fi
 		fi
 		ip link set dev "$_ifn" mtu 1500 2>/dev/null || true
+		# Cap GSO/TSO super-packet size so GREtap over maxmtu-1500 Wi-Fi (apclix0) avoids 64KB CPU fragmentation bursts
+		ip link set dev "$_ifn" gso_max_size 1440 2>/dev/null || true
+		ip link set dev "$_ifn" tso_max_size 1440 2>/dev/null || true
 		if [ ! -e "${_snet}/${_ldev}/brif/${_ifn}" ] && { [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; }; then
 			if ! _gre_err=$(ip link set dev "$_ifn" master "$_ldev" 2>&1); then
 				printf 'master:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
