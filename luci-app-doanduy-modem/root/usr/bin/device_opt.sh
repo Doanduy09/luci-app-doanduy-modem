@@ -1293,9 +1293,23 @@ cmd_doctor() {
 		_add_b=$(jsonfilter -i "${_r}/tmp/auto_mesh_status.json" -e '@.role' 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
 		[ -n "$_add_b" ] && _mesh_role="$_add_b"
 	fi
-	_rf_cache="${_r}/tmp/duydoan5g_rf_status.cache"
-	if [ -r "$_rf_cache" ]; then
-		_wwan_rat=$(awk '
+	for _rf_cache in "${_r}/tmp/duydoan5g_signal_cache_json" "${_r}"/tmp/duydoan5g_signal_cache_* "${_r}/tmp/duydoan5g_rf_status.cache"; do
+		[ -f "$_rf_cache" ] && [ ! -L "$_rf_cache" ] && [ -r "$_rf_cache" ] || continue
+		if [ -z "$_r" ] && command -v stat >/dev/null 2>&1; then
+			_rf_st=$(stat -c '%u:%a:%s' "$_rf_cache" 2>/dev/null || echo "")
+			case "$_rf_st" in
+				0:*:*)
+					_rf_mp="${_rf_st#0:}"
+					_rf_mode="${_rf_mp%%:*}"
+					_rf_sz="${_rf_mp#*:}"
+					case "$_rf_mode" in ?[2367]?|??[2367]) continue ;; esac
+					case "$_rf_sz" in ''|0|*[!0-9]*) continue ;; esac
+					[ "$_rf_sz" -le 16384 ] 2>/dev/null || continue
+					;;
+				*) continue ;;
+			esac
+		fi
+		_rf_val=$(awk '
 			{
 				s = toupper($0)
 				if (s ~ /5G[ _-]*SA/) { print "5G SA"; f=1; exit }
@@ -1305,7 +1319,11 @@ cmd_doctor() {
 			}
 			END { if (!f) print "none" }
 		' "$_rf_cache" 2>/dev/null || echo "none")
-	fi
+		if [ -n "$_rf_val" ] && [ "$_rf_val" != "none" ]; then
+			_wwan_rat="$_rf_val"
+			break
+		fi
+	done
 
 	json_init
 	json_add_boolean "success" 1

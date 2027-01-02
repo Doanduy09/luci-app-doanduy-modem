@@ -61,7 +61,7 @@ start_service() {
 			exec "$_db" "$@" -T -K 10 -I 15 -i "$_key" \
 				-J "$_cf access ssh --hostname $_host" \
 				"${_user}@${_host}" \
-				"if ss -Htn state established \"sport = :${_port}\" 2>/dev/null | grep -q .; then exit 0; fi; ss -Htlnp \"sport = :${_port}\" 2>/dev/null | sed -n \"s/.*\\\"sshd\\\",pid=\\([0-9][0-9]*\\).*/\\1/p\" | sort -u | xargs -r kill -TERM 2>/dev/null || true" \
+				"command -v ss >/dev/null 2>&1 || exit 0; _est=\$(ss -Htn state established \"src 127.0.0.1:${_port}\" 2>/dev/null) || exit 0; [ -n \"\$_est\" ] && exit 0; ss -Htlnp \"src 127.0.0.1:${_port}\" 2>/dev/null | sed -n \"s/.*\\\"sshd\\\",pid=\\([0-9][0-9]*\\).*/\\1/p\" | sort -u | xargs -r kill -TERM 2>/dev/null || true" \
 				>/dev/null 2>&1
 		) &
 		_pre_pid=$!

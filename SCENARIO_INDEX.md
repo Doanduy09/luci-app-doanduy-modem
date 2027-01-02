@@ -1,4 +1,4 @@
-# 🗂️ Bản Đồ Phân Tách 10 Nhóm Kịch Bản `00..09` & Đóng Gói Mô-Đun (v3.0.0-r8)
+# 🗂️ Bản Đồ Phân Tách 10 Nhóm Kịch Bản `00..09` & Đóng Gói Mô-Đun (v3.0.0-r9)
 
 Toàn bộ kho mã `luci-app-doanduy-modem` (hỗ trợ **47 nhóm ROM** OpenWrt/ImmortalWrt, **9 gói mô-đun Mesh-first** `.ipk` + `.apk` cùng gói monolith tương thích ngược) được chia thành **10 nhóm kịch bản (`00..09`)** và nhóm kiểm định đóng gói `09-ci-packaging` dưới khóa SHA-256 `scenarios/golden_lock.json`.
 

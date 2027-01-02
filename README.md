@@ -4,9 +4,12 @@
 
 ---
 
-## Phiên bản mã nguồn 3.0.0-r8 (Kiến trúc Mô-Đun 9 Gói Mesh-First)
+## Phiên bản mã nguồn 3.0.0-r9 (Kiến trúc Mô-Đun 9 Gói Mesh-First)
 
 - **9 gói mô-đun `.ipk` + `.apk` (APKv3 rootless)** tách sạch WWAN khỏi Mesh: `luci-app-doanduy-mesh` (gói lõi giao diện + OTA + `card_shield_opt.js`), `doanduy-modem-common` (thư viện modem dùng chung, `0` init.d), `luci-app-doanduy-dialer`, `luci-app-doanduy-sms`, `luci-app-doanduy-rf`, `luci-app-doanduy-mwan`, `luci-app-doanduy-adshield`, `luci-app-doanduy-smarthome`, `luci-app-doanduy-sentinel` (kèm gói monolith & meta tương thích ngược).
+- **r9**:
+  - `device_opt.sh doctor`: đọc thêm `duydoan5g_signal_cache_json` / `duydoan5g_signal_cache_*` (kiểm UID `0`, `! -L`, không g/o-writable, `<= 16 KB` khi live) để báo đúng `wwan_rat` (`5G SA`/`5G NSA`/`4G LTE`/`3G`).
+  - `doanduy_vm_tunnel`: kiểm `ss` fail-closed và giới hạn chặt `src 127.0.0.1:<port>` trước khi thu hồi `sshd` cũ.
 - **r8**:
   - `device_opt.sh doctor`: tách trạng thái `locks_unknown` (exit `2` khi lỗi mở khóa / thiếu `flock`), giữ probe non-blocking O(1) và lọc `0-Leak`.
   - `doanduy_ota preflight_rom`: xuất tường minh JSON boolean `"preflight_only":true` & `"cache_age_sec"` + biến môi trường `DOANDUY_OTA_MMC_DEV` để kiểm thử offline đầy đủ (`ready:true`, `ota_locked`, `cross_stack`, `insufficient_tmp_or_ram`).

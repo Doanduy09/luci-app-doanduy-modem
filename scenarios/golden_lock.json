@@ -353,8 +353,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T06:39:14.923Z",
-      "verified_on": "debian-vm-r8-lab",
+      "verified_at": "2027-01-02T07:24:53.067Z",
+      "verified_on": "debian-vm-r9-lab",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -372,7 +372,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel": {
-          "sha256": "de705b08819cd1ac178403065860e77e2e9d2ebc61a12f8a1ef6f41a0d656d5d",
+          "sha256": "fc2420b8faf84ff8cde9dc6ce6481f92613834188a3f01f68c6981b4b93840b5",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/cctv_bot_daemon.sh": {
@@ -429,8 +429,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T06:39:15.146Z",
-      "verified_on": "debian-vm-r8-lab",
+      "verified_at": "2027-01-02T07:24:53.287Z",
+      "verified_on": "debian-vm-r9-lab",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -460,7 +460,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "5f0a543998f89c6c995a7596c8c9f58f73d55c102c40c154af550e971c3683b9",
+          "sha256": "dbeba676448a007d15e270c0ab7cfef65215ed264cff6951f29399154c5d69d3",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh": {
@@ -496,7 +496,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/check-adshield-optimizer.sh": {
-          "sha256": "808b110d55105d7a4dfd3625cf17b695efef1c208d6937147f43a8908ac34a2b",
+          "sha256": "f6668c520b4ad688adfa3998c54a028f0788d5b4e53304c601007da94d06e3c2",
           "mode": "100755"
         },
         "scenarios/05-adshield-optimizer/check.ps1": {
@@ -2821,8 +2821,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T06:39:15.350Z",
-      "verified_on": "debian-vm-r8-lab",
+      "verified_at": "2027-01-02T07:24:53.499Z",
+      "verified_on": "debian-vm-r9-lab",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -2852,7 +2852,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "5f0a543998f89c6c995a7596c8c9f58f73d55c102c40c154af550e971c3683b9",
+          "sha256": "dbeba676448a007d15e270c0ab7cfef65215ed264cff6951f29399154c5d69d3",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
@@ -2961,8 +2961,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T06:39:15.781Z",
-      "verified_on": "debian-vm-r8-lab",
+      "verified_at": "2027-01-02T07:24:53.715Z",
+      "verified_on": "debian-vm-r9-lab",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -2978,7 +2978,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "60f1f2a094cc666765e175db4f5afee9ea75afc3e456156efcf83dc1699432d8",
+          "sha256": "87ac7324e99a3f1e21e3c59e8e81b5d21846e583facd52450ea45b59f6abf321",
           "mode": "100644"
         },
         "scenarios/build_modular_packages.py": {

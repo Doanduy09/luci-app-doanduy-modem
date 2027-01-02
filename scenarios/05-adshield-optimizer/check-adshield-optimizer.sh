@@ -2076,6 +2076,12 @@ JS11EOF
 		printf '%s' "$_d2" | grep -q '"overlay_rw":false'
 		printf '%s' "$_d2" | grep -q '"locks_busy":"doanduy_firewall.lock"'
 	fi
+
+	# r9: wwan_rat reads duydoan5g_signal_cache_json when duydoan5g_rf_status.cache lacks RAT
+	printf "RF_MODEL='EM9190'\n" > "$_td/tmp/duydoan5g_rf_status.cache"
+	printf '{"status":"ok","rat":"5G NSA","band":"B3 + n41"}\n' > "$_td/tmp/duydoan5g_signal_cache_json"
+	_d3=$(DOANDUY_OPT_ROOT="$_td" DOANDUY_JSHN_SH="$TMP_T/jshn.sh" TEST_UCI_STATE="$TMP_T/uci_opt.state" PATH="$TMP_T/bin:$PATH" sh "$DEV_OPT" doctor)
+	printf '%s' "$_d3" | grep -q '"wwan_rat":"5G NSA"'
 )
 
 echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery, 14-case hardware offload matrix & r270/r271/r273/r274 HNAT/NSS/AdShield/Doctor)."
