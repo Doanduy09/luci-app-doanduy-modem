@@ -165,6 +165,8 @@ jobs:
 
           echo ">> [5/5] Running Isolated Per-Scenario Group Audit (00..09), Module Split Gate & Golden Lock CI Gate under BusyBox ash..."
           python3 scenarios/verify_module_split.py
+          python3 scenarios/test_v3_modular.py
+          node tests/test-control-load.mjs
           ASH_RUN="sh"
           if command -v busybox >/dev/null 2>&1; then
             ASH_RUN="busybox ash"

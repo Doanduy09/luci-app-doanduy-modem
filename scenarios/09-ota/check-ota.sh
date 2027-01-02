@@ -1163,17 +1163,74 @@ EOF_NVR
   [ ! -e "$_pv/dst/etc/config/cctv_bot" ]
   [ "$(cat "$_pv/dst/etc/config/adshield_family")" = "0" ]
 
-  # preflight_rom offline checks: custom_rom_protected + overlay_readonly + ready:true
+  # preflight_rom offline checks: custom_rom_protected + overlay_readonly + ready:true + ota_locked + cross_stack + insufficient_tmp_or_ram + cache_age_sec
   printf 'OTA_GROUP=Duydoan-6.12-FullNSS-IPQ60xx\nOTA_VERSION=2026.12.28\nOTA_CUSTOM_PROFILE=1\n' > "$_pv/stamp_c"
+  printf 'OTA_GROUP=Duydoan-6.12-FullNSS-IPQ60xx\nOTA_VERSION=2026.12.28\nOTA_CUSTOM_PROFILE=0\n' > "$_pv/stamp_ok"
   printf 'overlay /overlay overlay ro,noatime 0 0\n' > "$_pv/mounts_ro"
+  printf 'overlay /overlay overlay rw,noatime 0 0\n' > "$_pv/mounts_rw"
   printf 'jdcloud,re-cs-02\n' > "$_pv/board"
+  _now_ts=$(date +%s)
+  printf '{"checked_at":%d,"rom":{"size":1048576,"group":"Duydoan-6.12-HNAT-WED-MT7981"}}\n' "$((_now_ts - 120))" > "$_pv/state_age.json"
   printf '{}' > "$_pv/state_empty.json"
+  mkdir -p "$_pv/ov" "$_pv/efi"
   _pf_bad=$(DOANDUY_OTA_ROM_STAMP="$_pv/stamp_c" DOANDUY_OTA_ETC_STAMP="$_pv/none" DOANDUY_BOARD_NAME_FILE="$_pv/board" DOANDUY_OTA_STATE_FILE="$_pv/state_empty.json" DOANDUY_OTA_LOCK_DIR="$_pv/lk" DOANDUY_OTA_LOCK_FILE="$_pv/lk.f" DOANDUY_OTA_OVERLAY_DIR="$_pv/ov" DOANDUY_OTA_MOUNTS_FILE="$_pv/mounts_ro" DOANDUY_OTA_EFI_DIR="$_pv/efi" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota preflight_rom)
   printf '%s' "$_pf_bad" | grep -q '"ok":true'
+  printf '%s' "$_pf_bad" | grep -q '"preflight_only":true'
+  printf '%s' "$_pf_bad" | grep -q '"cache_age_sec":-1'
   printf '%s' "$_pf_bad" | grep -q '"ready":false'
   printf '%s' "$_pf_bad" | grep -q '"layout":"x86_efi"'
   printf '%s' "$_pf_bad" | grep -q 'custom_rom_protected'
   printf '%s' "$_pf_bad" | grep -q 'overlay_readonly'
+
+  # ready:true + cache_age_sec + cross_stack detection (provide minimal jsonfilter shim when host lacks OpenWrt jsonfilter)
+  _pf_path="$PATH"
+  if ! command -v jsonfilter >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    mkdir -p "$_pv/jfbin"
+    cat << 'JFEOF' > "$_pv/jfbin/jsonfilter"
+#!/bin/sh
+_f="" _e=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i) _f="$2"; shift 2 ;;
+    -e) _e="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+python3 - "$_f" "$_e" << 'PYJF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+cur = d
+for part in sys.argv[2].lstrip("@.").split("."):
+    if isinstance(cur, dict) and part in cur:
+        cur = cur[part]
+    else:
+        sys.exit(1)
+if cur is not None:
+    print(cur)
+PYJF
+JFEOF
+    chmod 755 "$_pv/jfbin/jsonfilter"
+    _pf_path="$_pv/jfbin:$PATH"
+  fi
+  printf "config wifi-device 'radio0'\n\toption type 'mac80211'\n" > "$_pv/w_mac80211"
+  _pf_ok=$(PATH="$_pf_path" DOANDUY_OTA_ROM_STAMP="$_pv/stamp_ok" DOANDUY_OTA_ETC_STAMP="$_pv/none" DOANDUY_BOARD_NAME_FILE="$_pv/board" DOANDUY_OTA_STATE_FILE="$_pv/state_age.json" DOANDUY_OTA_LOCK_DIR="$_pv/lk_ok" DOANDUY_OTA_LOCK_FILE="$_pv/lk_ok.f" DOANDUY_OTA_OVERLAY_DIR="$_pv/ov" DOANDUY_OTA_MOUNTS_FILE="$_pv/mounts_rw" DOANDUY_OTA_EFI_DIR="$_pv/no_efi" DOANDUY_OTA_CMDLINE_FILE="$_pv/none" DOANDUY_OTA_EMMC_SCRIPT="$_pv/none" DOANDUY_OTA_MMC_DEV="$_pv/none" DOANDUY_OTA_WIRELESS_CFG="$_pv/w_mac80211" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota preflight_rom)
+  printf '%s' "$_pf_ok" | grep -q '"preflight_only":true'
+  printf '%s' "$_pf_ok" | grep -q '"ready":true'
+  printf '%s' "$_pf_ok" | grep -q '"cross_stack":"mac80211 -> mt_wifi"'
+  printf '%s' "$_pf_ok" | grep -Eq '"cache_age_sec":1[0-9]{2}'
+  # ota_locked via active lock dir pid
+  mkdir -p "$_pv/lk_busy"
+  printf '%s\n' "$$" > "$_pv/lk_busy/pid"
+  _pf_lk=$(PATH="$_pf_path" DOANDUY_OTA_ROM_STAMP="$_pv/stamp_ok" DOANDUY_OTA_ETC_STAMP="$_pv/none" DOANDUY_BOARD_NAME_FILE="$_pv/board" DOANDUY_OTA_STATE_FILE="$_pv/state_empty.json" DOANDUY_OTA_LOCK_DIR="$_pv/lk_busy" DOANDUY_OTA_LOCK_FILE="$_pv/lk_busy.f" DOANDUY_OTA_OVERLAY_DIR="$_pv/ov" DOANDUY_OTA_MOUNTS_FILE="$_pv/mounts_rw" DOANDUY_OTA_EFI_DIR="$_pv/no_efi" DOANDUY_OTA_CMDLINE_FILE="$_pv/none" DOANDUY_OTA_EMMC_SCRIPT="$_pv/none" DOANDUY_OTA_MMC_DEV="$_pv/none" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota preflight_rom)
+  printf '%s' "$_pf_lk" | grep -q '"ota_locked":true'
+  printf '%s' "$_pf_lk" | grep -q 'ota_locked'
+  # insufficient_tmp_or_ram via oversized ROM size
+  printf '{"checked_at":%d,"rom":{"size":999999999999}}\n' "$_now_ts" > "$_pv/state_huge.json"
+  _pf_big=$(PATH="$_pf_path" DOANDUY_OTA_ROM_STAMP="$_pv/stamp_ok" DOANDUY_OTA_ETC_STAMP="$_pv/none" DOANDUY_BOARD_NAME_FILE="$_pv/board" DOANDUY_OTA_STATE_FILE="$_pv/state_huge.json" DOANDUY_OTA_LOCK_DIR="$_pv/lk_ok2" DOANDUY_OTA_LOCK_FILE="$_pv/lk_ok2.f" DOANDUY_OTA_OVERLAY_DIR="$_pv/ov" DOANDUY_OTA_MOUNTS_FILE="$_pv/mounts_rw" DOANDUY_OTA_EFI_DIR="$_pv/no_efi" DOANDUY_OTA_CMDLINE_FILE="$_pv/none" DOANDUY_OTA_EMMC_SCRIPT="$_pv/none" DOANDUY_OTA_MMC_DEV="$_pv/none" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota preflight_rom)
+  printf '%s' "$_pf_big" | grep -q 'insufficient_tmp_or_ram'
 
   # Verify RPCD advertises preflightRom & previewProfile and ACL separates admin-only previewProfile
   sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota list | grep -q '"preflightRom"'

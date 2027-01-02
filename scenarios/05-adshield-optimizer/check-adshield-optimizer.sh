@@ -2044,8 +2044,18 @@ JS11EOF
 	printf '%s' "$_d1" | grep -q '"hw_accel_flows":16'
 	printf '%s' "$_d1" | grep -q '"conntrack_used":120'
 	printf '%s' "$_d1" | grep -q '"locks_busy":"none"'
+	printf '%s' "$_d1" | grep -q '"locks_unknown":"none"'
 	printf '%s' "$_d1" | grep -q '"blocker_count":0'
 	printf '%s' "$_d1" | grep -q '"wwan_rat":"5G NSA"'
+	# Unreadable lock file (chmod 000) must report locks_unknown when non-root (never fail-open to none)
+	if [ "$(id -u)" != "0" ] && command -v flock >/dev/null 2>&1; then
+		: > "$_td/var/lock/doanduy_dnsmasq.lock"
+		chmod 000 "$_td/var/lock/doanduy_dnsmasq.lock"
+		_d_unr=$(DOANDUY_OPT_ROOT="$_td" DOANDUY_JSHN_SH="$TMP_T/jshn.sh" TEST_UCI_STATE="$TMP_T/uci_opt.state" PATH="$TMP_T/bin:$PATH" sh "$DEV_OPT" doctor)
+		chmod 644 "$_td/var/lock/doanduy_dnsmasq.lock"
+		rm -f "$_td/var/lock/doanduy_dnsmasq.lock"
+		printf '%s' "$_d_unr" | grep -q '"locks_unknown":"doanduy_dnsmasq.lock"'
+	fi
 	# Zero-leak: fake 15-digit IMEI must NEVER appear in doctor output
 	{ _ng_rc=0; printf '%s' "$_d1" | grep -q '861234567890123' || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
 	# Non-existent lock files must NOT be created by doctor probe

@@ -1199,7 +1199,7 @@ cmd_doctor() {
 	local _ct_used=0 _ct_max=0 _ct_pct=0 _off_verdict="SOFTPATH_FALLBACK"
 	local _blockers="" _blocker_cnt=0 _add_b=""
 	local _ov_rw=1 _ov_free_kb=-1 _tmp_free_kb=-1
-	local _locks_busy="" _lf="" _lbase="" _l_checked=0
+	local _locks_busy="" _locks_unknown="" _lf="" _lbase="" _l_checked=0 _lrc=0
 	local _mesh_role="standalone" _wwan_rat="none" _rf_cache=""
 
 	[ -r "${_r}/proc/sys/net/netfilter/nf_conntrack_count" ] && _ct_used=$(tr -dc '0-9' < "${_r}/proc/sys/net/netfilter/nf_conntrack_count" 2>/dev/null || echo 0)
@@ -1273,13 +1273,20 @@ cmd_doctor() {
 		for _lf in "${_r}/var/lock/doanduy_firewall.lock" "${_r}/var/lock/doanduy_device_opt.lock" "${_r}/var/lock/doanduy_dnsmasq.lock" "${_r}/var/lock/modem_at"*.lock; do
 			[ -f "$_lf" ] && [ ! -L "$_lf" ] || continue
 			_l_checked=$((_l_checked + 1))
-			if ! ( exec 9<"$_lf" 2>/dev/null || exit 0; flock -n 9 2>/dev/null || exit 1; exit 0 ); then
-				_lbase="${_lf##*/}"
-				_locks_busy="${_locks_busy:+${_locks_busy},}${_lbase}"
-			fi
+			_lrc=0
+			( exec 9<"$_lf" 2>/dev/null || exit 2; flock -n 9 2>/dev/null || exit 1 ) || _lrc=$?
+			_lbase="${_lf##*/}"
+			case "$_lrc" in
+				0) ;;
+				1) _locks_busy="${_locks_busy:+${_locks_busy},}${_lbase}" ;;
+				*) _locks_unknown="${_locks_unknown:+${_locks_unknown},}${_lbase}" ;;
+			esac
 		done
+	else
+		_locks_unknown="flock_missing"
 	fi
 	[ -n "$_locks_busy" ] || _locks_busy="none"
+	[ -n "$_locks_unknown" ] || _locks_unknown="none"
 	[ -n "$_blockers" ] || _blockers="none"
 
 	if [ -r "${_r}/tmp/auto_mesh_status.json" ] && command -v jsonfilter >/dev/null 2>&1; then
@@ -1328,6 +1335,7 @@ cmd_doctor() {
 	json_add_int "overlay_free_kb" "$_ov_free_kb"
 	json_add_int "tmp_free_kb" "$_tmp_free_kb"
 	json_add_string "locks_busy" "$_locks_busy"
+	json_add_string "locks_unknown" "$_locks_unknown"
 	json_add_int "locks_checked" "$_l_checked"
 	json_add_string "softpath_blockers" "$_blockers"
 	json_add_int "blocker_count" "$_blocker_cnt"

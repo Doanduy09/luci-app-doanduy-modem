@@ -1,17 +1,21 @@
 # LuCI App DoanDuy Modem & 5G Sentinel Suite
 
-Ứng dụng quản trị chuyên sâu dành cho Modem 5G PCIe & USB (Sierra Wireless EM9190 / Snapdragon SDX55, Quectel RM500Q/RM520N, Fibocom, MediaTek T-Series) + Auto-Mesh Đa Chip, Multi-WAN Gộp Băng Thông & Nhà Thông Minh Đa Năng trên nền tảng **ImmortalWrt / OpenWrt** hỗ trợ đầy đủ 26 nhóm ROM (`Qualcomm Wi-Fi 7 IPQ95xx/IPQ53xx, Qualcomm Full-NSS IPQ807x/IPQ60xx, IPQ50xx, IPQ40xx, MediaTek Filogic MT7981/MT7986/MT7988, MT7622, Ramips MT7621, Rockchip ARMv8, x86_64`).
+Ứng dụng quản trị chuyên sâu dành cho Modem 5G PCIe & USB (Sierra Wireless EM9190 / Snapdragon SDX55, Quectel RM500Q/RM520N, Fibocom L860-GL/FM350, MediaTek T-Series) + Auto-Mesh Đa Chip, Multi-WAN Gộp Băng Thông, AdShield/Optimizer & Nhà Thông Minh Đa Năng trên nền tảng **ImmortalWrt / OpenWrt** hỗ trợ đầy đủ **47 nhóm ROM** (`Qualcomm Wi-Fi 7 IPQ95xx/IPQ53xx, Qualcomm Full-NSS IPQ807x/IPQ60xx, IPQ50xx, IPQ40xx, MediaTek Filogic MT7981/MT7986/MT7987/MT7988, MT7622, Ramips MT7621, Airoha EN7523, Rockchip ARMv8, ZTE ZWRT ZX279133/ZX279132, x86_64`).
 
 ---
 
-## Phiên bản mã nguồn 2.9.0-r221
+## Phiên bản mã nguồn 3.0.0-r8 (Kiến trúc Mô-Đun 9 Gói Mesh-First)
 
-- **Mesh dây** kiểm tra tín hiệu đường truyền trước và sau khi dò IP. Flat L2 sử dụng địa chỉ đã kiểm tra. Khi thiếu arping hoặc không xác nhận được IP trống, Mesh dừng cấp IP tĩnh. Nếu gặp cảnh báo này, kiểm tra gói iputils-arping trên thiết bị.
-- **OTA** dùng chung khóa cho chuỗi cập nhật App và ROM, xử lý lịch qua nửa đêm và dừng trước khi cài đặt nếu không ghi được trạng thái.
-- **Chẩn đoán** trong tab OTA hiển thị tải CPU, RAM, dung lượng trống, sự kiện Watchdog và cho tải báo cáo đã lọc.
-- Bản cập nhật này dành cho ứng dụng LuCI. Các công cụ mô phỏng USB và PCIe chạy riêng trên máy chủ lab.
+- **9 gói mô-đun `.ipk` + `.apk` (APKv3 rootless)** tách sạch WWAN khỏi Mesh: `luci-app-doanduy-mesh` (gói lõi giao diện + OTA + `card_shield_opt.js`), `doanduy-modem-common` (thư viện modem dùng chung, `0` init.d), `luci-app-doanduy-dialer`, `luci-app-doanduy-sms`, `luci-app-doanduy-rf`, `luci-app-doanduy-mwan`, `luci-app-doanduy-adshield`, `luci-app-doanduy-smarthome`, `luci-app-doanduy-sentinel` (kèm gói monolith & meta tương thích ngược).
+- **r8**:
+  - `device_opt.sh doctor`: tách trạng thái `locks_unknown` (exit `2` khi lỗi mở khóa / thiếu `flock`), giữ probe non-blocking O(1) và lọc `0-Leak`.
+  - `doanduy_ota preflight_rom`: xuất tường minh JSON boolean `"preflight_only":true` & `"cache_age_sec"` + biến môi trường `DOANDUY_OTA_MMC_DEV` để kiểm thử offline đầy đủ (`ready:true`, `ota_locked`, `cross_stack`, `insufficient_tmp_or_ram`).
+  - `doanduy_vm_tunnel`: hỗ trợ `doanduy.remote.vm_port` theo từng router, bỏ `pkill -f` diện rộng, chỉ thu hồi tiến trình `sshd` cũ trên `127.0.0.1:<port>` khi **0** phiên `ESTABLISHED`, dùng `respawn 3600 30 0` (tự phục hồi vô hạn với cooldown 30s).
+  - CI `build-ipk.yml`: chạy trực tiếp `python3 scenarios/test_v3_modular.py` (8 bài kiểm tra gồm bloat budgets & PRERM isolation) và `node tests/test-control-load.mjs`.
+- **r7**: thêm `device_opt.sh doctor`, `doanduy_profile_backup --dry-run` (`preview_b64`), `doanduy_ota preflight_rom` và `test_modular_bloat_budgets()` (`common < 260KB`, `mesh < 3.6MB`).
+- **r6**: hỗ trợ giữ SMS & ATI trên build non-dialer (`doanduy` không chọn `dialer` hoặc chế độ `proto` dùng `modemmanager`/`mbim`).
 
-### Các thay đổi trước đây
+### Các thay đổi trước đây (v2.9.0)
 
 - **r215** gia cố toàn diện chuẩn Zero-Defect (`CI Supply-Chain, Packaging, Core Shared Manifests, ACL & Runtime Hardening`):
   - Ghim cứng `PKG_HASH` SHA-256 tarball cố định cho `atinout`, ghim SHA-256 `apk-tools-static` từ nhánh Alpine stable + đóng gói `.apk` rootless UID/GID `0:0` không dùng `sudo`, giữ trọn gói phụ thuộc runtime điều kiện (`ucode*`, `ip-bridge`, `tc-tiny`, `kmod-nft-bridge`, `kmod-gre`, `kmod-sched-cake`) cho gói `.ipk`/`.apk` rời, tách quyền RPCD ACL (`luci-app-doanduy-modem` & `luci-app-doanduy-modem-admin`) và phủ kín 100% 10 nhóm kịch bản `00..09` dưới cổng CI Golden Lock.

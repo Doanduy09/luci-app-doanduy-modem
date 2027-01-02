@@ -1,21 +1,22 @@
-# 🗂️ Bản Đồ Phân Tách 10 Nhóm Kịch Bản `00..09` (DOANDUY Modular Architecture — v2.9.0-r215)
+# 🗂️ Bản Đồ Phân Tách 10 Nhóm Kịch Bản `00..09` & Đóng Gói Mô-Đun (v3.0.0-r8)
 
-Toàn bộ kho mã `luci-app-doanduy-modem` (hỗ trợ 26 nhóm ROM: `Qualcomm Wi-Fi 7 IPQ95xx/IPQ53xx, Qualcomm Full-NSS IPQ807x/IPQ60xx, IPQ50xx, IPQ40xx, MediaTek Filogic MT7981/MT7986/MT7988, MT7622, Ramips MT7621, Rockchip ARMv8, x86_64`) được chia thành **10 nhóm kịch bản (`00..09` — 9 nhóm chức năng + 1 nhóm Core Shared)** để quản lý, kiểm tra lỗi và nâng cấp từng phần — **kịch bản nào cần nâng cấp thì chỉ sửa đúng nhóm đó, tuyệt đối không chạm vào các nhóm đang chạy ổn định (`[VERIFIED-GOLDEN]`)**.
+Toàn bộ kho mã `luci-app-doanduy-modem` (hỗ trợ **47 nhóm ROM** OpenWrt/ImmortalWrt, **9 gói mô-đun Mesh-first** `.ipk` + `.apk` cùng gói monolith tương thích ngược) được chia thành **10 nhóm kịch bản (`00..09`)** và nhóm kiểm định đóng gói `09-ci-packaging` dưới khóa SHA-256 `scenarios/golden_lock.json`.
 
 ## Danh Mục 10 Nhóm Kịch Bản (`00..09`)
 
 | Thư mục nhóm kịch bản | Chức năng đảm nhiệm | Quy mô | Kiểm tra hành vi (CI / Linux ash) | Kiểm tra nhanh (Windows PC) |
 | :--- | :--- | :---: | :--- | :--- |
-| [`scenarios/00-core-shared`](./scenarios/00-core-shared/README.md) | **Thư Viện Lõi Dùng Chung (UCI TX, Modem Common, Hooks), Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập** | 21 tệp | `check-core.sh` | `./scenarios/run_scenario.ps1 -Group 00-core-shared -Action check` |
+| [`scenarios/00-core-shared`](./scenarios/00-core-shared/README.md) | **Thư Viện Lõi Dùng Chung (UCI TX, Modem Common, Hooks), Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập** | 25 tệp | `check-core.sh` | `./scenarios/run_scenario.ps1 -Group 00-core-shared -Action check` |
 | [`scenarios/01-dialer-watchdog`](./scenarios/01-dialer-watchdog/README.md) | **Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi** | 7 tệp | `check-wwan.sh`, `check-mbim.sh`, `check-watchdog.sh`, `check-dialer.sh`, `check-ip-loss.sh` | `./scenarios/01-dialer-watchdog/check.ps1` |
-| [`scenarios/02-sim-sms`](./scenarios/02-sim-sms/README.md) | **Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)** | 6 tệp | `check-sim-schedule.sh`, `check-sms.sh` | `./scenarios/02-sim-sms/check.ps1` |
-| [`scenarios/03-rf-band-imei`](./scenarios/03-rf-band-imei/README.md) | **Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL** | 7 tệp | `check-band-policy.sh`, `check-carrier-status.sh` | `./scenarios/03-rf-band-imei/check.ps1` |
+| [`scenarios/02-sim-sms`](./scenarios/02-sim-sms/README.md) | **Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)** | 7 tệp | `check-sim-schedule.sh`, `check-sms.sh` | `./scenarios/02-sim-sms/check.ps1` |
+| [`scenarios/03-rf-band-imei`](./scenarios/03-rf-band-imei/README.md) | **Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL** | 8 tệp | `check-band-policy.sh`, `check-carrier-status.sh` | `./scenarios/03-rf-band-imei/check.ps1` |
 | [`scenarios/04-sentinel-telegram-remote`](./scenarios/04-sentinel-telegram-remote/README.md) | **Telegram Đa Bot, AI Sentinel, NVR Camera, Kho Key Đa Tài Khoản & Kết Nối Từ Xa** | 11 tệp | `check-camera-sentinel.sh` | `./scenarios/04-sentinel-telegram-remote/check.ps1` |
-| [`scenarios/05-adshield-optimizer`](./scenarios/05-adshield-optimizer/README.md) | **Chặn Quảng Cáo AdShield, Clean DNS, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống** | 12 tệp | `check-adshield-optimizer.sh` | `./scenarios/05-adshield-optimizer/check.ps1` |
+| [`scenarios/05-adshield-optimizer`](./scenarios/05-adshield-optimizer/README.md) | **Chặn Quảng Cáo AdShield, Clean DNS, Tối Ưu Phần Cứng (`doctor`), Đọc Log & Khung Hệ Thống** | 14 tệp | `check-adshield-optimizer.sh` | `./scenarios/05-adshield-optimizer/check.ps1` |
 | [`scenarios/06-smarthome`](./scenarios/06-smarthome/README.md) | **Nhà Thông Minh Tự Nhận Diện IP, Thiết Bị Vô Hạn, S06 IR & Voice ESP32** | 10 tệp | `check-smarthome.sh` | `./scenarios/06-smarthome/check.ps1` |
-| [`scenarios/07-auto-mesh`](./scenarios/07-auto-mesh/README.md) | **Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)** | 5 tệp | `check-mesh.sh` | `./scenarios/run_scenario.ps1 -Group 07-auto-mesh -Action check` |
+| [`scenarios/07-auto-mesh`](./scenarios/07-auto-mesh/README.md) | **Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10) + 541 hồ sơ `routers/*.json`** | 552 tệp | `check-mesh.sh` | `./scenarios/run_scenario.ps1 -Group 07-auto-mesh -Action check` |
 | [`scenarios/08-multiwan`](./scenarios/08-multiwan/README.md) | **Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN** | 11 tệp | `check-multiwan.sh` | `./scenarios/run_scenario.ps1 -Group 08-multiwan -Action check` |
-| [`scenarios/09-ota`](./scenarios/09-ota/README.md) | **Cập Nhật OTA Kép (App + ROM + Leaf-First Mesh + Ký Số Ed25519 & Sao Lưu Di Động)** | 10 tệp | `check-ota.sh` | `./scenarios/run_scenario.ps1 -Group 09-ota -Action check` |
+| [`scenarios/09-ota`](./scenarios/09-ota/README.md) | **Cập Nhật OTA Kép (App + ROM + `preflight_rom` + Leaf-First Mesh + Ký Số Ed25519 & `preview_b64`)** | 10 tệp | `check-ota.sh` (`check-stability.sh`, `check-health.cjs`) | `./scenarios/run_scenario.ps1 -Group 09-ota -Action check` |
+| `09-ci-packaging` (nhóm Golden Lock) | **CI Workflow, Makefile 9+1, Đóng Gói Mô-Đun `.ipk`/`.apk` & Khóa SHA-256** | 11 tệp | `verify_module_split.py`, `test_v3_modular.py`, `node tests/test-control-load.mjs` | `node scenarios/golden_lock.mjs check --ci` |
 
 ---
 

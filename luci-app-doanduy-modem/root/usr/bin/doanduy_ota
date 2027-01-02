@@ -2140,10 +2140,12 @@ cmd_preflight_rom() {
 	local _efi_d="${DOANDUY_OTA_EFI_DIR:-/sys/firmware/efi}"
 	local _ubi_d="${DOANDUY_OTA_UBI_DIR:-/sys/class/ubi/ubi0}"
 	local _emmc_f="${DOANDUY_OTA_EMMC_SCRIPT:-/lib/upgrade/emmc.sh}"
+	local _mmc_dev="${DOANDUY_OTA_MMC_DEV:-/dev/mmcblk0}"
 	local _wcfg="${DOANDUY_OTA_WIRELESS_CFG:-/etc/config/wireless}"
 	local _ov_rw=true _ov_free_kb=-1 _layout="generic"
 	local _locked=false _custom=false _ready=true _blockers=""
 	local _rom_sz=0 _sz_kb=0 _req_tmp_kb=24576 _req_ram_kb=32768
+	local _checked_at=0 _cache_age_sec=-1 _now_ep=0
 	local _rom_grp="" _rom_tag="" _rom_img="" _rom_ver="" _rom_meta="" _cs_dir=""
 
 	if [ -r "$_mnt_f" ] && awk '$2=="/overlay" && $4 ~ /(^|,)ro(,|$)/{found=1; exit} END{exit !found}' "$_mnt_f" 2>/dev/null; then
@@ -2158,7 +2160,7 @@ cmd_preflight_rom() {
 		_layout="x86_efi"
 	elif [ -r "$_cmdline_f" ] && grep -q 'root=/dev/mmcblk' "$_cmdline_f" 2>/dev/null; then
 		_layout="emmc"
-	elif [ -f "$_emmc_f" ] && [ -e /dev/mmcblk0 ]; then
+	elif [ -f "$_emmc_f" ] && [ -e "$_mmc_dev" ]; then
 		_layout="emmc"
 	elif [ -d "$_ubi_d" ] || { [ -r "$_mtd_f" ] && grep -qi 'ubi' "$_mtd_f" 2>/dev/null; }; then
 		_layout="mtd_ubi"
@@ -2175,8 +2177,15 @@ cmd_preflight_rom() {
 		_rom_tag=$(jsonfilter -i "$STATE_FILE" -e '@.rom.tag' 2>/dev/null || true)
 		_rom_img=$(jsonfilter -i "$STATE_FILE" -e '@.rom.image' 2>/dev/null || true)
 		_rom_ver=$(jsonfilter -i "$STATE_FILE" -e '@.rom.latest_version' 2>/dev/null || true)
+		_checked_at=$(jsonfilter -i "$STATE_FILE" -e '@.checked_at' 2>/dev/null | tr -dc '0-9')
 	fi
-	case "${_rom_sz:-0}" in ''|*[!0-9]*) _rom_sz=0 ;; esac
+	_now_ep=$(date +%s 2>/dev/null || echo 0)
+	case "$_now_ep" in ''|*[!0-9]*) _now_ep=0 ;; esac
+	case "$_checked_at" in
+		''|0|*[!0-9]*) _cache_age_sec=-1 ;;
+		*) [ "$_now_ep" -ge "$_checked_at" ] 2>/dev/null && _cache_age_sec=$((_now_ep - _checked_at)) || _cache_age_sec=-1 ;;
+	esac
+	case "$_rom_sz" in ''|*[!0-9]*) _rom_sz=0 ;; esac
 	if [ "$_rom_sz" -gt 0 ]; then
 		_sz_kb=$(( (_rom_sz + 1023) / 1024 ))
 		_req_tmp_kb=$((_sz_kb + 8192))
@@ -2206,8 +2215,8 @@ cmd_preflight_rom() {
 	[ -z "${OTA_GROUP:-}" ] && _pf_add "no_ota_stamp"
 	[ -n "$_blockers" ] || _blockers="none"
 
-	printf '{"ok":true,"ready":%s,"board":"%s","ota_group":"%s","layout":"%s","custom_profile":%s,"ota_locked":%s,"overlay_rw":%s,"overlay_free_kb":%d,"tmp_free_kb":%d,"ram_avail_kb":%d,"required_tmp_kb":%d,"required_ram_kb":%d,"cross_stack":"%s","blockers":"%s"}\n' \
-		"$_ready" "$(json_escape "${BOARD_NAME:-unknown}")" "$(json_escape "${OTA_GROUP:-}")" "$_layout" \
+	printf '{"ok":true,"preflight_only":true,"ready":%s,"cache_age_sec":%d,"board":"%s","ota_group":"%s","layout":"%s","custom_profile":%s,"ota_locked":%s,"overlay_rw":%s,"overlay_free_kb":%d,"tmp_free_kb":%d,"ram_avail_kb":%d,"required_tmp_kb":%d,"required_ram_kb":%d,"cross_stack":"%s","blockers":"%s"}\n' \
+		"$_ready" "$_cache_age_sec" "$(json_escape "${BOARD_NAME:-unknown}")" "$(json_escape "${OTA_GROUP:-}")" "$_layout" \
 		"$_custom" "$_locked" "$_ov_rw" "$_ov_free_kb" "${TMP_FREE_KB:-0}" "${MEM_AVAIL_KB:-0}" \
 		"$_req_tmp_kb" "$_req_ram_kb" "$(json_escape "${_cs_dir:-none}")" "$_blockers"
 }
