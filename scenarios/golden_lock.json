@@ -429,7 +429,7 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2027-01-02T01:31:15.276Z",
+      "verified_at": "2027-01-02T01:35:20.235Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
@@ -508,7 +508,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/manifest.json": {
-          "sha256": "1ee952bc4069ce81e301adb525b71d14fa63a0b011ab60d0f4a142af1de5c626",
+          "sha256": "b20adba182013c63410884e86e3da816c1423992e98319cd9179143fee17af3b",
           "mode": "100644"
         }
       }

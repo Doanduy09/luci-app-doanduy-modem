@@ -67,6 +67,11 @@
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js",
       "router": "/www/luci-static/resources/view/modem/control.js",
       "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/card_shield_opt.js",
+      "router": "/www/luci-static/resources/doanduy/card_shield_opt.js",
+      "mode": "644"
     }
   ]
 }
