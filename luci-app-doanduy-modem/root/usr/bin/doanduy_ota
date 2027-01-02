@@ -2129,11 +2129,95 @@ cmd_cron_tick() {
 	fi
 }
 
+cmd_preflight_rom() {
+	# 100% offline, read-only, lock-free pre-OTA hardware/partition/headroom guard
+	read_rom_stamp
+	ram_info
+	local _ov_dir="${DOANDUY_OTA_OVERLAY_DIR:-/overlay}"
+	local _mnt_f="${DOANDUY_OTA_MOUNTS_FILE:-/proc/mounts}"
+	local _mtd_f="${DOANDUY_OTA_MTD_FILE:-/proc/mtd}"
+	local _cmdline_f="${DOANDUY_OTA_CMDLINE_FILE:-/proc/cmdline}"
+	local _efi_d="${DOANDUY_OTA_EFI_DIR:-/sys/firmware/efi}"
+	local _ubi_d="${DOANDUY_OTA_UBI_DIR:-/sys/class/ubi/ubi0}"
+	local _emmc_f="${DOANDUY_OTA_EMMC_SCRIPT:-/lib/upgrade/emmc.sh}"
+	local _wcfg="${DOANDUY_OTA_WIRELESS_CFG:-/etc/config/wireless}"
+	local _ov_rw=true _ov_free_kb=-1 _layout="generic"
+	local _locked=false _custom=false _ready=true _blockers=""
+	local _rom_sz=0 _sz_kb=0 _req_tmp_kb=24576 _req_ram_kb=32768
+	local _rom_grp="" _rom_tag="" _rom_img="" _rom_ver="" _rom_meta="" _cs_dir=""
+
+	if [ -r "$_mnt_f" ] && awk '$2=="/overlay" && $4 ~ /(^|,)ro(,|$)/{found=1; exit} END{exit !found}' "$_mnt_f" 2>/dev/null; then
+		_ov_rw=false
+	fi
+	if [ -d "$_ov_dir" ]; then
+		_ov_free_kb=$(df -Pk "$_ov_dir" 2>/dev/null | awk 'NR==2 && $4~/^[0-9]+$/{print $4}')
+	fi
+	case "${_ov_free_kb:-}" in ''|*[!0-9]*) _ov_free_kb=-1 ;; esac
+
+	if [ -d "$_efi_d" ]; then
+		_layout="x86_efi"
+	elif [ -r "$_cmdline_f" ] && grep -q 'root=/dev/mmcblk' "$_cmdline_f" 2>/dev/null; then
+		_layout="emmc"
+	elif [ -f "$_emmc_f" ] && [ -e /dev/mmcblk0 ]; then
+		_layout="emmc"
+	elif [ -d "$_ubi_d" ] || { [ -r "$_mtd_f" ] && grep -qi 'ubi' "$_mtd_f" 2>/dev/null; }; then
+		_layout="mtd_ubi"
+	elif [ -r "$_mtd_f" ] && [ "$(wc -l < "$_mtd_f" 2>/dev/null || echo 0)" -gt 1 ]; then
+		_layout="mtd_nor_nand"
+	fi
+
+	[ "${OTA_CUSTOM_PROFILE:-0}" = "1" ] && _custom=true
+	lock_is_busy && _locked=true
+
+	if [ -s "$STATE_FILE" ] && command -v jsonfilter >/dev/null 2>&1; then
+		_rom_sz=$(jsonfilter -i "$STATE_FILE" -e '@.rom.size' 2>/dev/null | tr -dc '0-9')
+		_rom_grp=$(jsonfilter -i "$STATE_FILE" -e '@.rom.group' 2>/dev/null || true)
+		_rom_tag=$(jsonfilter -i "$STATE_FILE" -e '@.rom.tag' 2>/dev/null || true)
+		_rom_img=$(jsonfilter -i "$STATE_FILE" -e '@.rom.image' 2>/dev/null || true)
+		_rom_ver=$(jsonfilter -i "$STATE_FILE" -e '@.rom.latest_version' 2>/dev/null || true)
+	fi
+	case "${_rom_sz:-0}" in ''|*[!0-9]*) _rom_sz=0 ;; esac
+	if [ "$_rom_sz" -gt 0 ]; then
+		_sz_kb=$(( (_rom_sz + 1023) / 1024 ))
+		_req_tmp_kb=$((_sz_kb + 8192))
+		_req_ram_kb=$((_sz_kb + 16384))
+	fi
+
+	_rom_meta="${_rom_grp}|${_rom_tag}|${_rom_img}|${_rom_ver}"
+	if [ -f "$_wcfg" ] && [ -n "${_rom_grp}${_rom_tag}${_rom_img}${_rom_ver}" ]; then
+		if grep -q "option type 'mtwifi'" "$_wcfg" 2>/dev/null; then
+			case "$_rom_meta" in
+				*Master*|*master*|*6.18*|*K6.18*|*mac80211*) _cs_dir="mt_wifi -> mac80211" ;;
+			esac
+		elif grep -q "option type 'mac80211'" "$_wcfg" 2>/dev/null; then
+			case "$_rom_meta" in
+				*HNAT-WED*|*hnat-wed*|*mtwifi*|*mt_wifi*) _cs_dir="mac80211 -> mt_wifi" ;;
+			esac
+		fi
+	fi
+
+	_pf_add() { _blockers="${_blockers:+${_blockers},}$1"; _ready=false; }
+	[ "$_locked" = "true" ] && _pf_add "ota_locked"
+	[ "$_custom" = "true" ] && _pf_add "custom_rom_protected"
+	[ "$_ov_rw" = "false" ] && _pf_add "overlay_readonly"
+	if [ "${TMP_FREE_KB:-0}" -lt "$_req_tmp_kb" ] || [ "${MEM_AVAIL_KB:-0}" -lt "$_req_ram_kb" ]; then
+		_pf_add "insufficient_tmp_or_ram"
+	fi
+	[ -z "${OTA_GROUP:-}" ] && _pf_add "no_ota_stamp"
+	[ -n "$_blockers" ] || _blockers="none"
+
+	printf '{"ok":true,"ready":%s,"board":"%s","ota_group":"%s","layout":"%s","custom_profile":%s,"ota_locked":%s,"overlay_rw":%s,"overlay_free_kb":%d,"tmp_free_kb":%d,"ram_avail_kb":%d,"required_tmp_kb":%d,"required_ram_kb":%d,"cross_stack":"%s","blockers":"%s"}\n' \
+		"$_ready" "$(json_escape "${BOARD_NAME:-unknown}")" "$(json_escape "${OTA_GROUP:-}")" "$_layout" \
+		"$_custom" "$_locked" "$_ov_rw" "$_ov_free_kb" "${TMP_FREE_KB:-0}" "${MEM_AVAIL_KB:-0}" \
+		"$_req_tmp_kb" "$_req_ram_kb" "$(json_escape "${_cs_dir:-none}")" "$_blockers"
+}
+
 case "${1:-}" in
 	status) cmd_status ;;
 	check) cmd_check ;;
 	check_cached) shift; cmd_check_cached "$@" ;;
 	notify) cmd_notify ;;
+	preflight_rom) cmd_preflight_rom ;;
 	upgrade_app) shift; cmd_upgrade_app "$@" ;;
 	upgrade_rom) shift; cmd_upgrade_rom "$@" ;;
 	mesh_check) cmd_mesh_check ;;
@@ -2141,5 +2225,5 @@ case "${1:-}" in
 	heal_emmc) guard_emmc_upgrade_script ;;
 	guard_procd) guard_procd_init_locks ;;
 	cron_tick) cmd_cron_tick ;;
-	*) echo "Usage: $0 {status|check|notify|upgrade_app|upgrade_rom|mesh_check|mesh_upgrade|cron_tick|heal_emmc}" >&2; exit 1 ;;
+	*) echo "Usage: $0 {status|check|preflight_rom|notify|upgrade_app|upgrade_rom|mesh_check|mesh_upgrade|cron_tick|heal_emmc}" >&2; exit 1 ;;
 esac

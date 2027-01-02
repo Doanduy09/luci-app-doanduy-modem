@@ -80,12 +80,13 @@ _ota_capabilities() {
 
 case "$1" in
 	list)
-		echo '{"health":{},"capabilities":{},"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"}}'
+		echo '{"health":{},"capabilities":{},"status":{},"check":{},"preflightRom":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"},"previewProfile":{"b64":"str"}}'
 		;;
 	call)
 		case "$2" in
 			health) _ota_health ;;
 			capabilities) _ota_capabilities ;;
+			preflightRom) exec "$OTA_BIN" preflight_rom ;;
 			status)
 				exec "$OTA_BIN" status
 				;;
@@ -153,7 +154,9 @@ case "$1" in
 					echo '{"ok":false,"error":"missing_backup_tool"}'
 				fi
 				;;
-			importProfile)
+			importProfile|previewProfile)
+				_prof_cmd="import_b64"
+				[ "$2" = "previewProfile" ] && _prof_cmd="preview_b64"
 				if [ ! -x "$PROFILE_BIN" ] && [ ! -r "$PROFILE_BIN" ]; then
 					echo '{"ok":false,"error":"missing_backup_tool"}'
 				else
@@ -170,18 +173,18 @@ case "$1" in
 						head -c 8388608 > "$_in_tmp" 2>/dev/null || true
 						if command -v jsonfilter >/dev/null 2>&1; then
 							if [ -x "$PROFILE_BIN" ]; then
-								jsonfilter -i "$_in_tmp" -e '@.b64' 2>/dev/null | "$PROFILE_BIN" import_b64
+								jsonfilter -i "$_in_tmp" -e '@.b64' 2>/dev/null | "$PROFILE_BIN" "$_prof_cmd"
 							else
-								jsonfilter -i "$_in_tmp" -e '@.b64' 2>/dev/null | /bin/sh "$PROFILE_BIN" import_b64
+								jsonfilter -i "$_in_tmp" -e '@.b64' 2>/dev/null | /bin/sh "$PROFILE_BIN" "$_prof_cmd"
 							fi
 						else
 							_b64_pipe() {
 								{ tr -d '\r\n' < "$_in_tmp"; printf '\n'; } | sed -n 's/.*"b64"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -e 's#\\/#/#g' -e 's/\\[nrt]//g'
 							}
 							if [ -x "$PROFILE_BIN" ]; then
-								_b64_pipe | "$PROFILE_BIN" import_b64
+								_b64_pipe | "$PROFILE_BIN" "$_prof_cmd"
 							else
-								_b64_pipe | /bin/sh "$PROFILE_BIN" import_b64
+								_b64_pipe | /bin/sh "$PROFILE_BIN" "$_prof_cmd"
 							fi
 						fi
 						rm -f "$_in_tmp" 2>/dev/null || true

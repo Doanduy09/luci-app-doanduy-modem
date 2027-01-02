@@ -10,11 +10,11 @@
 				"doanduy.adshield": [ "status" ],
 				"doanduy.remote": [ "status" ],
 				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
-				"doanduy.opt": [ "status" ],
+				"doanduy.opt": [ "status", "doctor" ],
 				"doanduy.mesh": [ "status", "getDetails", "getVitals", "getRouterIcons" ],
 				"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
 				"doanduy.smarthome": [ "status" ],
-				"doanduy.ota": [ "health", "capabilities", "status", "check", "meshCheck" ],
+				"doanduy.ota": [ "health", "capabilities", "status", "check", "meshCheck", "preflightRom" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},
@@ -29,11 +29,11 @@
 				"doanduy.adshield": [ "status", "toggle", "family", "update", "addBlock", "addAllow", "cleanDns" ],
 				"doanduy.remote": [ "status" ],
 				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
-				"doanduy.opt": [ "status", "apply", "toggleOffload", "reset" ],
+				"doanduy.opt": [ "status", "doctor", "apply", "toggleOffload", "reset" ],
 				"doanduy.mesh": [ "status", "getDetails", "getVitals", "nodeAction", "setMode", "setConfig", "setWifi", "getRouterIcons", "discoverRouterIcon", "saveRouterIcon", "deleteRouterIcon", "setRouterIconOverride" ],
 				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "confirmSubnet", "rollbackSubnet", "fixSubnetStatus", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction", "wakeDevice", "setWwanCake" ],
 				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
-				"doanduy.ota": [ "status", "check", "meshCheck" ],
+				"doanduy.ota": [ "status", "check", "meshCheck", "preflightRom" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
 			"uci": [ "network", "doanduy", "doanduy_ota", "doanduy_mwan", "doanduy_smarthome" ]
@@ -47,7 +47,7 @@
 				"doanduy.rf": [ "getStatus" ],
 				"doanduy.remote": [ "status" ],
 				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
-				"doanduy.ota": [ "health", "status", "check", "meshCheck" ]
+				"doanduy.ota": [ "health", "status", "check", "meshCheck", "preflightRom", "previewProfile" ]
 			},
 			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota", "doanduy_smarthome" ]
 		},
@@ -57,7 +57,7 @@
 				"doanduy.rf": [ "sendAT" ],
 				"doanduy.remote": [ "tailscaleUp", "tailscaleDown", "toggleWanPort", "startTunnel", "stopTunnel" ],
 				"doanduy.vault": [ "save", "testNas", "testTelegram" ],
-				"doanduy.ota": [ "setConfig", "upgradeApp", "upgradeRom", "meshUpgrade", "exportProfile", "importProfile" ],
+				"doanduy.ota": [ "setConfig", "upgradeApp", "upgradeRom", "meshUpgrade", "exportProfile", "importProfile", "previewProfile" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
 			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota", "doanduy_smarthome" ]

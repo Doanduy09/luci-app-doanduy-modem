@@ -1193,8 +1193,154 @@ cmd_reconcile_rps() {
 	return 0
 }
 
+cmd_doctor() {
+	detect_hw
+	local _r="${DOANDUY_OPT_ROOT:-}"
+	local _ct_used=0 _ct_max=0 _ct_pct=0 _off_verdict="SOFTPATH_FALLBACK"
+	local _blockers="" _blocker_cnt=0 _add_b=""
+	local _ov_rw=1 _ov_free_kb=-1 _tmp_free_kb=-1
+	local _locks_busy="" _lf="" _lbase="" _l_checked=0
+	local _mesh_role="standalone" _wwan_rat="none" _rf_cache=""
+
+	[ -r "${_r}/proc/sys/net/netfilter/nf_conntrack_count" ] && _ct_used=$(tr -dc '0-9' < "${_r}/proc/sys/net/netfilter/nf_conntrack_count" 2>/dev/null || echo 0)
+	[ -r "${_r}/proc/sys/net/netfilter/nf_conntrack_max" ] && _ct_max=$(tr -dc '0-9' < "${_r}/proc/sys/net/netfilter/nf_conntrack_max" 2>/dev/null || echo 0)
+	case "${_ct_used:-0}" in ''|*[!0-9]*) _ct_used=0 ;; esac
+	case "${_ct_max:-0}" in ''|*[!0-9]*) _ct_max=0 ;; esac
+	if [ "$_ct_max" -gt 0 ]; then
+		_ct_pct=$((_ct_used * 100 / _ct_max))
+	fi
+
+	# Keep fastpath check O(1); only fall back to nf_conntrack scan when small (<= 8192)
+	if [ "$HW_ACCEL_ACTIVE" = "1" ] && [ "${HW_ACCEL_FLOWS:-0}" -gt 0 ]; then
+		_off_verdict="FASTPATH_ACTIVE"
+	elif [ "$HW_ACCEL_ACTIVE" = "1" ]; then
+		_off_verdict="FASTPATH_READY_IDLE"
+	elif [ -f "${_r}/tmp/run/doanduy_mtk_hnat/inhibited" ] || [ "$WAN_ACCEL_STATE" = "paused" ] || { [ -z "$_r" ] && mwan_owns_offload; }; then
+		_off_verdict="FASTPATH_YIELDED"
+	fi
+
+	_doc_add_blocker() {
+		case ",${_blockers}," in
+			*,"$1",*) return 0 ;;
+		esac
+		_blockers="${_blockers:+${_blockers},}$1"
+		_blocker_cnt=$((_blocker_cnt + 1))
+	}
+
+	if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+	   [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+	   [ "$(uci -q get openclash.config.enable 2>/dev/null || echo 0)" = "1" ] || \
+	   { [ -n "$(uci -q get homeproxy.config.routing_mode 2>/dev/null || true)" ] && [ "$(uci -q get homeproxy.config.routing_mode 2>/dev/null || true)" != "bypass_mainland_china_off" ] && [ "$(uci -q get homeproxy.config.main_node 2>/dev/null || echo nil)" != "nil" ]; }; then
+		_doc_add_blocker "proxy_tproxy_active"
+	fi
+	if [ -f "${_r}/etc/config/sqm" ] && grep -qE "option[[:space:]]+enabled[[:space:]]+'?1'?" "${_r}/etc/config/sqm" 2>/dev/null; then
+		_doc_add_blocker "stock_sqm_active"
+	fi
+	if [ -d "${_r}/var/run/mwan3" ] || [ -f "${_r}/var/run/mwan3.lock" ]; then
+		_doc_add_blocker "conflicting_mwan3_active"
+	fi
+	if [ -r "${_r}/proc/modules" ] && grep -q '^batman_adv ' "${_r}/proc/modules" 2>/dev/null; then
+		_doc_add_blocker "batman_adv_loaded"
+	fi
+	if [ -r "${_r}/proc/mounts" ] && awk '$2=="/overlay" && $4 ~ /(^|,)ro(,|$)/{found=1; exit} END{exit !found}' "${_r}/proc/mounts" 2>/dev/null; then
+		_ov_rw=0
+		_doc_add_blocker "overlay_readonly"
+	fi
+	if [ "$_ct_max" -gt 0 ] && [ "$_ct_pct" -ge 85 ]; then
+		_doc_add_blocker "conntrack_near_full"
+	fi
+	case "$SOC_TYPE" in
+		qualcomm_ppe|airoha_ppe|mediatek_filogic|mediatek_mt7621)
+			if [ "$FLOW_HW" != "1" ] && ! { [ -z "$_r" ] && mwan_owns_offload; }; then
+				case ",${_blockers}," in
+					*,proxy_tproxy_active,*) ;;
+					*) _doc_add_blocker "ppe_hw_flow_disabled" ;;
+				esac
+			fi
+			;;
+	esac
+
+	if [ -d "${_r}/overlay" ]; then
+		_ov_free_kb=$(df -Pk "${_r}/overlay" 2>/dev/null | awk 'NR==2 && $4~/^[0-9]+$/{print $4}')
+	fi
+	if [ -d "${_r}/tmp" ]; then
+		_tmp_free_kb=$(df -Pk "${_r}/tmp" 2>/dev/null | awk 'NR==2 && $4~/^[0-9]+$/{print $4}')
+	fi
+	case "${_ov_free_kb:-}" in ''|*[!0-9]*) _ov_free_kb=-1 ;; esac
+	case "${_tmp_free_kb:-}" in ''|*[!0-9]*) _tmp_free_kb=-1 ;; esac
+
+	if command -v flock >/dev/null 2>&1; then
+		for _lf in "${_r}/var/lock/doanduy_firewall.lock" "${_r}/var/lock/doanduy_device_opt.lock" "${_r}/var/lock/doanduy_dnsmasq.lock" "${_r}/var/lock/modem_at"*.lock; do
+			[ -f "$_lf" ] && [ ! -L "$_lf" ] || continue
+			_l_checked=$((_l_checked + 1))
+			if ! ( exec 9<"$_lf" 2>/dev/null || exit 0; flock -n 9 2>/dev/null || exit 1; exit 0 ); then
+				_lbase="${_lf##*/}"
+				_locks_busy="${_locks_busy:+${_locks_busy},}${_lbase}"
+			fi
+		done
+	fi
+	[ -n "$_locks_busy" ] || _locks_busy="none"
+	[ -n "$_blockers" ] || _blockers="none"
+
+	if [ -r "${_r}/tmp/auto_mesh_status.json" ] && command -v jsonfilter >/dev/null 2>&1; then
+		_add_b=$(jsonfilter -i "${_r}/tmp/auto_mesh_status.json" -e '@.role' 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
+		[ -n "$_add_b" ] && _mesh_role="$_add_b"
+	fi
+	_rf_cache="${_r}/tmp/duydoan5g_rf_status.cache"
+	if [ -r "$_rf_cache" ]; then
+		_wwan_rat=$(awk '
+			{
+				s = toupper($0)
+				if (s ~ /5G[ _-]*SA/) { print "5G SA"; f=1; exit }
+				if (s ~ /5G[ _-]*NSA|NR5G|ENDC/) { print "5G NSA"; f=1; exit }
+				if (s ~ /LTE|4G/) { print "4G LTE"; f=1; exit }
+				if (s ~ /WCDMA|UMTS|HSPA|3G/) { print "3G"; f=1; exit }
+			}
+			END { if (!f) print "none" }
+		' "$_rf_cache" 2>/dev/null || echo "none")
+	fi
+
+	json_init
+	json_add_boolean "success" 1
+	json_add_string "fastpath_verdict" "$_off_verdict"
+	json_add_string "soc_type" "$SOC_TYPE"
+	json_add_string "soc_label" "$SOC_LABEL"
+	json_add_string "hw_accel_engine" "$HW_ACCEL_ENGINE"
+	json_add_boolean "hw_accel_active" "$HW_ACCEL_ACTIVE"
+	json_add_int "hw_accel_flows" "${HW_ACCEL_FLOWS:-0}"
+	json_add_boolean "hw_accel_flows_known" "${HW_ACCEL_FLOWS_KNOWN:-0}"
+	json_add_int "hw_accel_ppe_num" "${HW_ACCEL_PPE_NUM:-0}"
+	json_add_string "hw_accel_ext_devs" "${HW_ACCEL_EXT_DEVS:-}"
+	json_add_string "ecm_ipv4_state" "${ECM_IPV4_STATE:-unknown}"
+	json_add_string "ecm_ipv6_state" "${ECM_IPV6_STATE:-unknown}"
+	json_add_int "ecm_accelerated_ipv4" "${ECM_ACCEL_V4:--1}"
+	json_add_int "ecm_accelerated_ipv6" "${ECM_ACCEL_V6:--1}"
+	json_add_boolean "wifi_nss_enabled" "${ATH11K_NSS_ON:-0}"
+	json_add_string "offload_mode" "$OFFLOAD_MODE"
+	json_add_string "tcp_cc" "$TCP_CC"
+	json_add_string "temp_c" "${TEMP_C:-N/A}"
+	json_add_int "mem_total_mb" "${MEM_MB:-0}"
+	json_add_int "mem_avail_mb" "${MEM_AVAIL_MB:-0}"
+	json_add_int "conntrack_used" "$_ct_used"
+	json_add_int "conntrack_max" "$_ct_max"
+	json_add_int "conntrack_pct" "$_ct_pct"
+	json_add_boolean "overlay_rw" "$_ov_rw"
+	json_add_int "overlay_free_kb" "$_ov_free_kb"
+	json_add_int "tmp_free_kb" "$_tmp_free_kb"
+	json_add_string "locks_busy" "$_locks_busy"
+	json_add_int "locks_checked" "$_l_checked"
+	json_add_string "softpath_blockers" "$_blockers"
+	json_add_int "blocker_count" "$_blocker_cnt"
+	json_add_string "mesh_role" "$_mesh_role"
+	json_add_string "wwan_rat" "$_wwan_rat"
+	json_add_string "wan_driver" "${WAN_DRIVER:-}"
+	json_add_string "wan_rps_mask" "${WAN_RPS_MASK:-}"
+	json_dump
+}
+
 case "$1" in
 	status) cmd_status ;;
+	doctor) cmd_doctor ;;
 	apply)  with_opt_lock 1 cmd_apply explicit ;;
 	apply_boot)
 		[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && exit 0

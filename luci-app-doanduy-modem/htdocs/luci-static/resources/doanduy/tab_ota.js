@@ -13,6 +13,8 @@ var callOtaMeshCheck     = rpc.declare({ object: 'doanduy.ota', method: 'meshChe
 var callOtaMeshUpgrade   = rpc.declare({ object: 'doanduy.ota', method: 'meshUpgrade', params: ['kind'], expect: {} });
 var callOtaExportProfile = rpc.declare({ object: 'doanduy.ota', method: 'exportProfile', expect: {} });
 var callOtaImportProfile = rpc.declare({ object: 'doanduy.ota', method: 'importProfile', params: ['b64'], expect: {} });
+var callOtaPreviewProfile = rpc.declare({ object: 'doanduy.ota', method: 'previewProfile', params: ['b64'], expect: {} });
+var callOtaPreflightRom  = rpc.declare({ object: 'doanduy.ota', method: 'preflightRom', expect: {} });
 
 function fmtMB(bytes) {
 	if (!bytes || bytes <= 0) return '—';
@@ -390,25 +392,49 @@ return baseclass.extend({
 				var bin = '';
 				for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
 				var b64 = btoa(bin);
-				setBannerLog('installing', 'Đang khôi phục cấu hình DoanDuy an toàn...');
-				callOtaImportProfile(b64).then(function(r) {
-					if (r && r.ok) {
-						setBannerLog('done', r.message || 'Khôi phục thành công!');
-						ui.addNotification(null, E('p', {}, [ '✅ ' + (r.message || 'Đã khôi phục cấu hình DoanDuy!') ]), 'info');
-					} else {
-						setBannerLog('error', (r && r.message) || 'Khôi phục thất bại!');
-						ui.addNotification(null, E('p', {}, [ '❌ ' + ((r && r.message) || 'Khôi phục thất bại!') ]), 'error');
+				setBannerLog('checking', 'Đang xem trước thay đổi tệp cấu hình (dry-run, chưa ghi đè)...');
+				callOtaPreviewProfile(b64).then(function(pv) {
+					if (!pv || !pv.ok) {
+						var pErr = (pv && pv.message) || 'Tệp sao lưu không hợp lệ khi kiểm tra trước!';
+						setBannerLog('error', pErr);
+						ui.addNotification(null, E('p', {}, [ '❌ ' + pErr ]), 'error');
+						return;
 					}
+					var changed = (pv.files || []).filter(function(it) { return it && it.status !== 'unchanged'; });
+					var previewList = changed.slice(0, 8).map(function(it) {
+						return (it.status === 'new' ? '+ ' : '~ ') + String(it.path || '');
+					}).join('\n');
+					if (changed.length > 8) previewList += '\n... và ' + (changed.length - 8) + ' tệp khác';
+					var msg = 'Xem trước khôi phục DoanDuy (giữ nguyên 100% network/wireless/firewall):\n' +
+						'Tổng: ' + (pv.total || 0) + ' tệp | Mới: ' + (pv.new_count || 0) + ' | Sửa đổi: ' + (pv.modified_count || 0) + ' | Giữ nguyên: ' + (pv.unchanged_count || 0) +
+						(previewList ? ('\n\nTệp thay đổi:\n' + previewList) : '\n\nKhông có tệp nào thay đổi.') +
+						'\n\nXác nhận ghi áp dụng ngay?';
+					if (!confirm(msg)) {
+						setBannerLog('idle', 'Đã hủy khôi phục sau khi xem trước.');
+						return;
+					}
+					setBannerLog('installing', 'Đang khôi phục cấu hình DoanDuy an toàn...');
+					return callOtaImportProfile(b64).then(function(r) {
+						if (r && r.ok) {
+							setBannerLog('done', r.message || 'Khôi phục thành công!');
+							ui.addNotification(null, E('p', {}, [ '✅ ' + (r.message || 'Đã khôi phục cấu hình DoanDuy!') ]), 'info');
+						} else {
+							setBannerLog('error', (r && r.message) || 'Khôi phục thất bại!');
+							ui.addNotification(null, E('p', {}, [ '❌ ' + ((r && r.message) || 'Khôi phục thất bại!') ]), 'error');
+						}
+					});
 				}).catch(function(e) {
-					setBannerLog('error', String(e && e.message || e || 'Lỗi RPC khôi phục'));
+					setBannerLog('error', String(e && e.message || e || 'Lỗi RPC xem trước / khôi phục'));
 				});
 			};
 			reader.readAsArrayBuffer(f);
 		});
 
+		var preflightBox = E('div', { style: 'display:none; margin-top:10px; padding:10px 12px; border-radius:8px; background:#ffffff; border:1px solid #cbd5e1; font-size:12px; color:#1e293b; line-height:1.5;' }, []);
+
 		var backupPanel = E('div', { style: 'margin-top:14px; padding:14px 16px; border-radius:10px; border:1px solid #bfdbfe; background:#eff6ff;' }, [
 			E('div', { style: 'font-weight:800; font-size:14px; color:#1e3a8a; margin-bottom:6px;' }, '🧳 Sao Lưu / Khôi Phục Riêng Cấu Hình DoanDuy (An Toàn Khi Đổi Nhánh / Bỏ Keep Settings)'),
-			E('div', { style: 'font-size:12px; color:#334155; margin-bottom:10px;' }, 'Chỉ nén cấu hình SmartHome, Camera, Telegram, SMS, Multi-WAN, Mesh & AdShield — LOẠI TRỪ network/wireless/firewall để nạp ROM sạch giữa K6.12 ↔ K6.18 vẫn khôi phục trong 3 giây. Tự động gửi bản sao lưu ra Telegram trước khi nạp ROM OTA.'),
+			E('div', { style: 'font-size:12px; color:#334155; margin-bottom:10px;' }, 'Chỉ nén cấu hình SmartHome, Camera, Telegram, SMS, Multi-WAN, Mesh & AdShield — LOẠI TRỪ network/wireless/firewall để nạp ROM sạch giữa K6.12 ↔ K6.18 vẫn khôi phục trong 3 giây. Tự động xem trước thay đổi trước khi ghi đè & tự gửi bản sao lưu ra Telegram trước khi nạp ROM OTA.'),
 			E('div', { style: 'display:flex; gap:10px; flex-wrap:wrap; align-items:center;' }, [
 				E('button', {
 					class: 'btn cbi-button-action',
@@ -440,8 +466,49 @@ return baseclass.extend({
 					class: 'btn',
 					click: function() { inpBackupFile.click(); }
 				}, '📥 Khôi Phục Từ Tệp (.tar.gz)'),
+				E('button', {
+					class: 'btn',
+					click: function(ev) {
+						var b = ev.currentTarget; b.disabled = true; b.textContent = '⏳ Đang kiểm tra...';
+						callOtaPreflightRom().then(function(pf) {
+							b.disabled = false; b.textContent = '🛡️ Kiểm Tra An Toàn Trước Nạp ROM';
+							preflightBox.style.display = 'block';
+							if (!pf || !pf.ok) {
+								preflightBox.textContent = '❌ Không đọc được trạng thái kiểm tra an toàn trước nạp ROM.';
+								return;
+							}
+							var bMap = {
+								'ota_locked': 'Đang có tiến trình OTA khác chạy',
+								'custom_rom_protected': 'ROM tùy biến Modular/LuCI-Builder (chặn đè ROM stock)',
+								'overlay_readonly': 'Phân vùng /overlay đang Read-Only!',
+								'insufficient_tmp_or_ram': 'Không đủ RAM hoặc /tmp trống để tải ROM',
+								'no_ota_stamp': 'Chưa xác định được nhóm ROM (/etc/doanduy_ota)'
+							};
+							var blkTxt = (pf.blockers && pf.blockers !== 'none')
+								? String(pf.blockers).split(',').map(function(k) { return bMap[k] || k; }).join('; ')
+								: '0 cảnh báo chặn';
+							var ovTxt = (pf.overlay_rw ? 'RW' : 'RO') + (pf.overlay_free_kb >= 0 ? (' · trống ' + Math.round(pf.overlay_free_kb / 1024) + ' MB') : '');
+							var csTxt = (pf.cross_stack && pf.cross_stack !== 'none') ? ('⚠️ ' + pf.cross_stack + ' (tự sao lưu pre_cross_stack.bak)') : 'Cùng driver Wi-Fi';
+							preflightBox.textContent = '';
+							preflightBox.appendChild(E('div', { style: 'font-weight:800; color:' + (pf.ready ? '#166534' : '#9a3412') + ';' }, [
+								pf.ready ? '✅ Sẵn sàng nạp ROM an toàn (offline preflight)' : ('⚠️ Bị chặn trước nạp: ' + blkTxt)
+							]));
+							preflightBox.appendChild(E('div', {}, [
+								'• Board: ' + (pf.board || '?') + ' | Phân vùng: ' + (pf.layout || '?') + ' | Wi-Fi: ' + csTxt
+							]));
+							preflightBox.appendChild(E('div', {}, [
+								'• /overlay: ' + ovTxt + ' | /tmp: ' + Math.round((pf.tmp_free_kb || 0) / 1024) + '/' + Math.round((pf.required_tmp_kb || 0) / 1024) + ' MB | RAM trống: ' + Math.round((pf.ram_avail_kb || 0) / 1024) + '/' + Math.round((pf.required_ram_kb || 0) / 1024) + ' MB'
+							]));
+						}).catch(function(e) {
+							b.disabled = false; b.textContent = '🛡️ Kiểm Tra An Toàn Trước Nạp ROM';
+							preflightBox.style.display = 'block';
+							preflightBox.textContent = '❌ Lỗi kiểm tra trước nạp: ' + String(e && e.message || e);
+						});
+					}
+				}, '🛡️ Kiểm Tra An Toàn Trước Nạp ROM'),
 				inpBackupFile
-			])
+			]),
+			preflightBox
 		]);
 
 		var pane = E('div', { class: 'cbi-section', style: 'display:none; padding:18px 20px; background:#ffffff; border-radius:10px; border:1px solid #e2e8f0;' }, [

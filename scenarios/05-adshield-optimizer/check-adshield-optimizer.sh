@@ -2027,4 +2027,45 @@ JS11EOF
 	fi
 )
 
-echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery, 14-case hardware offload matrix & r270/r271/r273 HNAT/NSS/AdShield LAN-sync)."
+# r274/v3.0.0-r7: Zero-bloat read-only device_opt.sh doctor (O(1) conntrack, lock probe, blockers, 0-Leak)
+(
+	set -eu
+	_td=$(mktemp -d /tmp/dd_doc_test.XXXXXX)
+	trap 'rm -rf "$_td"' EXIT
+	mkdir -p "$_td/sys/kernel/debug/hnat" "$_td/proc/sys/net/netfilter" "$_td/var/lock" "$_td/etc/config" "$_td/tmp" "$_td/overlay"
+	printf 'enabled\n' > "$_td/sys/kernel/debug/hnat/hook_toggle"
+	printf 'PPE num=2\nPPE0: entry num=16384, BIND state num=16\n' > "$_td/sys/kernel/debug/hnat/hnat_stats"
+	printf '120\n' > "$_td/proc/sys/net/netfilter/nf_conntrack_count"
+	printf '65536\n' > "$_td/proc/sys/net/netfilter/nf_conntrack_max"
+	printf 'overlay /overlay overlay rw,noatime 0 0\n' > "$_td/proc/mounts"
+	printf 'IMEI=861234567890123\nMODE=5G NSA\n' > "$_td/tmp/duydoan5g_rf_status.cache"
+	_d1=$(DOANDUY_OPT_ROOT="$_td" DOANDUY_JSHN_SH="$TMP_T/jshn.sh" TEST_UCI_STATE="$TMP_T/uci_opt.state" PATH="$TMP_T/bin:$PATH" sh "$DEV_OPT" doctor)
+	printf '%s' "$_d1" | grep -q '"fastpath_verdict":"FASTPATH_ACTIVE"'
+	printf '%s' "$_d1" | grep -q '"hw_accel_flows":16'
+	printf '%s' "$_d1" | grep -q '"conntrack_used":120'
+	printf '%s' "$_d1" | grep -q '"locks_busy":"none"'
+	printf '%s' "$_d1" | grep -q '"blocker_count":0'
+	printf '%s' "$_d1" | grep -q '"wwan_rat":"5G NSA"'
+	# Zero-leak: fake 15-digit IMEI must NEVER appear in doctor output
+	{ _ng_rc=0; printf '%s' "$_d1" | grep -q '861234567890123' || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+	# Non-existent lock files must NOT be created by doctor probe
+	[ ! -e "$_td/var/lock/doanduy_firewall.lock" ]
+
+	# Blockers + live flock contention detection
+	printf "config queue 'eth1'\n\toption enabled '1'\n" > "$_td/etc/config/sqm"
+	printf 'overlay /overlay overlay ro,noatime 0 0\n' > "$_td/proc/mounts"
+	: > "$_td/var/lock/doanduy_firewall.lock"
+	if command -v flock >/dev/null 2>&1; then
+		( exec 9>"$_td/var/lock/doanduy_firewall.lock"; flock -x 9; sleep 3 ) &
+		_lpid=$!
+		sleep 1
+		_d2=$(DOANDUY_OPT_ROOT="$_td" DOANDUY_JSHN_SH="$TMP_T/jshn.sh" TEST_UCI_STATE="$TMP_T/uci_opt.state" PATH="$TMP_T/bin:$PATH" sh "$DEV_OPT" doctor)
+		wait "$_lpid" || true
+		printf '%s' "$_d2" | grep -q 'stock_sqm_active'
+		printf '%s' "$_d2" | grep -q 'overlay_readonly'
+		printf '%s' "$_d2" | grep -q '"overlay_rw":false'
+		printf '%s' "$_d2" | grep -q '"locks_busy":"doanduy_firewall.lock"'
+	fi
+)
+
+echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery, 14-case hardware offload matrix & r270/r271/r273/r274 HNAT/NSS/AdShield/Doctor)."

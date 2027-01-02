@@ -131,9 +131,18 @@ cmd_export_b64() {
 	printf '{"ok":true,"filename":"%s","size":%s,"b64":"%s"}\n' "$fname" "${sz:-0}" "$b64"
 }
 
+_DD_PROF_WDIR=""
+
 cmd_import_b64() {
+	local dry_run=0
+	if [ "${1:-}" = "--dry-run" ]; then
+		dry_run=1
+		shift
+	fi
 	local wdir="" b64_f="" tmp_f="" stage="" b64_sz=0 raw_cap=0 raw_sz=0 tv_out="" parsed="" status="" detail="" entries=""
 	wdir=$(make_priv_work_dir) || { echo '{"ok":false,"error":"mkdir_failed"}'; return 1; }
+	_DD_PROF_WDIR="$wdir"
+	trap '[ -n "${_DD_PROF_WDIR:-}" ] && rm -rf "$_DD_PROF_WDIR" 2>/dev/null || true' EXIT INT TERM
 	b64_f="${wdir}/in.b64"
 	tmp_f="${wdir}/import.tar.gz"
 	stage="${wdir}/stage"
@@ -297,6 +306,37 @@ cmd_import_b64() {
 	fi
 	rm -f "$tmp_f" 2>/dev/null || true
 
+	if [ "$dry_run" -eq 1 ]; then
+		local tot_cnt=0 new_cnt=0 mod_cnt=0 unchg_cnt=0 files_json="" f_st="" f_sz=0 safe_e=""
+		for e in $entries; do
+			e="${e#./}"
+			src="${stage}/${e}"
+			[ -f "$src" ] && [ ! -L "$src" ] || continue
+			dst="${ROOT_DIR%/}/${e}"
+			f_sz=$(wc -c < "$src" 2>/dev/null | tr -dc '0-9')
+			case "${f_sz:-0}" in ''|*[!0-9]*) f_sz=0 ;; esac
+			if [ ! -f "$dst" ]; then
+				f_st="new"
+				new_cnt=$((new_cnt + 1))
+			elif cmp -s "$src" "$dst" 2>/dev/null; then
+				f_st="unchanged"
+				unchg_cnt=$((unchg_cnt + 1))
+			else
+				f_st="modified"
+				mod_cnt=$((mod_cnt + 1))
+			fi
+			tot_cnt=$((tot_cnt + 1))
+			safe_e=$(printf '%s' "$e" | tr -cd 'A-Za-z0-9._/-')
+			files_json="${files_json:+${files_json},}{\"path\":\"${safe_e}\",\"status\":\"${f_st}\",\"size\":${f_sz}}"
+		done
+		rm -rf "$wdir" 2>/dev/null || true
+		_DD_PROF_WDIR=""
+		trap - EXIT INT TERM
+		printf '{"ok":true,"total":%d,"new_count":%d,"modified_count":%d,"unchanged_count":%d,"preserves_network_wireless_firewall":true,"files":[%s]}\n' \
+			"$tot_cnt" "$new_cnt" "$mod_cnt" "$unchg_cnt" "$files_json"
+		return 0
+	fi
+
 	local vlock="${DOANDUY_VAULT_LOCK:-/var/lock/doanduy_vault.lock}" vlock_dir="" _vl_tries=20
 	if [ -z "${DOANDUY_VAULT_LOCK:-}" ] && [ ! -w /var/lock ] && [ ! -f /etc/openwrt_release ]; then
 		vlock="${wdir}/doanduy_vault.lock"
@@ -355,6 +395,8 @@ cmd_import_b64() {
 	)
 	local _rc=$?
 	rm -rf "$wdir" 2>/dev/null || true
+	_DD_PROF_WDIR=""
+	trap - EXIT INT TERM
 	return "$_rc"
 }
 
@@ -387,6 +429,14 @@ case "${1:-}" in
 			cmd_import_b64
 		fi
 		;;
+	preview_b64)
+		shift
+		if [ "$#" -gt 0 ]; then
+			cmd_import_b64 --dry-run "$1"
+		else
+			cmd_import_b64 --dry-run
+		fi
+		;;
 	auto_tg) cmd_auto_tg ;;
-	*) echo "Usage: $0 {export <file>|export_b64|import_b64|auto_tg}" >&2; exit 1 ;;
+	*) echo "Usage: $0 {export <file>|export_b64|import_b64|preview_b64|auto_tg}" >&2; exit 1 ;;
 esac

@@ -342,9 +342,27 @@ def test_jdc_image_modular():
     print("PASS [6/6] jdc_image.py Mesh-first modular planner (all 4 modes + Mesh-only idempotency)")
 
 
+def test_modular_bloat_budgets():
+    common_stage = WORK / "build/stage/doanduy-modem-common"
+    init_dir = common_stage / "etc/init.d"
+    assert not init_dir.exists() or not any(init_dir.iterdir()), "doanduy-modem-common must have 0 init.d daemons!"
+    common_ipk = WORK / "pkgs/doanduy-modem-common_3.0.0-1_all.ipk"
+    mesh_ipk = WORK / "pkgs/luci-app-doanduy-mesh_3.0.0-1_all.ipk"
+    assert common_ipk.is_file() and common_ipk.stat().st_size < 260_000, f"common IPK bloat: {common_ipk.stat().st_size}"
+    # Includes 500+ static router PNG/SVG assets (~3.0 MB); lock tight ceiling against unexpected code/WWAN bloat
+    assert mesh_ipk.is_file() and mesh_ipk.stat().st_size < 3_600_000, f"mesh IPK bloat: {mesh_ipk.stat().st_size}"
+    with tarfile.open(mesh_ipk, "r:gz") as tf_m:
+        with tarfile.open(fileobj=tf_m.extractfile("./control.tar.gz"), mode="r:gz") as ctf_m:
+            ctrl_m = ctf_m.extractfile("./control").read().decode("utf-8")
+            for bad in ("doanduy-modem-common", "uqmi", "umbim", "atinout", "sms-tool", "comgt", "usb-modeswitch"):
+                assert bad not in ctrl_m, f"WWAN dep {bad} leaked into mesh IPK!"
+    print(f"PASS [bloat] common={common_ipk.stat().st_size}B (0 init.d) | mesh={mesh_ipk.stat().st_size}B (0 WWAN deps)")
+
+
 if __name__ == "__main__":
     test_split_and_stage()
     test_makefile_9plus1_parity()
+    test_modular_bloat_budgets()
     test_capabilities_matrix()
     test_control_js_headless()
     test_prerm_module_isolation()

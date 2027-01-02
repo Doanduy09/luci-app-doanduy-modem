@@ -5,13 +5,16 @@
 
 case "$1" in
 	list)
-		echo '{"status":{},"apply":{},"toggleOffload":{"enable":"boolean"},"reset":{}}'
+		echo '{"status":{},"doctor":{},"apply":{},"toggleOffload":{"enable":"boolean"},"reset":{}}'
 		;;
 	call)
 		input=$(cat 2>/dev/null || true)
 		case "$2" in
 			status)
 				/usr/bin/device_opt.sh status
+				;;
+			doctor)
+				/usr/bin/device_opt.sh doctor
 				;;
 			apply)
 				/usr/bin/device_opt.sh apply

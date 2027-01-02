@@ -1138,4 +1138,49 @@ EOF_NVR
   rm -rf "$_r236"
 )
 
-echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard, 40-iter mesh leaf wait, CI auto-OTA versioning & r236 async sysupgrade handoff (6/6) passed."
+# v3.0.0-r7: previewProfile dry-run (0 writes, 0 secret leaks) + preflightRom offline guard
+(
+  set -eu
+  _pv=$(mktemp -d /tmp/dd_pv_test.XXXXXX)
+  trap 'rm -rf "$_pv"' EXIT
+  mkdir -p "$_pv/src/etc/config" "$_pv/dst/etc/config" "$_pv/run" "$_pv/ov" "$_pv/efi"
+  printf 'SUPER_SECRET_BOT_TOKEN_999\n' > "$_pv/src/etc/config/cctv_bot"
+  printf '65\n' > "$_pv/src/etc/config/adshield_status"
+  printf '1\n' > "$_pv/src/etc/config/adshield_family"
+  printf '65\n' > "$_pv/dst/etc/config/adshield_status"
+  printf '0\n' > "$_pv/dst/etc/config/adshield_family"
+  _ex=$(DOANDUY_BACKUP_ROOT="$_pv/src" DOANDUY_PROFILE_RUN_DIR="$_pv/run" sh luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup export_b64)
+  _b64=$(printf '%s' "$_ex" | sed -n 's/.*"b64":"\([^"]*\)".*/\1/p')
+  _pv_out=$(printf '%s' "$_b64" | DOANDUY_BACKUP_ROOT="$_pv/dst" DOANDUY_PROFILE_RUN_DIR="$_pv/run" sh luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup preview_b64)
+  printf '%s' "$_pv_out" | grep -q '"ok":true'
+  printf '%s' "$_pv_out" | grep -q '"total":3'
+  printf '%s' "$_pv_out" | grep -q '"new_count":1'
+  printf '%s' "$_pv_out" | grep -q '"modified_count":1'
+  printf '%s' "$_pv_out" | grep -q '"unchanged_count":1'
+  printf '%s' "$_pv_out" | grep -q '"preserves_network_wireless_firewall":true'
+  # Secret value must NEVER leak and dst must remain untouched!
+  { _ng_rc=0; printf '%s' "$_pv_out" | grep -q 'SUPER_SECRET_BOT_TOKEN_999' || _ng_rc=$?; [ "$_ng_rc" -eq 1 ]; }
+  [ ! -e "$_pv/dst/etc/config/cctv_bot" ]
+  [ "$(cat "$_pv/dst/etc/config/adshield_family")" = "0" ]
+
+  # preflight_rom offline checks: custom_rom_protected + overlay_readonly + ready:true
+  printf 'OTA_GROUP=Duydoan-6.12-FullNSS-IPQ60xx\nOTA_VERSION=2026.12.28\nOTA_CUSTOM_PROFILE=1\n' > "$_pv/stamp_c"
+  printf 'overlay /overlay overlay ro,noatime 0 0\n' > "$_pv/mounts_ro"
+  printf 'jdcloud,re-cs-02\n' > "$_pv/board"
+  printf '{}' > "$_pv/state_empty.json"
+  _pf_bad=$(DOANDUY_OTA_ROM_STAMP="$_pv/stamp_c" DOANDUY_OTA_ETC_STAMP="$_pv/none" DOANDUY_BOARD_NAME_FILE="$_pv/board" DOANDUY_OTA_STATE_FILE="$_pv/state_empty.json" DOANDUY_OTA_LOCK_DIR="$_pv/lk" DOANDUY_OTA_LOCK_FILE="$_pv/lk.f" DOANDUY_OTA_OVERLAY_DIR="$_pv/ov" DOANDUY_OTA_MOUNTS_FILE="$_pv/mounts_ro" DOANDUY_OTA_EFI_DIR="$_pv/efi" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota preflight_rom)
+  printf '%s' "$_pf_bad" | grep -q '"ok":true'
+  printf '%s' "$_pf_bad" | grep -q '"ready":false'
+  printf '%s' "$_pf_bad" | grep -q '"layout":"x86_efi"'
+  printf '%s' "$_pf_bad" | grep -q 'custom_rom_protected'
+  printf '%s' "$_pf_bad" | grep -q 'overlay_readonly'
+
+  # Verify RPCD advertises preflightRom & previewProfile and ACL separates admin-only previewProfile
+  sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota list | grep -q '"preflightRom"'
+  sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota list | grep -q '"previewProfile"'
+  if command -v node >/dev/null 2>&1; then
+    node -e 'const fs=require("fs");const a=JSON.parse(fs.readFileSync("luci-app-doanduy-modem/root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json","utf8"));if(a["luci-app-doanduy-modem"].write.ubus["doanduy.ota"].includes("previewProfile"))process.exit(1);if(!a["luci-app-doanduy-modem-admin"].write.ubus["doanduy.ota"].includes("previewProfile"))process.exit(1);if(!a["luci-app-doanduy-modem"].read.ubus["doanduy.ota"].includes("preflightRom"))process.exit(1);'
+  fi
+)
+
+echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600/preview, preflight_rom, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard, 40-iter mesh leaf wait, CI auto-OTA versioning & r236 async sysupgrade handoff (6/6) passed."
