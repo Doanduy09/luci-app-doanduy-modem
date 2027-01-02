@@ -240,6 +240,9 @@ dd_dialer_park_iface() {
 
 dd_dialer_unpark_iface() {
 	local target="${1:-}" _rest_f="" _fw_chg_f="" _restored="" _fw_chg=0 _if=""
+	if [ "${DOANDUY_REQUIRE_DIALER_PROTO:-0}" = "1" ] || [ "$DD_STASH_CFG_DIR" = "/etc/config" ]; then
+		[ -f "${DOANDUY_PROTO_FILE:-/lib/netifd/proto/duydoan5g.sh}" ] || return 0
+	fi
 	[ -s "${DD_STASH_CFG_DIR}/${DD_STASH_UCI}" ] || return 1
 	mkdir -p /var/lock 2>/dev/null || true
 	_rest_f=$(mktemp /tmp/dd_unstash_list.XXXXXX 2>/dev/null || true)

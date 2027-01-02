@@ -5911,7 +5911,7 @@ EOF
                     ecm|rndis|dhcp) target_proto="dhcp" ;;
                     *) echo '{"success":false,"message":"Giao thức không hợp lệ!"}'; exit 0 ;;
                 esac
-                if [ -n "$_st_cm" ] && [ -z "$(uci -q get "network.${_st_cm}" 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
+                if [ "$_has_dd_dialer" -eq 1 ] && [ -n "$_st_cm" ] && [ -z "$(uci -q get "network.${_st_cm}" 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
                     DOANDUY_STASH_NO_RELOAD=1 dd_dialer_unpark_iface "$_st_cm" >/dev/null 2>&1 || true
                 fi
                 # Resolve & validate control endpoint strictly from COMMITTED UCI + live netifd state BEFORE mutating UCI!

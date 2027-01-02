@@ -6,6 +6,7 @@ case "$DEVNAME" in
 	ttyACM*|ttyUSB*|wwan*at*|mhi_DUN*|ttyFMI*) ;;
 	*) exit 0 ;;
 esac
+[ -f /lib/netifd/proto/duydoan5g.sh ] || exit 0
 [ -s /etc/config/doanduy_5g_stash ] || exit 0
 [ -r /usr/lib/doanduy_dialer_stash.sh ] || exit 0
 [ -r /usr/lib/doanduy_modem_common.sh ] && . /usr/lib/doanduy_modem_common.sh 2>/dev/null || true
